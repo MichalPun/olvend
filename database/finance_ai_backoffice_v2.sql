@@ -840,8 +840,8 @@ returns jsonb language sql stable security definer set search_path=public,pg_tem
     'accountant_taken',count(*) filter(where processing_state='accountant_taken'),
     'failed',count(*) filter(where processing_state='failed'),
     'month_net',coalesce(sum(net_amount) filter(where coalesce(taxable_date,issue_date)>=date_trunc('month',p_month)::date and coalesce(taxable_date,issue_date)<(date_trunc('month',p_month)+interval '1 month')::date),0),
-    'open_amount',coalesce(sum(total_amount) filter(where payment_status not in ('paid','cancelled')),0),
-    'overdue_amount',coalesce(sum(total_amount) filter(where payment_status not in ('paid','cancelled') and due_date<current_date),0),
+    'open_amount',coalesce(sum(greatest(coalesce(operational_remaining_amount,abs(total_amount)),0)) filter(where payment_status not in ('paid','cancelled')),0),
+    'overdue_amount',coalesce(sum(greatest(coalesce(operational_remaining_amount,abs(total_amount)),0)) filter(where payment_status not in ('paid','cancelled') and due_date<current_date),0),
     'expected_30d_amount',coalesce((select sum(expected_amount) from public.finance_expected_obligations_v2 where status in ('expected','document_missing','matched','confirmed') and due_date between current_date and current_date+30),0),
     'missing_documents',coalesce((select count(*) from public.finance_expected_obligations_v2 where status='document_missing'),0),
     'categories',coalesce((select jsonb_agg(jsonb_build_object('category_key',z.category_key,'label',c.label,'net_amount',z.net_amount,'document_count',z.document_count) order by z.net_amount desc)
