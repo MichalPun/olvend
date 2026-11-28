@@ -3,7 +3,7 @@ create table if not exists public.budget_expense_entries (
   expense_date date not null default current_date,
   category_key text not null,
   description text not null,
-  amount numeric(14,2) not null check (amount >= 0),
+  amount numeric(14,2) not null check (amount <> 0),
   vat_mode text not null default 'without_vat'
     check (vat_mode in ('without_vat', 'with_vat')),
   source text not null default 'manual'
