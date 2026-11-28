@@ -459,7 +459,7 @@
           label: "Finance",
           children: [
             { key: "finance-overview", href: "finance.html", label: "Přehled" },
-            { key: "finance-ai", href: "finance-ai.html", label: "Ke zpracování" },
+            { key: "received-invoices", href: "received-invoices.html", label: "Přijaté faktury" },
             { key: "liabilities", href: "liabilities.html", label: "Platby a závazky" },
             { key: "sales-invoices", href: "issued-invoices.html", label: "Vystavené" },
             { key: "budget", href: "budget.html", label: "Rozpočet" },

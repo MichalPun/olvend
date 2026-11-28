@@ -22,7 +22,7 @@ const demoRows = [
 let rows = [], intakeRows = [], stockLocations = [], stockProducts = [], activeAllocations = [], activeTab = 'all', activeIntakeTab = 'review', selected = new Set(), activeRow = null, activeIntakeRow = null
 let moneyImport = { file:null, parsed:null, sha256:null }
 let productMappingAllocationId = null
-let invoiceSort = { key:'internal_number', direction:'asc' }, focusedRowId = null
+let invoiceSort = { key:'internal_number', direction:'desc' }, focusedRowId = null
 const invoiceCollator = new Intl.Collator('cs-CZ',{numeric:true,sensitivity:'base'})
 const statusMap = { new:['Nová','info'], approval:['Ke schválení','warn'], ready_for_payment:['K platbě','good'], in_payment_batch:['V příkazu','violet'], settled:['Uhrazeno','good'], overdue:['Po splatnosti','bad'], handoff_ready:['Pro účetní','good'], exported:['Uzavřeno','good'], rejected:['Vráceno','bad'], cancelled:['Nulový doklad',''] }
 const paymentMap = { unpaid:['Neuhrazeno','warn'], ordered:['Příkaz vytvořen','violet'], paid:['Zaplaceno','good'], partially_paid:['Částečně','warn'], cancelled:['Bez úhrady',''] }
@@ -299,7 +299,7 @@ function missingSchema(error) { return /finance_received|schema cache|does not e
 async function fetchAllInvoiceRows(){
   const pageSize=500,result=[]
   for(let from=0;;from+=pageSize){
-    const {data,error}=await supabase.from('finance_received_invoice_overview_v1').select('*').order('internal_number',{ascending:true}).range(from,from+pageSize-1)
+    const {data,error}=await supabase.from('finance_received_invoice_overview_v1').select('*').order('internal_number',{ascending:false}).range(from,from+pageSize-1)
     if(error)throw error
     result.push(...(data||[]))
     if((data||[]).length<pageSize)return result
@@ -323,7 +323,7 @@ document.querySelectorAll('[data-workspace]').forEach((button)=>button.addEventL
 document.querySelectorAll('.sort-button').forEach((button)=>button.addEventListener('click',()=>{const key=button.dataset.sort;invoiceSort=invoiceSort.key===key?{key,direction:invoiceSort.direction==='asc'?'desc':'asc'}:{key,direction:'asc'};renderTable()}))
 document.querySelectorAll('[data-intake-tab]').forEach((button)=>button.addEventListener('click',()=>{activeIntakeTab=button.dataset.intakeTab;document.querySelectorAll('[data-intake-tab]').forEach((item)=>item.classList.toggle('active',item===button));renderIntake()}))
 ;['searchInput','categoryFilter','dueFilter','ownerFilter'].forEach((id) => $(id).addEventListener(id === 'searchInput' ? 'input' : 'change',renderTable))
-$('resetFiltersBtn').addEventListener('click',()=>{$('searchInput').value='';$('categoryFilter').value='';$('dueFilter').value='';$('ownerFilter').value='';activeTab='all';invoiceSort={key:'internal_number',direction:'asc'};document.querySelectorAll('[data-tab]').forEach((item)=>item.classList.toggle('active',item.dataset.tab==='all'));renderTable()})
+$('resetFiltersBtn').addEventListener('click',()=>{$('searchInput').value='';$('categoryFilter').value='';$('dueFilter').value='';$('ownerFilter').value='';activeTab='all';invoiceSort={key:'internal_number',direction:'desc'};document.querySelectorAll('[data-tab]').forEach((item)=>item.classList.toggle('active',item.dataset.tab==='all'));renderTable()})
 ;$('intakeSearchInput').addEventListener('input',renderIntake);$('intakeClassFilter').addEventListener('change',renderIntake);$('intakeRefreshBtn').addEventListener('click',()=>load())
 $('selectAll').addEventListener('change',() => { filteredRows().forEach((row) => $('selectAll').checked ? selected.add(row.id) : selected.delete(row.id)); renderTable() })
 $('drawerClose').addEventListener('click',closeDrawer); $('drawerBackdrop').addEventListener('click',(event) => { if (event.target === $('drawerBackdrop')) closeDrawer() })
