@@ -39,6 +39,13 @@ function uniqueKey(prefix: string, invoiceId: number, suffix = 'document') {
   return `${prefix}:${invoiceId}:${suffix}`
 }
 
+function isStockLine(line: any) {
+  const description=normalizeText(line?.description)
+  return Number(line?.quantity || 0)>0
+    && Number(line?.net_amount || 0)>0
+    && !/(zaokrouhlen|rounding|halerove vyrovnani)/.test(description)
+}
+
 const xmlParser = new XMLParser({ ignoreAttributes:false, attributeNamePrefix:'', removeNSPrefix:true, trimValues:true, parseTagValue:false })
 const first = (value:any) => Array.isArray(value) ? value[0] : value
 const xmlValue = (value:any) => {
@@ -468,7 +475,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     question_key:'duplicate',question:`Je doklad duplicitou ${duplicates[0].internal_number}?`,
     explanation:'Stejný dodavatel, číslo dokladu a částka už v OLVENDU existují.',answer_type:'boolean',options:[{value:true,label:'Ano, je to duplicita'},{value:false,label:'Ne, je to nový doklad'}],blocking:true
   })
-  for (const line of savedLines) if (applied.requires_physical_receipt && !existingStockReceived && !line.product_id) {
+  for (const line of savedLines) if (applied.requires_physical_receipt && !existingStockReceived && isStockLine(line) && !line.product_id) {
     const words=normalizeText(line.description).split(' ').filter((word:string)=>word.length>3)
     const candidates=context.products.filter((product:any)=>words.some((word:string)=>normalizeText(product.name).includes(word))).slice(0,20)
     questions.push({
@@ -484,7 +491,10 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
 
   const category = context.categories.find((row:any)=>row.category_key===applied.category_key)
   const actions:any[]=[]
-  if ((category?.default_action_type==='stock_receipt' || applied.requires_physical_receipt) && !existingStockReceived) {
+  if (existingStockReceived) {
+    // The warehouse receipt is already the completed operational action.  Do not
+    // ask for a location or create a second cost/stock action for the same goods.
+  } else if (category?.default_action_type==='stock_receipt' || applied.requires_physical_receipt) {
     const hintedWarehouse=bestTarget(applied.target_hint,context.warehouses,['name','code'])
     const stockLocation=context.stockLocations.find((row:any)=>String(row.id)===String(applied.stock_location_id||'')) || context.stockLocations.find((row:any)=>String(row.warehouse_id)===String(hintedWarehouse?.id)) || (context.stockLocations.length===1 ? context.stockLocations[0] : null)
     if (!stockLocation) questions.push({
@@ -498,7 +508,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
       title:'Přijmout zboží na sklad',description:'Po potvrzení fyzického doručení vytvoří skladové pohyby, šarže a aktualizuje nákupní ceny.',
       requires_confirmation:true,idempotency_key:uniqueKey('stock_receipt',invoice.id),payload:{
         supplier_id:activeSupplier?.id || null,stock_location_id:stockLocation?.id || null,warehouse_id:stockLocation?.warehouse_id || null,
-        lines:savedLines.map((line:any)=>({line_id:line.id,line_number:line.line_number,product_id:line.product_id,stock_location_id:stockLocation?.id || null,
+        lines:savedLines.filter(isStockLine).map((line:any)=>({line_id:line.id,line_number:line.line_number,product_id:line.product_id,stock_location_id:stockLocation?.id || null,
           quantity_base_units:Number(line.quantity)*Number(line.base_units_per_invoice_unit || 1),unit_cost:line.unit_price_net == null ? null : Number(line.unit_price_net)/Number(line.base_units_per_invoice_unit || 1),
           lot_code:line.lot_code,best_before_date:line.best_before_date,use_by_date:line.use_by_date}))
       }
@@ -553,8 +563,14 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     if (inserted.error) throw inserted.error
     insertedActions=inserted.data || []
   }
+  const stockAction=actions.find((action:any)=>action.action_type==='stock_receipt')
+  const stockReceiptStatus=existingPurchaseOrder
+    ? (existingStockReceived ? 'received' : 'ordered')
+    : stockAction
+      ? (stockAction.status==='waiting_input' ? 'needs_mapping' : 'ready')
+      : 'not_applicable'
   let state = questions.length ? 'waiting_answer' : actions.some(a=>a.action_type==='stock_receipt') ? 'waiting_delivery' : actions.length ? 'ready_to_execute' : 'accountant_ready'
-  const { error:updateError }=await admin.from('finance_received_invoices').update({processing_state:state,status:state==='accountant_ready'?'handoff_ready':'approval',handoff_status:state==='accountant_ready'?'ready':'not_ready',updated_at:new Date().toISOString()}).eq('id',invoice.id)
+  const { error:updateError }=await admin.from('finance_received_invoices').update({processing_state:state,stock_receipt_status:stockReceiptStatus,status:state==='accountant_ready'?'handoff_ready':'approval',handoff_status:state==='accountant_ready'?'ready':'not_ready',updated_at:new Date().toISOString()}).eq('id',invoice.id)
   if (updateError) throw updateError
   await admin.from('finance_document_intake_queue').update({status:'invoice_created',invoice_id:invoice.id,extraction_confidence:applied.confidence,extracted_payload:applied,warnings:[...checks.errors,...checks.warnings],processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
   await admin.from('finance_invoice_events').insert({invoice_id:invoice.id,event_type:'ai_document_processed',to_status:state,note:applied.operational_summary,metadata:{model:MODEL,questions:questions.length,actions:actions.length,applied_rule_ids:applied.applied_rule_ids || []}})
