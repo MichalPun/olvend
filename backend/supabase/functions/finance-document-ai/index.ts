@@ -154,6 +154,29 @@ const extractionSchema = {
   required: ['document_type','supplier_name','supplier_company_id','supplier_tax_id','document_number','issue_date','taxable_date','due_date','currency','exchange_rate','net_amount','vat_amount','total_amount','bank_account','bank_code','iban','swift','variable_symbol','payment_message','category_key','subcategory_key','operational_summary','period_from','period_to','target_kind','target_hint','requires_physical_receipt','confidence','warnings','lines']
 }
 
+const bankClassificationSchema = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    items: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          transaction_id: { type: 'integer' },
+          category_key: { type: 'string', enum: CATEGORY_KEYS },
+          summary: { type: 'string' },
+          confidence: { type: 'number' },
+          target_kind: { type: ['string','null'], enum: ['vehicle','machine','location','general',null] },
+          target_hint: { type: ['string','null'] },
+          requires_document: { type: 'boolean' }
+        },
+        required: ['transaction_id','category_key','summary','confidence','target_kind','target_hint','requires_document']
+      }
+    }
+  },
+  required: ['items']
+}
+
 async function directoryContext() {
   const [categories, rules, suppliers, mappings, products, locations, vehicles, machines, technicalJobs, warehouses, stockLocations, commitments, settings] = await Promise.all([
     admin.from('finance_categories_v2').select('category_key,label,description,default_action_type,requires_operational_target,requires_physical_receipt').eq('active', true).order('sort_order'),
@@ -223,6 +246,84 @@ async function extractDocument(file: Blob, queue: any, context: any) {
   if (!text) throw new Error('AI nevrátila vytěžený doklad.')
   const aiDocument=normalizeExtraction(JSON.parse(text))
   return {document:exactDocument?mergeExactDocument(aiDocument,exactDocument):aiDocument,providerRequestId:payload.id||null,usage:payload.usage||{},attempts}
+}
+
+async function classifyBankTransactions(input: any) {
+  if (!OPENAI_API_KEY) throw new Error('Na serveru chybí OPENAI_API_KEY.')
+  const context=await directoryContext()
+  if (context.settings?.bank_ai_enabled===false) throw Object.assign(new Error('AI třídění banky je vypnuté.'),{status:409})
+  const cutover=String(context.settings?.bank_ai_cutover_at || '')
+  if (!cutover) throw Object.assign(new Error('Chybí bezpečná hranice bankovní historie.'),{status:409})
+  const requestedIds=Array.isArray(input.transaction_ids) ? input.transaction_ids.map(Number).filter((id:number)=>Number.isInteger(id)&&id>0).slice(0,25) : []
+  const batchSize=Math.min(25,Math.max(1,Number(context.settings?.bank_ai_batch_size||20)))
+  let query=admin.from('finance_bank_transactions')
+    .select('id,booked_on,amount,currency,counterparty_name,counterparty_account,counterparty_bank_code,variable_symbol,message,imported_at,ai_review_state')
+    .lt('amount',0).gte('imported_at',cutover)
+    .in('ai_review_state',['pending_ai','needs_review','failed'])
+    .order('imported_at',{ascending:true}).limit(batchSize)
+  if (requestedIds.length) query=query.in('id',requestedIds)
+  const found=await query
+  if (found.error) throw found.error
+  const transactions=found.data || []
+  if (!transactions.length) return {ok:true,processed:0,needs_review:0,classified:0,usage:{},providerRequestId:null,attempts:0,first_transaction_id:null}
+
+  const ids=transactions.map((row:any)=>row.id)
+  const marked=await admin.from('finance_bank_transactions').update({ai_review_state:'classifying',last_ai_error:null,ai_last_run_at:new Date().toISOString()}).in('id',ids).neq('ai_review_state','historical')
+  if (marked.error) throw marked.error
+  await admin.from('finance_bank_ai_events_v3').insert(transactions.map((row:any)=>({bank_transaction_id:row.id,event_type:'ai_started',from_state:row.ai_review_state,to_state:'classifying',metadata:{model:MODEL}})))
+
+  const compactCategories=context.categories.map((row:any)=>({key:row.category_key,label:row.label,description:row.description}))
+  const learnedBankRules=context.rules.filter((row:any)=>row.verified_at && (row.matcher?.bank_counterparty_account || row.matcher?.bank_counterparty_name)).map((row:any)=>({matcher:row.matcher,outcome:row.outcome}))
+  const compactTransactions=transactions.map((row:any)=>({
+    id:row.id,booked_on:row.booked_on,amount:Math.abs(Number(row.amount)),currency:row.currency,
+    counterparty_name:row.counterparty_name,counterparty_account:row.counterparty_account,
+    counterparty_bank_code:row.counterparty_bank_code,variable_symbol:row.variable_symbol,message:row.message
+  }))
+  const body={
+    model:MODEL,store:false,
+    instructions:'Jsi provozní finanční asistent české firmy OLVEND. Neúčtuješ a nepoužíváš MD/D. Třídíš pouze provozní účel odchozí bankovní platby. Nic si nevymýšlej; při nejistotě sniž confidence. Kategorie other je správná, pokud z údajů nelze bezpečně určit účel.',
+    input:[{role:'user',content:[{type:'input_text',text:`Zařaď každou novou odchozí bankovní transakci. Vrať přesně jeden výsledek pro každé ID. Ověřená pravidla z dřívějších odpovědí mají přednost. Kategorie: ${JSON.stringify(compactCategories)}. Ověřená pravidla: ${JSON.stringify(learnedBankRules)}. Transakce: ${JSON.stringify(compactTransactions)}`}]}],
+    text:{format:{type:'json_schema',name:'olvend_bank_classification',strict:true,schema:bankClassificationSchema}}
+  }
+  let response:Response|null=null,payload:any=null,attempts=0
+  const maximumAttempts=Number(context.settings?.maximum_attempts||3)
+  try {
+    while(attempts<maximumAttempts){
+      attempts+=1
+      response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(body)})
+      payload=await response.json().catch(()=>({}))
+      if(response.ok)break
+      if(![408,409,429,500,502,503,504].includes(response.status)||attempts>=maximumAttempts)throw Object.assign(new Error(payload?.error?.message||`AI služba vrátila chybu ${response.status}.`),{attempts})
+      await new Promise(resolve=>setTimeout(resolve,Math.min(3000,500*attempts*attempts)))
+    }
+    const text=outputText(payload)
+    if(!text)throw new Error('AI nevrátila zařazení bankovních pohybů.')
+    const parsed=JSON.parse(text)
+    const byId=new Map((Array.isArray(parsed.items)?parsed.items:[]).map((item:any)=>[Number(item.transaction_id),item]))
+    const allowed=new Set(ids)
+    if(byId.size!==ids.length || [...byId.keys()].some(id=>!allowed.has(id)))throw new Error('AI nevrátila úplné zařazení bankovní dávky.')
+    let classified=0,needsReview=0
+    for(const transaction of transactions){
+      const item:any=byId.get(Number(transaction.id))
+      const confidence=Math.max(0,Math.min(100,Number(item.confidence||0)))
+      const state=confidence>=85 && item.category_key!=='other' ? 'classified' : 'needs_review'
+      if(state==='classified')classified+=1;else needsReview+=1
+      const classification={...item,model:MODEL,classified_at:new Date().toISOString()}
+      const updated=await admin.from('finance_bank_transactions').update({
+        category_key:item.category_key,category_confidence:confidence,category_source:'ai',ai_summary:item.summary,
+        target_kind:item.target_kind,target_hint:item.target_hint,requires_document:Boolean(item.requires_document),
+        classification_payload:classification,ai_review_state:state,last_ai_error:null,ai_last_run_at:new Date().toISOString()
+      }).eq('id',transaction.id).neq('ai_review_state','historical')
+      if(updated.error)throw updated.error
+      await admin.from('finance_bank_ai_events_v3').insert({bank_transaction_id:transaction.id,event_type:'ai_classified',from_state:'classifying',to_state:state,category_key:item.category_key,confidence,note:item.summary,metadata:{model:MODEL,target_kind:item.target_kind,target_hint:item.target_hint,requires_document:Boolean(item.requires_document)}})
+    }
+    return {ok:true,processed:transactions.length,classified,needs_review:needsReview,usage:payload.usage||{},providerRequestId:payload.id||null,attempts,first_transaction_id:ids[0]}
+  } catch(error) {
+    const message=error instanceof Error?error.message:'Neznámá chyba AI.'
+    await admin.from('finance_bank_transactions').update({ai_review_state:'failed',last_ai_error:message,ai_last_run_at:new Date().toISOString()}).in('id',ids).eq('ai_review_state','classifying')
+    await admin.from('finance_bank_ai_events_v3').insert(transactions.map((row:any)=>({bank_transaction_id:row.id,event_type:'ai_failed',from_state:'classifying',to_state:'failed',note:message,metadata:{model:MODEL}})))
+    throw error
+  }
 }
 
 function bestTarget(hint: string | null, rows: any[], fields: string[]) {
@@ -434,6 +535,16 @@ Deno.serve(async req => {
     await authorize(req)
     const input=await req.json().catch(()=>({}))
     if (input.action==='health') return json({ok:true,model:MODEL,openai_configured:Boolean(OPENAI_API_KEY)})
+    if (input.action==='classify_bank') {
+      const bankResult=await classifyBankTransactions(input)
+      const inputTokens=Number(bankResult.usage?.input_tokens||0),outputTokens=Number(bankResult.usage?.output_tokens||0)
+      const estimatedCost=(inputTokens/1_000_000*INPUT_COST_PER_MILLION)+(outputTokens/1_000_000*OUTPUT_COST_PER_MILLION)
+      if(bankResult.processed){
+        const run=await admin.from('finance_ai_runs_v2').insert({bank_transaction_id:bankResult.first_transaction_id||null,model:MODEL,status:'completed',provider_request_id:bankResult.providerRequestId,input_tokens:inputTokens,output_tokens:outputTokens,total_tokens:Number(bankResult.usage?.total_tokens||inputTokens+outputTokens),estimated_cost_usd:estimatedCost||null,latency_ms:Date.now()-startedAt,attempt_count:bankResult.attempts||1,completed_at:new Date().toISOString()})
+        if(run.error)throw run.error
+      }
+      return json({...bankResult,usage:{input_tokens:inputTokens,output_tokens:outputTokens,estimated_cost_usd:estimatedCost||null}})
+    }
     queueId=Number(input.queue_id)
     if (!Number.isFinite(queueId) || queueId<=0) return json({error:'queue_id je povinné.'},400)
     const queueResult=await admin.from('finance_document_intake_queue').select('*').eq('id',queueId).single()
