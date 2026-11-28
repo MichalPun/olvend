@@ -4,7 +4,6 @@ import { createClient } from '@supabase/supabase-js'
 import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
 import { simpleParser } from 'mailparser'
-import { processFinanceIntake } from './finance-intake-worker.mjs'
 import { stampInvoicePdf, stampedInvoiceFileName } from './finance-invoice-stamp.mjs'
 
 const PORT = Number(process.env.PORT || 10000)
@@ -389,11 +388,6 @@ function triggerFinanceProcessing() {
 }
 
 async function processFinanceDocuments({limit=8}={}) {
-  const health=await admin.functions.invoke('finance-document-ai',{body:{action:'health'}})
-  if (health.error || !health.data?.openai_configured) {
-    const fallback=await processFinanceIntake(admin,{limit})
-    return {...fallback,engine:'deterministic_fallback',ai_configured:false}
-  }
   const queued=await admin.from('finance_document_intake_queue').select('id,file_name').eq('status','queued').order('discovered_at',{ascending:true}).limit(limit)
   if (queued.error) throw queued.error
   const result={processed:0,failed:0,engine:'openai_finance_document',items:[]}
