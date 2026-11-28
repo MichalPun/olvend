@@ -458,17 +458,12 @@
           href: "finance.html",
           label: "Finance",
           children: [
-            { key: "finance-overview", href: "finance.html", label: "Přehled financí" },
-            { key: "sales-invoices", href: "issued-invoices.html", label: "Vystavené faktury" },
-            { key: "finance-ai", href: "finance-ai.html", label: "AI doklady a závazky" },
-            { key: "received-invoices", href: "received-invoices.html", label: "Přijaté faktury" },
-            { key: "liabilities", href: "liabilities.html", label: "Ostatní závazky" },
-            { key: "payment-orders", href: "payment-orders.html", label: "Příkazy k úhradě" },
-            { key: "purchases-overview", href: "purchases.html?view=received", label: "Skladové příjmy" },
-            { key: "cash-collection", href: "cash-collection.html", label: "Svoz hotovosti" },
+            { key: "finance-overview", href: "finance.html", label: "Přehled" },
+            { key: "finance-ai", href: "finance-ai.html", label: "Ke zpracování" },
+            { key: "liabilities", href: "liabilities.html", label: "Platby a závazky" },
+            { key: "sales-invoices", href: "issued-invoices.html", label: "Vystavené" },
             { key: "budget", href: "budget.html", label: "Rozpočet" },
-            { key: "finance-settings", href: "finance-settings.html", label: "Napojení financí" },
-            { key: "accountant-portal", href: "accountant-portal.html", label: "Portál účetní" }
+            { key: "accountant-portal", href: "accountant-portal.html", label: "Účetní" }
           ]
         },
         {
