@@ -338,6 +338,9 @@ function bestTarget(hint: string | null, rows: any[], fields: string[]) {
   if (!wanted) return null
   const matches = rows.filter(row => fields.some(field => {
     const candidate = normalizeText(row[field])
+    if (/^\d+$/.test(candidate)) {
+      return new RegExp(`(?:^|\\s)ev${candidate}(?:\\s|$)`).test(wanted)
+    }
     return candidate.length > 0 && (candidate.includes(wanted) || wanted.includes(candidate))
   }))
   return matches.length === 1 ? matches[0] : null
