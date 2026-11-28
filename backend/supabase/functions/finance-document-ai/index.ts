@@ -130,7 +130,7 @@ const lineSchema = {
     vat_rate: { type: ['number','null'] }, vat_amount: { type: 'number' }, total_amount: { type: 'number' },
     category_key: { type: ['string','null'], enum: [...CATEGORY_KEYS, null] },
     lot_code: { type: ['string','null'] }, best_before_date: { type: ['string','null'] }, use_by_date: { type: ['string','null'] },
-    confidence: { type: 'number' }, warnings: { type: 'array', items: { type: 'string' } }
+    confidence: { type: 'number', minimum: 0, maximum: 100 }, warnings: { type: 'array', items: { type: 'string' } }
   },
   required: ['line_number','source_line_id','supplier_item_code','ean','description','quantity','unit_code','unit_price_net','net_amount','vat_rate','vat_amount','total_amount','category_key','lot_code','best_before_date','use_by_date','confidence','warnings']
 }
@@ -148,7 +148,7 @@ const extractionSchema = {
     operational_summary: { type: 'string' }, period_from: { type: ['string','null'] }, period_to: { type: ['string','null'] },
     target_kind: { type: ['string','null'], enum: ['warehouse','vehicle','machine','location','technical_job','general',null] },
     target_hint: { type: ['string','null'] }, requires_physical_receipt: { type: 'boolean' },
-    confidence: { type: 'number' }, warnings: { type: 'array', items: { type: 'string' } },
+    confidence: { type: 'number', minimum: 0, maximum: 100 }, warnings: { type: 'array', items: { type: 'string' } },
     lines: { type: 'array', items: lineSchema }
   },
   required: ['document_type','supplier_name','supplier_company_id','supplier_tax_id','document_number','issue_date','taxable_date','due_date','currency','exchange_rate','net_amount','vat_amount','total_amount','bank_account','bank_code','iban','swift','variable_symbol','payment_message','category_key','subcategory_key','operational_summary','period_from','period_to','target_kind','target_hint','requires_physical_receipt','confidence','warnings','lines']
@@ -165,7 +165,7 @@ const bankClassificationSchema = {
           transaction_id: { type: 'integer' },
           category_key: { type: 'string', enum: CATEGORY_KEYS },
           summary: { type: 'string' },
-          confidence: { type: 'number' },
+          confidence: { type: 'number', minimum: 0, maximum: 100 },
           target_kind: { type: ['string','null'], enum: ['vehicle','machine','location','general',null] },
           target_hint: { type: ['string','null'] },
           requires_document: { type: 'boolean' }
@@ -231,7 +231,7 @@ async function extractDocument(file: Blob, queue: any, context: any) {
     }
   } else content.push({ type:'input_file', filename:queue.file_name || 'doklad.pdf', file_data:dataUrl(mime,bytes), detail:'high' })
 
-  const requestBody={model:MODEL,store:false,instructions:'Jsi přesný dokumentový pracovník české firmy. Extrahuj doklad a navrhni pouze provozní zařazení. Účetnictví řeší samostatně účetní. Částky a identifikátory opisuj doslova a nejistotu přiznej.',input:[{role:'user',content}],text:{format:{type:'json_schema',name:'olvend_finance_document',strict:true,schema:extractionSchema}}}
+  const requestBody={model:MODEL,store:false,instructions:'Jsi přesný dokumentový pracovník české firmy. Extrahuj doklad a navrhni pouze provozní zařazení. Účetnictví řeší samostatně účetní. Částky a identifikátory opisuj doslova a nejistotu přiznej. Všechna pole confidence vrať jako procento v rozsahu 0 až 100, například 99 znamená 99 %; nikdy nepoužívej desetinnou pravděpodobnost 0 až 1.',input:[{role:'user',content}],text:{format:{type:'json_schema',name:'olvend_finance_document',strict:true,schema:extractionSchema}}}
   let response:Response|null=null,payload:any=null,attempts=0
   const maximumAttempts=Number(context.settings?.maximum_attempts||3)
   while(attempts<maximumAttempts){
@@ -281,7 +281,7 @@ async function classifyBankTransactions(input: any) {
   }))
   const body={
     model:MODEL,store:false,
-    instructions:'Jsi provozní finanční asistent české firmy OLVEND. Neúčtuješ a nepoužíváš MD/D. Třídíš pouze provozní účel odchozí bankovní platby. Nic si nevymýšlej; při nejistotě sniž confidence. Kategorie other je správná, pokud z údajů nelze bezpečně určit účel.',
+    instructions:'Jsi provozní finanční asistent české firmy OLVEND. Neúčtuješ a nepoužíváš MD/D. Třídíš pouze provozní účel odchozí bankovní platby. Nic si nevymýšlej; při nejistotě sniž confidence. Kategorie other je správná, pokud z údajů nelze bezpečně určit účel. Confidence vrať jako procento 0 až 100, nikdy jako desetinnou pravděpodobnost 0 až 1.',
     input:[{role:'user',content:[{type:'input_text',text:`Zařaď každou novou odchozí bankovní transakci. Vrať přesně jeden výsledek pro každé ID. Ověřená pravidla z dřívějších odpovědí mají přednost. Kategorie: ${JSON.stringify(compactCategories)}. Ověřená pravidla: ${JSON.stringify(learnedBankRules)}. Transakce: ${JSON.stringify(compactTransactions)}`}]}],
     text:{format:{type:'json_schema',name:'olvend_bank_classification',strict:true,schema:bankClassificationSchema}}
   }
