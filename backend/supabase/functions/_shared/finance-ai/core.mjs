@@ -1,7 +1,7 @@
 export const CATEGORY_KEYS = [
   'goods_resale','ingredients','consumables','spare_parts','fuel','vehicle_service',
   'vehicle_insurance','rent','energy','machine_service','software','telecom','insurance',
-  'bank_fees','office','marketing','professional_services','other'
+  'bank_fees','office','marketing','professional_services','logistics','other'
 ]
 
 export function normalizeText(value) {
