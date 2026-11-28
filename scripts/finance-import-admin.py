@@ -108,7 +108,10 @@ def gpc_rows(path: Path) -> tuple[list[dict], str, int]:
                 name_value = line[97:117].strip() or None
                 booked_on = gpc_date(line[122:128]) or gpc_date(header[108:114])
                 value_on = gpc_date(line[91:97])
-                fingerprint = f"{account_id}|{name}|{sequence}|{line}".encode("utf-8")
+                # The filename is not part of the bank transaction identity. Banks
+                # can export the same statement under multiple names, and those
+                # copies must remain one movement in OLVEND.
+                fingerprint = f"{account_id}|{source_sha}|{sequence}|{line}".encode("utf-8")
                 current = {
                     "account_id": account_id,
                     "external_id": hashlib.sha256(fingerprint).hexdigest(),
