@@ -375,6 +375,9 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
   const supplier = matchSupplier(extraction, context.suppliers)
   const applied = applyRules(extraction, context.rules)
   const categoryDefinition=context.categories.find((row:any)=>row.category_key===applied.category_key)
+  const documentType=applied.document_type || 'invoice'
+  const isOrdinaryInvoice=documentType==='invoice'
+  const requiresPhysicalReceipt=isOrdinaryInvoice && Boolean(applied.requires_physical_receipt || categoryDefinition?.requires_physical_receipt)
   const checks = validateExtraction(applied)
   if (checks.errors.some((message: string) => /nenulová částka/.test(message))) {
     throw new Error(checks.errors.join(' '))
@@ -388,7 +391,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     source_provider:sourceProvider, source_external_id:queue.sha256, source_event_id:queue.mail_message_id || null,
     source_received_at:queue.discovered_at || new Date().toISOString(), source_payload:{ queue_id:queue.id, subject:queue.subject, sender:queue.sender_address },
     supplier_name:applied.supplier_name || 'Neznámý dodavatel', supplier_company_id:applied.supplier_company_id, supplier_tax_id:applied.supplier_tax_id,
-    document_number:applied.document_number || `NEURCENO-${queue.id}`, document_type:applied.document_type,
+    document_number:applied.document_number || `NEURCENO-${queue.id}`, document_type:documentType, document_class:documentType,
     issue_date:safeDate(applied.issue_date), taxable_date:safeDate(applied.taxable_date), due_date:safeDate(applied.due_date),
     currency:applied.currency, exchange_rate:applied.exchange_rate, net_amount:applied.net_amount, vat_amount:applied.vat_amount, total_amount:applied.total_amount,
     bank_account:applied.bank_account, bank_code:applied.bank_code, iban:applied.iban, swift:applied.swift, variable_symbol:applied.variable_symbol,
@@ -396,7 +399,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     category_key:applied.category_key, subcategory_key:applied.subcategory_key, operational_summary:applied.operational_summary,
     document_period_from:safeDate(applied.period_from), document_period_to:safeDate(applied.period_to),
     extraction_confidence:applied.confidence, extraction_warnings:[...checks.errors,...checks.warnings],
-    processing_state:'extracting', requires_physical_receipt:Boolean(applied.requires_physical_receipt || categoryDefinition?.requires_physical_receipt),
+    processing_state:'extracting', requires_physical_receipt:requiresPhysicalReceipt,
     duplicate_of_invoice_id:duplicates?.[0]?.id || null, ai_model:MODEL, ai_last_run_at:new Date().toISOString(), source_queue_id:queue.id,
     status:'new', updated_at:new Date().toISOString()
   }
@@ -427,7 +430,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     if (!created.error) context.suppliers.push(created.data)
   }
   const activeSupplier = supplier || matchSupplier(applied, context.suppliers)
-  const existingPurchaseOrder=await findExistingPurchaseOrder(applied,activeSupplier?.id || null)
+  const existingPurchaseOrder=isOrdinaryInvoice ? await findExistingPurchaseOrder(applied,activeSupplier?.id || null) : null
   const existingStockReceived=existingPurchaseOrder?.status==='received'
   if (existingPurchaseOrder) {
     const stockReceiptStatus=existingStockReceived ? 'received' : 'ordered'
@@ -454,7 +457,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
       product_id:match.product?.id || null,supplier_mapping_id:match.mapping?.id || null,
       base_units_per_invoice_unit:Number(match.mapping?.base_units_per_invoice_unit || 1),lot_code:line.lot_code,
       best_before_date:safeDate(line.best_before_date),use_by_date:safeDate(line.use_by_date),confidence:Math.min(line.confidence,match.product ? match.confidence : line.confidence),
-      warnings:[...(line.warnings || []),...(!match.product && applied.requires_physical_receipt && !existingStockReceived ? ['Položka není spárovaná se skladovou kartou.'] : [])],raw_payload:line
+      warnings:[...(line.warnings || []),...(!match.product && requiresPhysicalReceipt && !existingStockReceived ? ['Položka není spárovaná se skladovou kartou.'] : [])],raw_payload:line
     })
   }
   let savedLines:any[]=[]
@@ -478,7 +481,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     question_key:'duplicate',question:`Je doklad duplicitou ${duplicates[0].internal_number}?`,
     explanation:'Stejný dodavatel, číslo dokladu a částka už v OLVENDU existují.',answer_type:'boolean',options:[{value:true,label:'Ano, je to duplicita'},{value:false,label:'Ne, je to nový doklad'}],blocking:true
   })
-  for (const line of savedLines) if (applied.requires_physical_receipt && !existingStockReceived && isStockLine(line) && !line.product_id) {
+  for (const line of savedLines) if (requiresPhysicalReceipt && !existingStockReceived && isStockLine(line) && !line.product_id) {
     const words=normalizeText(line.description).split(' ').filter((word:string)=>word.length>3)
     const candidates=context.products.filter((product:any)=>words.some((word:string)=>normalizeText(product.name).includes(word))).slice(0,20)
     questions.push({
@@ -494,10 +497,20 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
 
   const category = context.categories.find((row:any)=>row.category_key===applied.category_key)
   const actions:any[]=[]
-  if (existingStockReceived) {
+  if (documentType==='advance_invoice') {
+    // An advance invoice is payment evidence, not a cost or a warehouse document.
+    // The operational cost/receipt belongs to the final settlement invoice.
+  } else if (documentType==='credit_note') {
+    actions.push({
+      invoice_id:invoice.id,action_type:'record_cost',status:'ready',title:'Zapsat snížení provozního nákladu',
+      description:'Dobropis sníží náklad v živém finančním přehledu OLVENDU.',
+      requires_confirmation:!applied.applied_rule_ids?.length,idempotency_key:uniqueKey('record_cost',invoice.id),
+      payload:{category_key:applied.category_key,amount_effect:'decrease_cost',document_type:'credit_note'}
+    })
+  } else if (existingStockReceived) {
     // The warehouse receipt is already the completed operational action.  Do not
     // ask for a location or create a second cost/stock action for the same goods.
-  } else if (category?.default_action_type==='stock_receipt' || applied.requires_physical_receipt) {
+  } else if (category?.default_action_type==='stock_receipt' || requiresPhysicalReceipt) {
     const hintedWarehouse=bestTarget(applied.target_hint,context.warehouses,['name','code'])
     const stockLocation=context.stockLocations.find((row:any)=>String(row.id)===String(applied.stock_location_id||'')) || context.stockLocations.find((row:any)=>String(row.warehouse_id)===String(hintedWarehouse?.id)) || (context.stockLocations.length===1 ? context.stockLocations[0] : null)
     if (!stockLocation) questions.push({

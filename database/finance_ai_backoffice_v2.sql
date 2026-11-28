@@ -705,10 +705,14 @@ begin
   elsif v_action.action_type='record_cost' then
     insert into public.budget_expense_entries(expense_date,category_key,description,amount,vat_mode,source,note,created_by)
     values(coalesce(v_invoice.taxable_date,v_invoice.issue_date,current_date),coalesce(v_invoice.category_key,'other'),
-      v_invoice.supplier_name||' · '||v_invoice.document_number,v_invoice.net_amount,'without_vat','import',
+      v_invoice.supplier_name||' · '||v_invoice.document_number,
+      case when v_invoice.document_type='credit_note' then -abs(v_invoice.net_amount) else v_invoice.net_amount end,
+      'without_vat','import',
       coalesce(p_note,v_invoice.operational_summary),auth.uid()) returning id into v_expense_id;
     insert into public.finance_document_links_v2(invoice_id,link_type,link_id,label,source,confirmed_at,confirmed_by)
-    values(v_invoice.id,'budget_entry',v_expense_id::text,'Provozní náklad','system',now(),auth.uid()) on conflict do nothing;
+    values(v_invoice.id,'budget_entry',v_expense_id::text,
+      case when v_invoice.document_type='credit_note' then 'Snížení provozního nákladu' else 'Provozní náklad' end,
+      'system',now(),auth.uid()) on conflict do nothing;
     if nullif(v_action.payload->>'location_id','') is not null then
       insert into public.finance_document_links_v2(invoice_id,link_type,link_id,label,source,confirmed_at,confirmed_by,metadata)
       values(v_invoice.id,'location',v_action.payload->>'location_id',coalesce(v_action.payload->>'location_label','Provozovna nebo lokalita'),'system',now(),auth.uid(),v_action.payload)
