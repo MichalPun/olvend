@@ -252,12 +252,7 @@ begin
       and t.currency=upper(coalesce(nullif(v_row->>'currency',''),'CZK'))
       and coalesce(t.variable_symbol,'')=coalesce(v_row->>'variable_symbol','')
       and coalesce(t.counterparty_name,'')=coalesce(v_row->>'counterparty_name','')
-      and coalesce(t.counterparty_account,'')=coalesce(v_row->>'counterparty_account','')
-      and coalesce(t.counterparty_bank_code,'')=coalesce(v_row->>'counterparty_bank_code','')
       and coalesce(t.message,'')=coalesce(v_row->>'message','')
-      and coalesce(t.statement_number,'')=coalesce(v_row->>'statement_number','')
-      and coalesce(t.booking_code,'')=coalesce(v_row->>'booking_code','')
-      and coalesce(t.source_sequence,0)=coalesce(nullif(v_row->>'source_sequence','')::integer,0)
     order by t.id limit 1;
     if v_tx_id is null then
       insert into public.finance_bank_transactions(provider,account_id,external_id,booked_on,value_on,amount,currency,
