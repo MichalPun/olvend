@@ -235,6 +235,7 @@ create or replace function public.finance_import_gpc_transactions_v1(
 )
 returns jsonb language plpgsql security definer set search_path=public,pg_temp as $$
 declare v_row jsonb; v_tx_id bigint; v_invoice_id bigint; v_liability_id bigint; v_amount numeric(18,2);
+  v_match_amount numeric(18,2); v_invoice_currency text; v_money_remaining numeric(18,2); v_invoice_total numeric(18,2);
   v_processed integer:=0; v_invoice_matches integer:=0; v_liability_matches integer:=0;
   v_first date; v_last date; v_total integer;
 begin
@@ -243,30 +244,67 @@ begin
   if coalesce(p_import_sha256,'') !~ '^[0-9a-f]{64}$' then raise exception 'Neplatný SHA-256 otisk.'; end if;
   for v_row in select value from jsonb_array_elements(p_rows) loop
     v_amount:=coalesce((v_row->>'amount')::numeric,0);
-    insert into public.finance_bank_transactions(provider,account_id,external_id,booked_on,value_on,amount,currency,
-      counterparty_name,counterparty_account,counterparty_bank_code,variable_symbol,message,statement_number,
-      booking_code,source_file_name,source_file_sha256,source_sequence,raw_payload)
-    values('raiffeisenbank',v_row->>'account_id',v_row->>'external_id',(v_row->>'booked_on')::date,
-      nullif(v_row->>'value_on','')::date,v_amount,upper(coalesce(nullif(v_row->>'currency',''),'CZK')),
-      nullif(v_row->>'counterparty_name',''),nullif(v_row->>'counterparty_account',''),
-      nullif(v_row->>'counterparty_bank_code',''),nullif(v_row->>'variable_symbol',''),nullif(v_row->>'message',''),
-      nullif(v_row->>'statement_number',''),nullif(v_row->>'booking_code',''),nullif(v_row->>'source_file_name',''),
-      nullif(v_row->>'source_file_sha256',''),nullif(v_row->>'source_sequence','')::integer,v_row)
-    on conflict(provider,account_id,external_id) do update set
-      booked_on=excluded.booked_on,value_on=excluded.value_on,amount=excluded.amount,currency=excluded.currency,
-      counterparty_name=excluded.counterparty_name,counterparty_account=excluded.counterparty_account,
-      counterparty_bank_code=excluded.counterparty_bank_code,variable_symbol=excluded.variable_symbol,
-      message=excluded.message,raw_payload=excluded.raw_payload,imported_at=now()
-    returning id into v_tx_id;
-    v_invoice_id:=null; v_liability_id:=null;
+    v_tx_id:=null;
+    select t.id into v_tx_id
+    from public.finance_bank_transactions t
+    where t.provider='raiffeisenbank' and t.account_id=v_row->>'account_id'
+      and t.booked_on=(v_row->>'booked_on')::date and t.amount=v_amount
+      and t.currency=upper(coalesce(nullif(v_row->>'currency',''),'CZK'))
+      and coalesce(t.variable_symbol,'')=coalesce(v_row->>'variable_symbol','')
+      and coalesce(t.counterparty_name,'')=coalesce(v_row->>'counterparty_name','')
+      and coalesce(t.counterparty_account,'')=coalesce(v_row->>'counterparty_account','')
+      and coalesce(t.counterparty_bank_code,'')=coalesce(v_row->>'counterparty_bank_code','')
+      and coalesce(t.message,'')=coalesce(v_row->>'message','')
+      and coalesce(t.statement_number,'')=coalesce(v_row->>'statement_number','')
+      and coalesce(t.booking_code,'')=coalesce(v_row->>'booking_code','')
+      and coalesce(t.source_sequence,0)=coalesce(nullif(v_row->>'source_sequence','')::integer,0)
+    order by t.id limit 1;
+    if v_tx_id is null then
+      insert into public.finance_bank_transactions(provider,account_id,external_id,booked_on,value_on,amount,currency,
+        counterparty_name,counterparty_account,counterparty_bank_code,variable_symbol,message,statement_number,
+        booking_code,source_file_name,source_file_sha256,source_sequence,raw_payload)
+      values('raiffeisenbank',v_row->>'account_id',v_row->>'external_id',(v_row->>'booked_on')::date,
+        nullif(v_row->>'value_on','')::date,v_amount,upper(coalesce(nullif(v_row->>'currency',''),'CZK')),
+        nullif(v_row->>'counterparty_name',''),nullif(v_row->>'counterparty_account',''),
+        nullif(v_row->>'counterparty_bank_code',''),nullif(v_row->>'variable_symbol',''),nullif(v_row->>'message',''),
+        nullif(v_row->>'statement_number',''),nullif(v_row->>'booking_code',''),nullif(v_row->>'source_file_name',''),
+        nullif(v_row->>'source_file_sha256',''),nullif(v_row->>'source_sequence','')::integer,v_row)
+      on conflict(provider,account_id,external_id) do update set
+        booked_on=excluded.booked_on,value_on=excluded.value_on,amount=excluded.amount,currency=excluded.currency,
+        counterparty_name=excluded.counterparty_name,counterparty_account=excluded.counterparty_account,
+        counterparty_bank_code=excluded.counterparty_bank_code,variable_symbol=excluded.variable_symbol,
+        message=excluded.message,raw_payload=excluded.raw_payload,imported_at=now()
+      returning id into v_tx_id;
+    else
+      update public.finance_bank_transactions
+      set raw_payload=raw_payload||jsonb_build_object('last_seen_import_sha256',p_import_sha256),imported_at=now()
+      where id=v_tx_id;
+    end if;
+    v_invoice_id:=null; v_liability_id:=null; v_match_amount:=null;
     if v_amount<0 and coalesce(v_row->>'variable_symbol','')<>'' then
       select case when count(*)=1 then min(id) end into v_invoice_id
       from public.finance_received_invoices
       where regexp_replace(coalesce(variable_symbol,''),'^0+','')=regexp_replace(v_row->>'variable_symbol','^0+','');
     end if;
     if v_invoice_id is not null then
+      select currency,money_remaining_amount,total_amount
+      into v_invoice_currency,v_money_remaining,v_invoice_total
+      from public.finance_received_invoices where id=v_invoice_id;
+      if upper(coalesce(v_invoice_currency,'CZK'))=upper(coalesce(v_row->>'currency','CZK')) then
+        v_match_amount:=abs(v_amount);
+      elsif coalesce(v_money_remaining,-1)=0 then
+        -- Money exports foreign invoices as CZK equivalents. An exact unique
+        -- VS plus a zero Money remainder confirms the whole converted invoice.
+        v_match_amount:=abs(v_invoice_total);
+      else
+        v_invoice_id:=null;
+      end if;
+    end if;
+    if v_invoice_id is not null then
       insert into public.finance_payment_matches(invoice_id,bank_transaction_id,matched_amount,match_method,confidence,status,confirmed_at)
-      values(v_invoice_id,v_tx_id,abs(v_amount),'exact_vs',100,'confirmed',now()) on conflict do nothing;
+      values(v_invoice_id,v_tx_id,v_match_amount,'exact_vs',100,'confirmed',now())
+      on conflict(invoice_id,bank_transaction_id) where invoice_id is not null do update set
+        matched_amount=excluded.matched_amount,confidence=excluded.confidence,status='confirmed',confirmed_at=coalesce(public.finance_payment_matches.confirmed_at,now());
       v_invoice_matches:=v_invoice_matches+1;
     elsif v_amount<0 then
       select case when count(*)=1 then min(id) end into v_liability_id
@@ -306,7 +344,7 @@ begin
     from public.finance_bank_transactions where raw_payload->>'import_sha256'=p_import_sha256;
     insert into public.finance_bank_imports(import_sha256,source_name,statement_count,transaction_count,first_booked_on,last_booked_on,
       matched_invoice_count,matched_liability_count,imported_by,updated_at)
-    values(p_import_sha256,p_source_name,p_statement_count,coalesce(v_total,p_total_rows),v_first,v_last,
+    values(p_import_sha256,p_source_name,p_statement_count,coalesce(nullif(v_total,0),p_total_rows),v_first,v_last,
       (select count(distinct invoice_id) from public.finance_payment_matches where status='confirmed' and invoice_id is not null),
       (select count(distinct liability_id) from public.finance_payment_matches where status='confirmed' and liability_id is not null),auth.uid(),now())
     on conflict(import_sha256) do update set source_name=excluded.source_name,statement_count=excluded.statement_count,
