@@ -336,6 +336,30 @@ function bestTarget(hint: string | null, rows: any[], fields: string[]) {
   return matches.length === 1 ? matches[0] : null
 }
 
+function purchaseOrderDocumentCandidates(documentNumber: unknown, variableSymbol: unknown) {
+  const values=new Set<string>()
+  for (const source of [documentNumber,variableSymbol]) {
+    const value=String(source || '').trim()
+    if (!value) continue
+    values.add(value)
+    const withoutYear=value.replace(/[\s\/-]+\d{2,4}$/,'').trim()
+    if (withoutYear && withoutYear!==value) values.add(withoutYear)
+  }
+  return [...values]
+}
+
+async function findExistingPurchaseOrder(extraction: any, supplierId: number | null) {
+  const candidates=purchaseOrderDocumentCandidates(extraction.document_number,extraction.variable_symbol)
+  if (!candidates.length) return null
+  let query=admin.from('purchase_orders')
+    .select('id,status,invoice_number,supplier_id,received_at,received_stock_location_id')
+    .in('invoice_number',candidates).neq('status','cancelled').order('id',{ascending:false}).limit(10)
+  if (supplierId) query=query.eq('supplier_id',supplierId)
+  const result=await query
+  if (result.error) throw result.error
+  return result.data?.length===1 ? result.data[0] : null
+}
+
 async function upsertInvoice(queue: any, extraction: any, context: any) {
   const sourceProvider = queue.source_kind === 'email' ? 'email' : queue.source_kind === 'api' ? 'api' : 'manual'
   const supplier = matchSupplier(extraction, context.suppliers)
@@ -393,6 +417,21 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     if (!created.error) context.suppliers.push(created.data)
   }
   const activeSupplier = supplier || matchSupplier(applied, context.suppliers)
+  const existingPurchaseOrder=await findExistingPurchaseOrder(applied,activeSupplier?.id || null)
+  const existingStockReceived=existingPurchaseOrder?.status==='received'
+  if (existingPurchaseOrder) {
+    const stockReceiptStatus=existingStockReceived ? 'received' : 'ordered'
+    const linked=await admin.from('finance_received_invoices').update({
+      purchase_order_id:existingPurchaseOrder.id,stock_receipt_status:stockReceiptStatus,updated_at:new Date().toISOString()
+    }).eq('id',invoice.id)
+    if (linked.error) throw linked.error
+    invoice={...invoice,purchase_order_id:existingPurchaseOrder.id,stock_receipt_status:stockReceiptStatus}
+    await admin.from('finance_document_links_v2').upsert({
+      invoice_id:invoice.id,link_type:'purchase_order',link_id:String(existingPurchaseOrder.id),
+      label:existingStockReceived?'Dříve přijatá skladová příjemka':'Existující nákupní objednávka',source:'system',
+      confirmed_at:new Date().toISOString(),metadata:{matched_by:'supplier_and_document_number',invoice_number:existingPurchaseOrder.invoice_number,status:existingPurchaseOrder.status}
+    },{onConflict:'invoice_id,link_type,link_id'})
+  }
 
   const lineRows:any[] = []
   const unresolved:any[] = []
@@ -405,7 +444,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
       product_id:match.product?.id || null,supplier_mapping_id:match.mapping?.id || null,
       base_units_per_invoice_unit:Number(match.mapping?.base_units_per_invoice_unit || 1),lot_code:line.lot_code,
       best_before_date:safeDate(line.best_before_date),use_by_date:safeDate(line.use_by_date),confidence:Math.min(line.confidence,match.product ? match.confidence : line.confidence),
-      warnings:[...(line.warnings || []),...(!match.product && applied.requires_physical_receipt ? ['Položka není spárovaná se skladovou kartou.'] : [])],raw_payload:line
+      warnings:[...(line.warnings || []),...(!match.product && applied.requires_physical_receipt && !existingStockReceived ? ['Položka není spárovaná se skladovou kartou.'] : [])],raw_payload:line
     })
   }
   let savedLines:any[]=[]
@@ -429,7 +468,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     question_key:'duplicate',question:`Je doklad duplicitou ${duplicates[0].internal_number}?`,
     explanation:'Stejný dodavatel, číslo dokladu a částka už v OLVENDU existují.',answer_type:'boolean',options:[{value:true,label:'Ano, je to duplicita'},{value:false,label:'Ne, je to nový doklad'}],blocking:true
   })
-  for (const line of savedLines) if (applied.requires_physical_receipt && !line.product_id) {
+  for (const line of savedLines) if (applied.requires_physical_receipt && !existingStockReceived && !line.product_id) {
     const words=normalizeText(line.description).split(' ').filter((word:string)=>word.length>3)
     const candidates=context.products.filter((product:any)=>words.some((word:string)=>normalizeText(product.name).includes(word))).slice(0,20)
     questions.push({
@@ -445,7 +484,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
 
   const category = context.categories.find((row:any)=>row.category_key===applied.category_key)
   const actions:any[]=[]
-  if (category?.default_action_type==='stock_receipt' || applied.requires_physical_receipt) {
+  if ((category?.default_action_type==='stock_receipt' || applied.requires_physical_receipt) && !existingStockReceived) {
     const hintedWarehouse=bestTarget(applied.target_hint,context.warehouses,['name','code'])
     const stockLocation=context.stockLocations.find((row:any)=>String(row.id)===String(applied.stock_location_id||'')) || context.stockLocations.find((row:any)=>String(row.warehouse_id)===String(hintedWarehouse?.id)) || (context.stockLocations.length===1 ? context.stockLocations[0] : null)
     if (!stockLocation) questions.push({
