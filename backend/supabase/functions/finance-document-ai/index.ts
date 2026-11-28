@@ -382,7 +382,10 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     },{ onConflict:'invoice_id,sha256' })
   }
 
-  if (!supplier && applied.supplier_name && applied.confidence >= 90) {
+  const normalizedCompanyId=String(applied.supplier_company_id || '').replace(/\D/g,'')
+  const normalizedTaxId=String(applied.supplier_tax_id || '').replace(/\s/g,'').toUpperCase()
+  const hasStrongSupplierIdentity=normalizedCompanyId.length===8 || /^CZ\d{8,10}$/.test(normalizedTaxId)
+  if (!supplier && applied.supplier_name && (hasStrongSupplierIdentity || applied.confidence >= 90)) {
     const created = await admin.from('purchase_suppliers').insert({
       name:applied.supplier_name,company_id:applied.supplier_company_id,tax_id:applied.supplier_tax_id,active:true,
       note:`Automaticky založeno z dokladu ${applied.document_number}; ověřit při první kontrole.`
@@ -414,7 +417,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
 
   const questions:any[]=[]
   if (!applied.document_number) questions.push({ question_key:'document_number',question:'Jaké je číslo tohoto dokladu?',explanation:'Číslo dokladu se nepodařilo bezpečně přečíst.',answer_type:'text',options:[],blocking:true })
-  if (applied.category_key==='other' || applied.confidence<80) questions.push({
+  if (applied.category_key==='other') questions.push({
     question_key:'document_category',question:'Do jaké provozní kategorie tento doklad patří?',
     explanation:checks.warnings.join(' ') || 'AI nemá dostatečnou jistotu.',answer_type:'choice',
     options:context.categories.filter((row:any)=>!['goods','fleet','premises'].includes(row.category_key)).map((row:any)=>({ value:row.category_key,label:row.label })),
