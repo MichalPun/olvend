@@ -1,4 +1,4 @@
-import { supabase } from './supabase.js'
+import { supabase } from './supabase.js?v=20261129-external-v3'
 import { mailApiDownload } from './mail-api.js'
 
 const $ = (id) => document.getElementById(id)
