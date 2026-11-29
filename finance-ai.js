@@ -54,7 +54,31 @@ async function processNewIntake(){const pending=intakeRows.filter(row=>row.statu
 
 async function load(autoClassify=true){status('Načítám jednotnou finanční frontu…');try{const month=`${new Date().toISOString().slice(0,7)}-01`;const [workbench,categoryResult,dashboardResult,obligations,bankDashboardResult,bankResult,intakeResult]=await Promise.all([supabase.from('finance_workbench_v2').select('*').order('source_received_at',{ascending:false}).limit(750),supabase.from('finance_categories_v2').select('*').eq('active',true).order('sort_order'),supabase.rpc('get_finance_backoffice_dashboard_v2',{p_month:month}),supabase.from('finance_expected_obligations_v2').select('*,finance_recurring_commitments_v2(name,commitment_type,supplier_name)').in('status',['expected','document_missing','matched','confirmed']).order('due_date').limit(40),supabase.rpc('finance_bank_ai_dashboard_v3'),supabase.from('finance_bank_transactions').select('id,booked_on,amount,currency,counterparty_name,counterparty_account,variable_symbol,message,imported_at,ai_review_state,category_key,category_confidence,ai_summary,last_ai_error,finance_categories_v2(label)').lt('amount',0).in('ai_review_state',['pending_ai','classifying','needs_review','failed']).order('imported_at',{ascending:false}).limit(250),supabase.from('finance_document_intake_queue').select('id,status,file_name,sender_address,subject,discovered_at,extraction_confidence,warnings,error_message').is('invoice_id',null).in('status',['queued','extracting','needs_review','failed']).order('discovered_at',{ascending:false}).limit(100)]);for(const result of [workbench,categoryResult,dashboardResult,obligations,bankDashboardResult,bankResult,intakeResult])if(result.error)throw result.error;rows=workbench.data||[];categories=categoryResult.data||[];dashboard=dashboardResult.data||{};bankDashboard=bankDashboardResult.data||{};intakeRows=intakeResult.data||[];bankRows=(bankResult.data||[]).map(row=>({...row,category_label:row.finance_categories_v2?.label||null}));renderCategories();renderMetrics();renderTable();renderBank();renderObligations(obligations.data||[]);status('Jednotná finanční fronta je aktuální.','success',`${rows.filter(row=>!['completed','cancelled'].includes(row.processing_state)).length+intakeRows.length+Number(bankDashboard.active||0)} položek k řešení`);if(requestedInvoiceId){const id=requestedInvoiceId;requestedInvoiceId=null;await openInvoice(id)}if(autoClassify&&!autoIntakeStarted&&intakeRows.some(row=>row.status==='queued'))processNewIntake();else if(autoClassify&&!autoBankStarted&&bankRows.some(row=>row.ai_review_state==='pending_ai')){autoBankStarted=true;classifyBank()}}catch(error){console.error(error);status(`Finance se nepodařilo načíst: ${error.message}`,'error')}}
 
-async function openInvoice(id){active=rows.find(row=>Number(row.id)===id);if(!active)return;$('dialogTitle').textContent=`${active.internal_number||'Doklad'} · ${active.supplier_name}`;$('dialogSubtitle').textContent=`${active.document_number||'Bez čísla'} · ${money(active.total_amount,active.currency)}`;$('dialogBody').innerHTML='<div class="empty">Načítám detail…</div>';if(!$('invoiceDialog').open)$('invoiceDialog').showModal();const [lines,questions,actions,events,products,locations]=await Promise.all([supabase.from('finance_invoice_lines_v2').select('*').eq('invoice_id',id).order('line_number'),supabase.from('finance_ai_questions_v2').select('*').eq('invoice_id',id).order('created_at'),supabase.from('finance_ai_actions_v2').select('*').eq('invoice_id',id).order('created_at'),supabase.from('finance_invoice_events').select('*').eq('invoice_id',id).order('created_at',{ascending:false}).limit(30),supabase.from('products').select('id,name,sku,base_unit').eq('active',true).order('name').limit(1000),supabase.from('stock_locations').select('id,name,warehouse_id').eq('active',true).eq('location_type','warehouse').order('name')]);for(const result of [lines,questions,actions,events,products,locations])if(result.error)throw result.error;details={lines:lines.data||[],questions:questions.data||[],actions:actions.data||[],events:events.data||[],products:products.data||[],locations:locations.data||[]};renderDialog()}
+async function openInvoice(id){
+  active=rows.find(row=>Number(row.id)===id)
+  if(!active)return
+  $('dialogTitle').textContent=`${active.internal_number||'Doklad'} · ${active.supplier_name}`
+  $('dialogSubtitle').textContent=`${active.document_number||'Bez čísla'} · ${money(active.total_amount,active.currency)}`
+  $('dialogBody').innerHTML='<div class="empty">Načítám detail…</div>'
+  if(!$('invoiceDialog').open)$('invoiceDialog').showModal()
+  try{
+    const [lines,questions,actions,events,products,locations]=await Promise.all([
+      supabase.from('finance_invoice_lines_v2').select('*').eq('invoice_id',id).order('line_number'),
+      supabase.from('finance_ai_questions_v2').select('*').eq('invoice_id',id).order('created_at'),
+      supabase.from('finance_ai_actions_v2').select('*').eq('invoice_id',id).order('created_at'),
+      supabase.from('finance_invoice_events').select('*').eq('invoice_id',id).order('created_at',{ascending:false}).limit(30),
+      supabase.from('products').select('id,name,sku,base_unit').eq('active',true).order('name').limit(1000),
+      supabase.from('stock_locations').select('id,name,warehouse_id').eq('active',true).eq('location_type','warehouse').order('name')
+    ])
+    for(const result of [lines,questions,actions,products,locations])if(result.error)throw result.error
+    details={lines:lines.data||[],questions:questions.data||[],actions:actions.data||[],events:events.error?[]:(events.data||[]),products:products.data||[],locations:locations.data||[]}
+    renderDialog()
+  }catch(error){
+    console.error(error)
+    $('dialogBody').innerHTML=`<div class="empty">Detail se nepodařilo načíst: ${esc(error.message||'Neznámá chyba')}</div>`
+    status(`Detail faktury se nepodařilo načíst: ${error.message||'Neznámá chyba'}`,'error')
+  }
+}
 const preciseMoney=(value,currency='CZK')=>new Intl.NumberFormat('cs-CZ',{style:'currency',currency,minimumFractionDigits:2,maximumFractionDigits:4}).format(Number(value||0))
 function receiptReview(action){
   if(!action)return ''
