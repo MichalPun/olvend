@@ -115,8 +115,21 @@ async function loadTerritory() {
     const location = locationById.get(String(assignment.location_id))
     if (!location) return []
     const allMachines = machinesByLocation.get(String(location.id)) || []
-    const machineCount = assignment.assignment_scope === 'machines' ? allMachines.filter(machine => (assignment.selected_machine_ids || []).map(String).includes(String(machine.id))).length : allMachines.length
-    return [{ assignment, location, machineCount, role: String(assignment.primary_employee_id) === String(employee.id) ? 'primary' : 'backup' }]
+    if (assignment.assignment_scope !== 'machines') {
+      return [{ assignment, location, machineCount: allMachines.length, role: String(assignment.primary_employee_id) === String(employee.id) ? 'primary' : 'backup' }]
+    }
+    const selected = new Set((assignment.selected_machine_ids || []).map(String))
+    const selectedCount = allMachines.filter(machine => selected.has(String(machine.id))).length
+    const remainingCount = allMachines.length - selectedCount
+    const rows = []
+    if (String(assignment.primary_employee_id) === String(employee.id) && selectedCount) {
+      rows.push({ assignment, location, machineCount: selectedCount, role: 'primary' })
+    }
+    if (String(assignment.backup_employee_id) === String(employee.id)) {
+      if (remainingCount) rows.push({ assignment, location, machineCount: remainingCount, role: 'primary' })
+      if (selectedCount) rows.push({ assignment, location, machineCount: selectedCount, role: 'backup' })
+    }
+    return rows
   }).sort((a, b) => (a.role === b.role ? String(a.location.city || a.location.name).localeCompare(String(b.location.city || b.location.name), 'cs') : a.role === 'primary' ? -1 : 1))
   renderTerritory()
 }

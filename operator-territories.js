@@ -177,10 +177,19 @@ function renderOperators() {
   const counts = new Map(state.employees.map((employee) => [String(employee.id), { locations: 0, machines: 0 }]));
   state.locations.forEach((location) => {
     const assignment = assignmentFor(location.id);
-    const count = counts.get(String(assignment.primary_employee_id || ''));
-    if (!count) return;
-    count.locations += 1;
-    count.machines += assignment.assignment_scope === 'machines' ? (assignment.selected_machine_ids || []).length : machinesFor(location.id).length;
+    const machines = machinesFor(location.id);
+    if (assignment.assignment_scope === 'machines') {
+      const selected = new Set((assignment.selected_machine_ids || []).map(String));
+      const primaryCount = machines.filter((machine) => selected.has(String(machine.id))).length;
+      const secondaryCount = machines.length - primaryCount;
+      const primary = counts.get(String(assignment.primary_employee_id || ''));
+      const secondary = counts.get(String(assignment.backup_employee_id || ''));
+      if (primary && primaryCount) { primary.locations += 1; primary.machines += primaryCount; }
+      if (secondary && secondaryCount) { secondary.locations += 1; secondary.machines += secondaryCount; }
+      return;
+    }
+    const primary = counts.get(String(assignment.primary_employee_id || ''));
+    if (primary) { primary.locations += 1; primary.machines += machines.length; }
   });
   $('operatorList').innerHTML = routeOperators.map((employee) => {
     const count = counts.get(String(employee.id));
@@ -198,9 +207,10 @@ function renderRows() {
     const machines = machinesFor(location.id);
     const assigned = Boolean(assignment.primary_employee_id);
     const exception = assignment.assignment_scope === 'machines';
-    const scopeText = exception ? `${(assignment.selected_machine_ids || []).length} z ${machines.length} automatů` : 'Celá lokalita';
+    const scopeText = exception ? `${(assignment.selected_machine_ids || []).length} hlavní · ${Math.max(machines.length - (assignment.selected_machine_ids || []).length, 0)} druhý operátor` : 'Celá lokalita';
     const type = machines.some((machine) => /snack|food|potrav/i.test(`${machine.machine_type || ''} ${machine.name || ''}`)) ? 'mixed' : 'coffee';
-    return `<tr data-id="${location.id}" data-owner="${esc(assignment.primary_employee_id || '')}" data-status="${!assigned ? 'unassigned' : exception ? 'exception' : 'assigned'}" data-type="${type}" data-search="${esc(locationSearch(location))}"><td><div class="name">${esc(location.name || 'Bez názvu')}</div><div class="sub">${machines.map((machine) => `EV ${machine.evidence_number || '—'}`).join(', ') || 'Bez aktivního automatu'}</div></td><td><b>${esc(location.city || '—')}</b><div class="sub">${esc(location.address || '—')}</div></td><td>${machines.length}</td><td>${esc(location.city || 'Bez oblasti')}</td><td><select class="compact-select assign owner-select">${ownerOptions(assignment.primary_employee_id)}</select></td><td><select class="compact-select assign backup-select">${ownerOptions(assignment.backup_employee_id, 'Bez náhradníka')}</select></td><td>${exception ? `<span class="badge amber">${scopeText}</span>` : scopeText}</td><td>${!assigned ? '<span class="status none">Vyřešit</span>' : exception ? '<span class="status warn">Výjimka</span>' : '<span class="status ok">Přiřazeno</span>'}</td><td><button class="btn icon small" aria-label="Upravit">•••</button></td></tr>`;
+    const owners = [assignment.primary_employee_id, exception ? assignment.backup_employee_id : null].filter(Boolean).join(',');
+    return `<tr data-id="${location.id}" data-owner="${esc(assignment.primary_employee_id || '')}" data-owners="${esc(owners)}" data-status="${!assigned ? 'unassigned' : exception ? 'exception' : 'assigned'}" data-type="${type}" data-search="${esc(locationSearch(location))}"><td><div class="name">${esc(location.name || 'Bez názvu')}</div><div class="sub">${machines.map((machine) => `EV ${machine.evidence_number || '—'}`).join(', ') || 'Bez aktivního automatu'}</div></td><td><b>${esc(location.city || '—')}</b><div class="sub">${esc(location.address || '—')}</div></td><td>${machines.length}</td><td>${esc(location.city || 'Bez oblasti')}</td><td><select class="compact-select assign owner-select">${ownerOptions(assignment.primary_employee_id)}</select></td><td><select class="compact-select assign backup-select">${ownerOptions(assignment.backup_employee_id, exception ? 'Bez druhého operátora' : 'Bez náhradníka')}</select></td><td>${exception ? `<span class="badge amber">${scopeText}</span>` : scopeText}</td><td>${!assigned ? '<span class="status none">Vyřešit</span>' : exception ? '<span class="status warn">Rozděleno</span>' : '<span class="status ok">Přiřazeno</span>'}</td><td><button class="btn icon small" aria-label="Upravit">•••</button></td></tr>`;
   }).join('');
   document.querySelectorAll('#rows tr').forEach((row) => {
     row.addEventListener('click', (event) => { if (!event.target.closest('select')) selectLocation(Number(row.dataset.id), true); });
@@ -288,7 +298,8 @@ function filterRows() {
   const owner = $('ownerFilter').value, status = $('statusFilter').value, type = $('typeFilter').value;
   let count = 0;
   document.querySelectorAll('#rows tr').forEach((row) => {
-    const visible = (!q || row.dataset.search.includes(q)) && (!owner || (owner === '__none' ? !row.dataset.owner : row.dataset.owner === owner)) && (!status || row.dataset.status === status) && (!type || row.dataset.type === type);
+    const rowOwners = String(row.dataset.owners || row.dataset.owner || '').split(',').filter(Boolean);
+    const visible = (!q || row.dataset.search.includes(q)) && (!owner || (owner === '__none' ? !row.dataset.owner : rowOwners.includes(owner))) && (!status || row.dataset.status === status) && (!type || row.dataset.type === type);
     row.hidden = !visible;
     state.markers.get(String(row.dataset.id))?.setOpacity(visible ? 1 : .12);
     if (visible) count += 1;
