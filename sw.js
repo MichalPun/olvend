@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v307-mobile-avatar';
+const CACHE_NAME = 'olvend-v308-mobile-route-preview';
 const APP_SHELL = [
   './',
   './index.html',
