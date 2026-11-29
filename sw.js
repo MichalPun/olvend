@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v301-route-actions';
+const CACHE_NAME = 'olvend-v302-quick-shift-end';
 const APP_SHELL = [
   './',
   './index.html',
