@@ -269,8 +269,10 @@ function financeConfig(input = {}, existing = null) {
 const supportedFinanceAttachment = attachment => {
   const filename = String(attachment?.filename || '').toLowerCase()
   const contentType = String(attachment?.contentType || '').toLowerCase()
-  return /\.(pdf|isdoc|isdocx|xml|jpg|jpeg|png|tif|tiff)$/.test(filename)
-    || ['application/pdf', 'application/isdoc', 'application/xml', 'text/xml', 'image/jpeg', 'image/png', 'image/tiff'].includes(contentType)
+  return /\.(pdf|isdoc|isdocx|xml|jpg|jpeg|png|tif|tiff|gpc|csv|xlsx|xls)$/.test(filename)
+    || ['application/pdf', 'application/isdoc', 'application/xml', 'text/xml', 'text/plain', 'text/csv',
+      'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'image/jpeg', 'image/png', 'image/tiff'].includes(contentType)
 }
 
 const safeFileName = value => String(value || 'priloha').normalize('NFKD').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 120) || 'priloha'
@@ -398,7 +400,9 @@ async function processFinanceDocuments({limit=8}={}) {
       result.items.push({queue_id:item.id,file_name:item.file_name,error:invoked.data?.error || invoked.error?.message || 'AI processing failed'})
     } else {
       result.processed+=1
-      result.items.push({queue_id:item.id,file_name:item.file_name,invoice_id:invoked.data?.invoice_id,state:invoked.data?.state})
+      result.items.push({queue_id:item.id,file_name:item.file_name,document_kind:invoked.data?.document_kind,
+        invoice_id:invoked.data?.invoice_id,payment_instruction_id:invoked.data?.payment_instruction_id,
+        bank_import_sha256:invoked.data?.bank_import_sha256,card_settlement_id:invoked.data?.card_settlement_id,state:invoked.data?.state})
     }
   }
   return result

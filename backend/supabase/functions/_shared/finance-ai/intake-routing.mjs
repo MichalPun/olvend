@@ -1,0 +1,96 @@
+const compact = value => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+
+export function deterministicDocumentKind(queue = {}) {
+  const name=compact(queue.file_name),subject=compact(queue.subject),mime=compact(queue.mime_type)
+  if (/\.gpc$/.test(name) || /gpc/.test(mime)) return 'bank_statement'
+  if (/^\d{7,12}_\d{8}_(czk|eur)\.pdf$/.test(name)
+    || /(global payments|gpnmerchant|vypis plateb|výpis plateb)/.test(`${name} ${subject}`)) return 'card_settlement'
+  if (/\.(isdoc|isdocx)$/.test(name) || /isdoc/.test(mime)) return 'invoice'
+  const signal=`${name} ${subject}`
+  if (/(prikaz|podklad|rekapitulace|vyuctovani).*(mz|odvod|social|zdravot|dph|dan)/.test(signal)
+    || /(mzdy|odvody|socialni pojisteni|zdravotni pojisteni|dph k uhrade)/.test(signal)) return 'payment_instruction'
+  return null
+}
+
+export function normalizeInstruction(extracted = {}, queue = {}) {
+  const items=(Array.isArray(extracted.items)?extracted.items:[]).map((item,index)=>({
+    line_number:index+1,
+    liability_type:item.liability_type || 'other',
+    payee_name:String(item.payee_name || item.employee_name || 'Neurčený příjemce').trim(),
+    employee_name:item.employee_name ? String(item.employee_name).trim() : null,
+    bank_account:item.bank_account ? String(item.bank_account).replace(/\s/g,'') : null,
+    bank_code:item.bank_code ? String(item.bank_code).replace(/\D/g,'').slice(0,4) : null,
+    iban:item.iban ? String(item.iban).replace(/\s/g,'').toUpperCase() : null,
+    variable_symbol:item.variable_symbol ? String(item.variable_symbol).replace(/\D/g,'') : null,
+    constant_symbol:item.constant_symbol ? String(item.constant_symbol).replace(/\D/g,'') : null,
+    specific_symbol:item.specific_symbol ? String(item.specific_symbol).replace(/\D/g,'') : null,
+    payment_message:item.payment_message ? String(item.payment_message).trim() : null,
+    due_date:/^\d{4}-\d{2}-\d{2}$/.test(String(item.due_date||'')) ? item.due_date : null,
+    amount:Number(item.amount || 0),currency:String(item.currency || extracted.currency || 'CZK').toUpperCase(),
+    confidence:Math.max(0,Math.min(100,Number(item.confidence || 0))),
+    warnings:Array.isArray(item.warnings)?item.warnings.map(String):[]
+  })).filter(item=>item.amount>0)
+  const warnings=Array.isArray(extracted.warnings)?extracted.warnings.map(String):[]
+  for (const item of items) {
+    if (!item.bank_account && !item.iban) item.warnings.push('Chybí bankovní účet nebo IBAN.')
+    if (!item.due_date) item.warnings.push('Chybí datum splatnosti.')
+    if (item.payee_name==='Neurčený příjemce') item.warnings.push('Chybí příjemce platby.')
+  }
+  const confidence=Math.max(0,Math.min(100,Number(extracted.confidence || 0)))
+  const historical=Boolean(extracted.is_historical)
+    || /(test|zkouska|histor|jiz uhrazen|nehradit|nezadavat znovu)/.test(compact(`${queue.subject||''} ${extracted.title||''}`))
+  const needsReview=confidence<99 || !items.length || items.some(item=>item.confidence<99 || item.warnings.length)
+  return {
+    instruction_type:extracted.instruction_type || 'other',title:String(extracted.title || queue.subject || 'Podklad k úhradě').trim(),
+    period_from:/^\d{4}-\d{2}-\d{2}$/.test(String(extracted.period_from||''))?extracted.period_from:null,
+    period_to:/^\d{4}-\d{2}-\d{2}$/.test(String(extracted.period_to||''))?extracted.period_to:null,
+    currency:String(extracted.currency || items[0]?.currency || 'CZK').toUpperCase(),
+    total_amount:items.reduce((sum,item)=>sum+item.amount,0),confidence,
+    is_historical:historical,warnings:[...warnings,...items.flatMap(item=>item.warnings)],
+    status:historical?'historical':needsReview?'needs_review':'ready',items
+  }
+}
+
+function gpcDate(value) {
+  const text=String(value||'').trim()
+  if(!/^\d{6}$/.test(text)||text==='000000')return null
+  const day=Number(text.slice(0,2)),month=Number(text.slice(2,4)),year=2000+Number(text.slice(4,6))
+  const date=new Date(Date.UTC(year,month-1,day))
+  return date.getUTCFullYear()===year&&date.getUTCMonth()===month-1&&date.getUTCDate()===day
+    ? `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`:null
+}
+
+async function sha256Hex(bytes) {
+  const digest=await crypto.subtle.digest('SHA-256',bytes)
+  return [...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('')
+}
+
+export async function parseGpc(bytes,fileName='statement.gpc') {
+  const raw=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes)
+  const sourceSha=await sha256Hex(raw),text=new TextDecoder('windows-1250').decode(raw)
+  const lines=text.split(/\r?\n/),header=lines.find(line=>line.startsWith('074'))
+  if(!header)throw new Error('Soubor neobsahuje hlavičku bankovního výpisu GPC (074).')
+  const accountId=header.slice(3,19).replace(/^0+/,'')||'0'
+  const statementNumber=header.slice(105,108).trim()
+  const currency=(fileName.match(/_(CZK|EUR)_/i)?.[1]||'CZK').toUpperCase()
+  const rows=[];let current=null,sequence=0
+  for(const line of lines){
+    if(line.startsWith('075')){
+      if(current)rows.push(current)
+      sequence+=1
+      const code=line.slice(60,61),minor=Number(line.slice(48,60)||0)
+      let amount=minor/100;if(['1','4'].includes(code))amount=-amount
+      const fingerprint=new TextEncoder().encode(`${accountId}|${sourceSha}|${sequence}|${line}`)
+      current={account_id:accountId,external_id:await sha256Hex(fingerprint),booked_on:gpcDate(line.slice(122,128))||gpcDate(header.slice(108,114)),
+        value_on:gpcDate(line.slice(91,97)),amount,currency,counterparty_name:line.slice(97,117).trim()||null,
+        counterparty_account:line.slice(19,35).replace(/^0+/,'')||null,counterparty_bank_code:line.slice(73,77).trim()||null,
+        variable_symbol:line.slice(61,71).trim().replace(/^0+/,'')||null,message:null,statement_number:statementNumber||null,
+        booking_code:code||null,source_file_name:fileName,source_file_sha256:sourceSha,source_sequence:sequence,import_sha256:sourceSha}
+    }else if(current&&['078','079'].includes(line.slice(0,3))){
+      const addition=line.slice(3).trim();if(addition)current.message=[current.message,addition].filter(Boolean).join(' ')
+    }
+  }
+  if(current)rows.push(current)
+  if(!rows.length)throw new Error('Výpis GPC neobsahuje žádný bankovní pohyb (075).')
+  return {rows,import_sha256:sourceSha,statement_count:1,source_name:fileName}
+}
