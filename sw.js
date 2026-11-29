@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v305-mobile-moje-approved';
+const CACHE_NAME = 'olvend-v306-mobile-moje-subpages';
 const APP_SHELL = [
   './',
   './index.html',
