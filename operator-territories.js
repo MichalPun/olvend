@@ -11,6 +11,21 @@ const employeeById = (id) => state.employees.find((employee) => String(employee.
 const assignmentFor = (locationId) => state.assignments.get(String(locationId)) || { location_id: locationId, primary_employee_id: null, backup_employee_id: null, assignment_scope: 'location', selected_machine_ids: [], effective_from: new Date().toISOString().slice(0, 10), note: '' };
 const machinesFor = (locationId) => state.machines.filter((machine) => String(machine.location_id) === String(locationId));
 const colorForEmployee = (id) => employeeById(id)?.color || '#7b8493';
+const machineLabel = (machine) => `EV ${machine.evidence_number || '—'} · ${machine.name || machine.machine_type || 'Automat'}`;
+const machineResponsibilities = (locationId) => {
+  const assignment = assignmentFor(locationId);
+  const machines = machinesFor(locationId);
+  if (assignment.assignment_scope !== 'machines') {
+    return machines.length ? [{ employeeId: assignment.primary_employee_id || null, machines, role: 'primary' }] : [];
+  }
+  const selected = new Set((assignment.selected_machine_ids || []).map(String));
+  const primaryMachines = machines.filter((machine) => selected.has(String(machine.id)));
+  const secondaryMachines = machines.filter((machine) => !selected.has(String(machine.id)));
+  return [
+    primaryMachines.length ? { employeeId: assignment.primary_employee_id || null, machines: primaryMachines, role: 'primary' } : null,
+    secondaryMachines.length ? { employeeId: assignment.backup_employee_id || null, machines: secondaryMachines, role: 'secondary' } : null
+  ].filter(Boolean);
+};
 const mapPointFor = (location) => {
   if (location.latitude == null || location.longitude == null || location.latitude === '' || location.longitude === '') return null;
   const lat = Number(location.latitude), lng = Number(location.longitude);
@@ -54,9 +69,33 @@ async function requireManager() {
 }
 
 function markerIcon(location) {
-  const assignment = assignmentFor(location.id);
   const label = machinesFor(location.id).length || '•';
-  return L.divIcon({ className: 'marker-label', html: `<span style="display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:${colorForEmployee(assignment.primary_employee_id)}">${label}</span>` });
+  const responsibilities = machineResponsibilities(location.id);
+  const total = responsibilities.reduce((sum, item) => sum + item.machines.length, 0) || 1;
+  let start = 0;
+  const stops = responsibilities.map((item) => {
+    const end = start + item.machines.length / total * 100;
+    const stop = `${colorForEmployee(item.employeeId)} ${start.toFixed(2)}% ${end.toFixed(2)}%`;
+    start = end;
+    return stop;
+  });
+  const background = stops.length > 1 ? `conic-gradient(${stops.join(',')})` : colorForEmployee(responsibilities[0]?.employeeId);
+  return L.divIcon({
+    className: 'marker-label',
+    html: `<span class="marker-core ${responsibilities.length > 1 ? 'is-split' : ''}" style="--marker-bg:${background}">${label}</span>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16]
+  });
+}
+
+function responsibilityName(item) {
+  return employeeName(employeeById(item.employeeId));
+}
+
+function responsibilityPopup(location) {
+  const responsibilities = machineResponsibilities(location.id);
+  const rows = responsibilities.map((item) => `<div class="map-owner-row"><i style="--c:${colorForEmployee(item.employeeId)}"></i><div><strong>${esc(responsibilityName(item))}</strong><small>${item.machines.length} ${item.machines.length === 1 ? 'automat' : item.machines.length < 5 ? 'automaty' : 'automatů'} · ${item.role === 'secondary' ? 'druhý operátor' : 'hlavní operátor'}</small><span>${item.machines.map((machine) => esc(machineLabel(machine))).join('<br>')}</span></div></div>`).join('');
+  return `<div class="map-popup"><b>${esc(location.name || 'Lokalita')}</b><p>${esc(location.city || '')}${location.address ? ` · ${esc(location.address)}` : ''}</p>${rows || '<div class="map-owner-empty">Bez aktivního automatu</div>'}</div>`;
 }
 
 function ownerOptions(selected, emptyLabel = 'Bez operátora') {
@@ -68,7 +107,7 @@ function locationSearch(location) {
 }
 
 function renderLegend() {
-  $('mapLegend').innerHTML = state.employees.map((employee) => `<span class="badge"><i class="legend-dot" style="--c:${employee.color}"></i>${esc(employee.name || employeeName(employee))}</span>`).join('') + '<span class="badge"><i class="legend-dot" style="--c:#7b8493"></i>Bez operátora</span>';
+  $('mapLegend').innerHTML = state.employees.map((employee) => `<span class="badge"><i class="legend-dot" style="--c:${employee.color}"></i>${esc(employee.name || employeeName(employee))}</span>`).join('') + '<span class="badge"><i class="legend-dot" style="--c:#7b8493"></i>Bez operátora</span><span class="badge split-legend"><i></i>Dělený bod = více operátorů</span>';
 }
 
 function distanceKm(a, b) {
@@ -129,7 +168,7 @@ function renderTerritories() {
   state.territoryLayers = [];
   state.employees.filter((employee) => employee.isRouteOperator).forEach((employee) => {
     const points = state.locations
-      .filter((location) => String(assignmentFor(location.id).primary_employee_id || '') === String(employee.id))
+      .filter((location) => machineResponsibilities(location.id).some((item) => item.machines.length && String(item.employeeId || '') === String(employee.id)))
       .map(mapPointFor)
       .filter(Boolean);
     pointClusters(points).forEach((cluster) => {
@@ -158,11 +197,12 @@ function renderMap() {
     const point = mapPointFor(location);
     if (!point) return;
     const [lat, lng] = point;
-    const assignment = assignmentFor(location.id);
-    const owner = employeeName(employeeById(assignment.primary_employee_id));
+    const responsibilities = machineResponsibilities(location.id);
+    const owners = responsibilities.map(responsibilityName).filter((value, index, all) => all.indexOf(value) === index);
+    const owner = owners.join(' + ') || 'Bez operátora';
     const marker = L.marker([lat, lng], { icon: markerIcon(location) }).addTo(map)
-      .bindTooltip(`${location.name || 'Lokalita'} · ${owner}`)
-      .bindPopup(`<b>${esc(location.name || 'Lokalita')}</b><br>${esc(location.city || '')} · ${esc(location.address || '')}<br>${machinesFor(location.id).length} automatů · ${esc(owner)}`);
+      .bindTooltip(`${esc(location.name || 'Lokalita')} · ${esc(owner)}`)
+      .bindPopup(responsibilityPopup(location), { minWidth: 260, maxWidth: 340 });
     marker.on('click', () => selectLocation(location.id, false));
     state.markers.set(String(location.id), marker);
     bounds.push([lat, lng]);
@@ -266,7 +306,11 @@ function renderMachineScope(location, assignment) {
   const machines = machinesFor(location.id);
   const selected = new Set((assignment.selected_machine_ids || []).map(String));
   $('machineScope').hidden = $('editScope').value !== 'machines';
-  $('machineScope').innerHTML = machines.map((machine) => `<label class="machine-row"><input type="checkbox" value="${machine.id}" ${selected.has(String(machine.id)) ? 'checked' : ''}><b>EV ${machine.evidence_number || '—'}</b><span>${esc(machine.name || machine.machine_type || 'Automat')}</span></label>`).join('');
+  $('machineScope').innerHTML = machines.map((machine) => {
+    const isPrimary = selected.has(String(machine.id));
+    const assignedEmployee = employeeById(isPrimary ? assignment.primary_employee_id : assignment.backup_employee_id);
+    return `<label class="machine-row"><input type="checkbox" value="${machine.id}" ${isPrimary ? 'checked' : ''}><b>EV ${machine.evidence_number || '—'}</b><span>${esc(machine.name || machine.machine_type || 'Automat')}<small><i style="--c:${colorForEmployee(assignedEmployee?.id)}"></i>${esc(employeeName(assignedEmployee))}</small></span></label>`;
+  }).join('');
 }
 
 async function saveAssignment(locationId, primaryId, backupId, scope, machineIds) {
