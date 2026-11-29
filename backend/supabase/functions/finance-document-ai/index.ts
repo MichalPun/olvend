@@ -285,6 +285,8 @@ async function extractCardSettlement(file:Blob,queue:any){
 async function storeCardSettlement(queue:any,extracted:any){
   const imported=await admin.rpc('finance_import_card_settlement_v1',{p_queue_id:queue.id,p_payload:extracted.settlement})
   if(imported.error)throw imported.error
+  const refreshed=await admin.rpc('finance_refresh_card_control_v2',{p_settlement_id:imported.data?.settlement_id})
+  if(refreshed.error)throw refreshed.error
   await admin.from('finance_document_intake_queue').update({document_kind:'card_settlement',status:'card_settlement_imported',
     extraction_confidence:extracted.settlement.confidence,extracted_payload:extracted.settlement,warnings:extracted.settlement.warnings,
     processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
