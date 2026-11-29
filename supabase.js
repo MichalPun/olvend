@@ -118,14 +118,17 @@ if (!publicPages.has(pageName) && !localPreview) {
   if (typeof navigator === 'undefined' || navigator.onLine !== false) {
     const restrictedPortal = restrictedPortalPages.has(pageName)
     const internalFinance = internalFinancePages.has(pageName)
-    const accessCheck = restrictedPortal || internalFinance
-      ? await supabase.rpc('finance_portal_scope_v1')
-      : await supabase.rpc('security_active_employee')
-    const active = restrictedPortal ? Boolean(accessCheck.data) : internalFinance ? accessCheck.data === 'internal' : accessCheck.data === true
+    const accessCheck = restrictedPortal
+      ? await supabase.functions.invoke('accountant-package-export', { body: { action: 'scope' } })
+      : internalFinance
+        ? await supabase.rpc('finance_portal_scope_v1')
+        : await supabase.rpc('security_active_employee')
+    const accessScope = restrictedPortal ? accessCheck.data?.scope : accessCheck.data
+    const active = restrictedPortal ? accessScope === 'accountant' || accessScope === 'internal' : internalFinance ? accessScope === 'internal' : accessScope === true
     if (accessCheck.error || !active) {
       if ((restrictedPortal || internalFinance) && !accessCheck.error) {
         if (restrictedPortal) await supabase.auth.signOut({ scope: 'local' })
-        window.location.replace(restrictedPortal ? 'accountant-login.html' : accessCheck.data === 'accountant' ? 'accountant-portal.html' : 'dashboard.html')
+        window.location.replace(restrictedPortal ? 'accountant-login.html' : accessScope === 'accountant' ? 'accountant-portal.html' : 'dashboard.html')
         throw new Error(restrictedPortal ? 'Přístup k portálu účetní není aktivní.' : 'Přístup k financím vyžaduje manažerské oprávnění.')
       }
       if (!accessCheck.error || accessCheck.error.code === '42501') await supabase.auth.signOut({ scope: 'local' })

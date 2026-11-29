@@ -1,4 +1,4 @@
-import { supabase } from './supabase.js'
+import { supabase } from './supabase.js?v=20261129-external-v3'
 
 const form = document.getElementById('loginForm')
 const emailInput = document.getElementById('emailInput')
