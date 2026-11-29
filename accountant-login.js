@@ -13,8 +13,8 @@ function showStatus(message, type = 'error') {
 }
 
 async function verifyAccess() {
-  const { data: scope, error } = await supabase.rpc('finance_portal_scope_v1')
-  if (error || !['accountant', 'internal'].includes(scope)) {
+  const { data, error } = await supabase.functions.invoke('accountant-package-export', { body: { action: 'scope' } })
+  if (error || !['accountant', 'internal'].includes(data?.scope)) {
     await supabase.auth.signOut({ scope: 'local' })
     throw new Error('Pro tento účet není účetní portál aktivní.')
   }

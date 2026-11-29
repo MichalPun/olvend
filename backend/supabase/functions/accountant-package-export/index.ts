@@ -126,6 +126,41 @@ async function authorize(req: Request, admin: ReturnType<typeof createClient>) {
   return { authUserId: user.id, actorId: null, kind: 'accountant' }
 }
 
+async function handlePortalAction(action: string, payload: any, actor: { kind: string }, admin: ReturnType<typeof createClient>) {
+  if (action === 'scope') return json({ ok: true, scope: actor.kind })
+
+  if (action === 'bootstrap') {
+    const [{ data: ready, error: readyError }, { data: packages, error: packagesError }] = await Promise.all([
+      admin.from('finance_accountant_workbench_v2').select('*').eq('queue_status', 'ready').order('ready_at'),
+      admin.from('finance_accounting_packages').select('*').neq('status', 'draft').order('period_end', { ascending: false }).limit(36),
+    ])
+    if (readyError) throw new Error(readyError.message)
+    if (packagesError) throw new Error(packagesError.message)
+    return json({ ok: true, scope: actor.kind, ready: ready || [], packages: packages || [] })
+  }
+
+  if (action === 'package_detail') {
+    const packageId = Number(payload?.package_id)
+    if (!Number.isInteger(packageId) || packageId <= 0) throw Object.assign(new Error('Neplatný účetní balíček.'), { status: 400 })
+    const { data, error } = await admin.rpc('finance_get_accounting_package_v1', { p_package_id: packageId })
+    if (error) throw new Error(error.message)
+    if (!data?.package) throw Object.assign(new Error('Účetní balíček nebyl nalezen.'), { status: 404 })
+    return json({ ok: true, ...data })
+  }
+
+  if (action === 'download_existing') {
+    const packageId = Number(payload?.package_id)
+    if (!Number.isInteger(packageId) || packageId <= 0) throw Object.assign(new Error('Neplatný účetní balíček.'), { status: 400 })
+    const { data: audit, error: auditError } = await admin.rpc('finance_accountant_package_downloaded_v2', { p_package_id: packageId })
+    if (auditError) throw new Error(auditError.message)
+    const { data: signed, error: signedError } = await admin.storage.from('finance-private').createSignedUrl(audit.storage_path, 300, { download: audit.file_name })
+    if (signedError || !signed?.signedUrl) throw new Error(signedError?.message || 'Odkaz ke stažení se nepodařilo vytvořit.')
+    return json({ ok: true, package: audit, signed_url: signed.signedUrl, file_name: audit.file_name })
+  }
+
+  throw Object.assign(new Error('Neznámá operace účetního portálu.'), { status: 400 })
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
   if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405)
@@ -137,6 +172,8 @@ Deno.serve(async (req) => {
   try {
     const actor = await authorize(req, admin)
     const payload = await req.json().catch(() => ({}))
+    const action = String(payload?.action || 'export')
+    if (action !== 'export') return await handlePortalAction(action, payload, actor, admin)
     const requestedIds = Array.from(new Set((Array.isArray(payload?.invoice_ids) ? payload.invoice_ids : []).map(Number).filter((id) => Number.isInteger(id) && id > 0)))
     let queueQuery = admin.from('finance_accountant_queue_v2').select('invoice_id,status').eq('status', 'ready').order('ready_at')
     if (requestedIds.length) queueQuery = queueQuery.in('invoice_id', requestedIds)
