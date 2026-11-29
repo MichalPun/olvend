@@ -7,6 +7,8 @@ const INGEST_URL = "https://rerjlkrhiytgscjerqgs.supabase.co/functions/v1/mojio-
 const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_A8OxCcapdNXAzQLjLsW5iA_XtGvBZ0S";
 const SYNC_ALARM = "olvend-motion-sync";
 const REFRESH_ALARM = "olvend-motion-refresh";
+const MIN_TOKEN_VALIDITY_MS = 5 * 60 * 1000;
+const pendingTabRequests = new Map();
 
 async function setStatus(patch) {
   await chrome.storage.local.set({ status: { ...(await chrome.storage.local.get("status")).status, ...patch } });
@@ -19,6 +21,10 @@ function jwtExpiry(token) {
   } catch (_) {
     return 0;
   }
+}
+
+function tokenIsUsable(token, minimumValidityMs = MIN_TOKEN_VALIDITY_MS) {
+  return Boolean(token) && jwtExpiry(token) - Date.now() > minimumValidityMs;
 }
 
 async function fetchJson(url, token) {
@@ -81,26 +87,40 @@ async function syncFleet() {
 }
 
 async function ensureBackgroundTab(url, storageKey) {
-  const stored = await chrome.storage.local.get(storageKey);
-  if (stored[storageKey]) {
-    try {
-      const existing = await chrome.tabs.get(stored[storageKey]);
-      if (existing) return existing.id;
-    } catch (_) {
+  if (pendingTabRequests.has(storageKey)) return pendingTabRequests.get(storageKey);
+
+  const request = (async () => {
+    const prefixes = storageKey === "temporaryMojioTabId"
+      ? ["https://tmobile-cz-web.moj.io/", "https://tmobile-cz-identity.moj.io/"]
+      : [new URL(url).origin + "/"];
+    const isExpectedTab = (tab) => prefixes.some((prefix) => tab?.url?.startsWith(prefix));
+    const stored = await chrome.storage.local.get(storageKey);
+    if (stored[storageKey]) {
+      try {
+        const existing = await chrome.tabs.get(stored[storageKey]);
+        if (isExpectedTab(existing)) return existing.id;
+      } catch (_) {}
+      // Edge může po restartu znovu použít stejné číslo pro jinou kartu.
+      // Starý údaj pouze zapomeneme; cizí kartu nikdy nezavíráme.
       await chrome.storage.local.remove(storageKey);
     }
-  }
-  const tab = await chrome.tabs.create({ url, active: false });
-  await chrome.storage.local.set({ [storageKey]: tab.id });
-  return tab.id;
-}
 
-async function closeTemporaryTab(storageKey) {
-  const stored = await chrome.storage.local.get(storageKey);
-  const tabId = stored[storageKey];
-  if (!tabId) return;
-  await chrome.storage.local.remove(storageKey);
-  try { await chrome.tabs.remove(tabId); } catch (_) {}
+    // Po restartu service workeru může být ID karty ztracené. Nejdřív proto
+    // použijeme už otevřenou kartu a teprve potom případně vytvoříme novou.
+    const tabs = await chrome.tabs.query({});
+    const existing = tabs.find(isExpectedTab);
+    if (existing?.id) {
+      await chrome.storage.local.set({ [storageKey]: existing.id });
+      return existing.id;
+    }
+
+    const tab = await chrome.tabs.create({ url, active: false });
+    await chrome.storage.local.set({ [storageKey]: tab.id });
+    return tab.id;
+  })().finally(() => pendingTabRequests.delete(storageKey));
+
+  pendingTabRequests.set(storageKey, request);
+  return request;
 }
 
 async function refreshSessionsIfNeeded() {
@@ -115,8 +135,15 @@ async function refreshSessionsIfNeeded() {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "mojio-token" && message.token) {
+    if (!tokenIsUsable(message.token)) {
+      setStatus({
+        state: "needs_mojio",
+        message: "Přihlášení T-Mobile Motion vypršelo. Přihlaste se v otevřené kartě.",
+        lastAttemptAt: new Date().toISOString(),
+      }).then(() => sendResponse({ ok: false, reason: "expired_token" }));
+      return true;
+    }
     chrome.storage.local.set({ mojioToken: message.token }).then(async () => {
-      await closeTemporaryTab("temporaryMojioTabId");
       await syncFleet();
       sendResponse({ ok: true });
     });
@@ -124,7 +151,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === "olvend-token" && message.token) {
     chrome.storage.local.set({ olvendToken: message.token }).then(async () => {
-      await closeTemporaryTab("temporaryOlvendTabId");
       await syncFleet();
       sendResponse({ ok: true });
     });
