@@ -2,7 +2,7 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     (async () => {
       try {
-        const PWA_BOOTSTRAP_VERSION = '20261129-mobile-moje-subpages-v4';
+        const PWA_BOOTSTRAP_VERSION = '20261129-mobile-avatar-v5';
         const PWA_BOOTSTRAP_KEY = 'olvendPwaBootstrapVersion';
         const PWA_RELOAD_KEY = 'olvendPwaReloadVersion';
         let reloadingForUpdate = false;
@@ -14,7 +14,7 @@ if ('serviceWorker' in navigator) {
           window.location.reload();
         });
 
-        const registration = await navigator.serviceWorker.register('./sw.js?v=20261129-mobile-moje-subpages-v4', {
+        const registration = await navigator.serviceWorker.register('./sw.js?v=20261129-mobile-avatar-v5', {
           updateViaCache: 'none'
         });
         await registration.update();
