@@ -1,9 +1,11 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { XMLParser } from 'https://esm.sh/fast-xml-parser@4.5.3'
+import * as XLSX from 'npm:xlsx@0.18.5'
 import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
   normalizeText, outputText, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
+import {deterministicDocumentKind,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -182,6 +184,162 @@ const bankClassificationSchema = {
     }
   },
   required: ['items']
+}
+
+const documentKindSchema = {
+  type:'object',additionalProperties:false,
+  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','card_settlement','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
+  required:['document_kind','reason','confidence']
+}
+
+const paymentInstructionItemSchema = {
+  type:'object',additionalProperties:false,
+  properties:{
+    liability_type:{type:'string',enum:['wage_net','social_insurance','health_insurance','payroll_tax','vat','income_tax','other_tax','loan_payment','other']},
+    payee_name:{type:'string'},employee_name:{type:['string','null']},bank_account:{type:['string','null']},bank_code:{type:['string','null']},iban:{type:['string','null']},
+    variable_symbol:{type:['string','null']},constant_symbol:{type:['string','null']},specific_symbol:{type:['string','null']},payment_message:{type:['string','null']},
+    due_date:{type:['string','null']},amount:{type:'number'},currency:{type:'string'},confidence:{type:'number',minimum:0,maximum:100},warnings:{type:'array',items:{type:'string'}}
+  },
+  required:['liability_type','payee_name','employee_name','bank_account','bank_code','iban','variable_symbol','constant_symbol','specific_symbol','payment_message','due_date','amount','currency','confidence','warnings']
+}
+
+const paymentInstructionSchema = {
+  type:'object',additionalProperties:false,
+  properties:{
+    instruction_type:{type:'string',enum:['payroll','social_insurance','health_insurance','payroll_tax','vat','income_tax','mixed','other']},
+    title:{type:'string'},period_from:{type:['string','null']},period_to:{type:['string','null']},currency:{type:'string'},
+    is_historical:{type:'boolean'},confidence:{type:'number',minimum:0,maximum:100},warnings:{type:'array',items:{type:'string'}},
+    items:{type:'array',items:paymentInstructionItemSchema}
+  },
+  required:['instruction_type','title','period_from','period_to','currency','is_historical','confidence','warnings','items']
+}
+
+const cardSettlementTerminalSchema={
+  type:'object',additionalProperties:false,
+  properties:{terminal_id:{type:'string'},transaction_count:{type:'integer'},gross_amount:{type:'number'},fee_amount:{type:'number'},dcc_income:{type:'number'},gratuity_amount:{type:'number'},net_amount:{type:'number'}},
+  required:['terminal_id','transaction_count','gross_amount','fee_amount','dcc_income','gratuity_amount','net_amount']
+}
+const cardSettlementSchema={
+  type:'object',additionalProperties:false,
+  properties:{provider:{type:'string'},merchant_id:{type:'string'},settlement_date:{type:'string'},period_from:{type:['string','null']},period_to:{type:['string','null']},transaction_from:{type:['string','null']},transaction_to:{type:['string','null']},
+    payout_reference:{type:['string','null']},bank_account_last4:{type:['string','null']},currency:{type:'string'},transaction_count:{type:'integer'},gross_amount:{type:'number'},
+    fee_amount:{type:'number'},dcc_income:{type:'number'},chargeback_amount:{type:'number'},net_amount:{type:'number'},confidence:{type:'number',minimum:0,maximum:100},
+    warnings:{type:'array',items:{type:'string'}},terminals:{type:'array',items:cardSettlementTerminalSchema}},
+  required:['provider','merchant_id','settlement_date','period_from','period_to','transaction_from','transaction_to','payout_reference','bank_account_last4','currency','transaction_count','gross_amount','fee_amount','dcc_income','chargeback_amount','net_amount','confidence','warnings','terminals']
+}
+
+function inputContent(bytes:Uint8Array,mime:string,fileName:string,prompt:string) {
+  const content:any[]=[{type:'input_text',text:prompt}]
+  if(/^image\//i.test(mime))content.push({type:'input_image',image_url:dataUrl(mime,bytes),detail:'high'})
+  else if(/\.(xlsx|xls)$/i.test(fileName)||/spreadsheet|excel/i.test(mime)){
+    const workbook=XLSX.read(bytes,{type:'array',cellDates:true})
+    const sheets=workbook.SheetNames.map(name=>`LIST: ${name}\n${XLSX.utils.sheet_to_csv(workbook.Sheets[name],{FS:'\t'})}`).join('\n\n')
+    content.push({type:'input_text',text:sheets.slice(0,600000)})
+  }else if(/^text\//i.test(mime)||/\.(csv|txt)$/i.test(fileName))content.push({type:'input_text',text:new TextDecoder('utf-8').decode(bytes)})
+  else content.push({type:'input_file',filename:fileName||'doklad.pdf',file_data:dataUrl(mime,bytes),detail:'high'})
+  return content
+}
+
+async function openAiStructured(content:any[],schema:any,name:string,instructions:string) {
+  if(!OPENAI_API_KEY)throw new Error('Na serveru chybí OPENAI_API_KEY.')
+  const body={model:MODEL,store:false,instructions,input:[{role:'user',content}],text:{format:{type:'json_schema',name,strict:true,schema}}}
+  let response:Response|null=null,payload:any=null,attempts=0
+  while(attempts<3){
+    attempts+=1
+    response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${OPENAI_API_KEY}`,'Content-Type':'application/json'},body:JSON.stringify(body)})
+    payload=await response.json().catch(()=>({}))
+    if(response.ok)break
+    if(![408,409,429,500,502,503,504].includes(response.status)||attempts>=3)throw Object.assign(new Error(payload?.error?.message||`AI služba vrátila chybu ${response.status}.`),{attempts})
+    await new Promise(resolve=>setTimeout(resolve,Math.min(3000,500*attempts*attempts)))
+  }
+  const value=outputText(payload);if(!value)throw new Error('AI nevrátila strukturovaný výsledek.')
+  return {value:JSON.parse(value),providerRequestId:payload.id||null,usage:payload.usage||{},attempts}
+}
+
+async function classifyDocumentKind(file:Blob,queue:any) {
+  const deterministic=deterministicDocumentKind(queue)
+  if(deterministic)return {document_kind:deterministic,reason:'Jednoznačný typ podle názvu, formátu nebo předmětu.',confidence:100,usage:{}}
+  const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/octet-stream'
+  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který není dodavatelskou fakturou. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. unknown = ostatní. Nic neúčtuj ani nevytvářej platbu.'
+  const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),documentKindSchema,'olvend_document_kind','Jsi bezpečný třídič českých finančních dokumentů. Rozlišuj fakturu od pouhého podkladu k úhradě.')
+  return {...result.value,usage:result.usage,providerRequestId:result.providerRequestId,attempts:result.attempts}
+}
+
+async function extractPaymentInstruction(file:Blob,queue:any) {
+  const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/octet-stream'
+  const prompt=`Vytěž podklad účetní k úhradě pro OLMIKA/OLVEND. Každý příjemce musí být samostatná položka. Rozliš čisté mzdy, sociální, zdravotní, daň ze mzdy, DPH, daň z příjmu a ostatní. Částky, účty, symboly a splatnosti opisuj doslova. Pokud dokument říká TEST, historické, již uhrazeno, nehradit nebo nezadávat znovu, nastav is_historical=true. Chybějící údaje nech null a uveď varování. Kontext e-mailu: ${JSON.stringify({sender:queue.sender_address,subject:queue.subject,received_at:queue.message_received_at})}`
+  const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),paymentInstructionSchema,'olvend_payment_instruction','Jsi přesný pracovník závazků. Nevytváříš účetní MD/D ani bankovní platbu. Všechna confidence jsou procenta 0 až 100.')
+  return {...result,instruction:normalizeInstruction(result.value,queue)}
+}
+
+async function extractCardSettlement(file:Blob,queue:any){
+  const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/pdf'
+  const prompt='Vytěž pouze souhrn denního karetního zúčtování a tabulku Souhrn za platební terminály. Nevypisuj stovky jednotlivých transakcí. period_from/period_to a transaction_from/transaction_to určete podle skutečně nejstaršího a nejnovějšího času v Podrobném přehledu transakcí, nikoli podle formálního sledovaného období v hlavičce. Čas vrať jako ISO 8601 s českým časovým posunem, například 2026-11-28T22:48:00+01:00. fee_amount vrať jako kladnou absolutní částku, přestože je v PDF provize záporně. chargeback_amount vrať jako kladnou srážku. Ověř rovnici gross_amount - fee_amount + dcc_income - chargeback_amount = net_amount. payout_reference je pořadové číslo výpisu. Tento dokument není faktura a tržby se nesmí podruhé zapisovat.'
+  const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),cardSettlementSchema,'olvend_card_settlement','Jsi přesný pracovník párování karetních zúčtování. Částky opisuj ze souhrnu a nic si nevymýšlej.')
+  const value=result.value
+  value.fee_amount=Math.abs(Number(value.fee_amount||0));value.chargeback_amount=Math.abs(Number(value.chargeback_amount||0));value.gross_amount=Number(value.gross_amount||0);value.net_amount=Number(value.net_amount||0);value.dcc_income=Number(value.dcc_income||0)
+  value.terminals=(Array.isArray(value.terminals)?value.terminals:[]).map((item:any)=>({...item,fee_amount:Math.abs(Number(item.fee_amount||0))}))
+  return {...result,settlement:value}
+}
+
+async function storeCardSettlement(queue:any,extracted:any){
+  const imported=await admin.rpc('finance_import_card_settlement_v1',{p_queue_id:queue.id,p_payload:extracted.settlement})
+  if(imported.error)throw imported.error
+  await admin.from('finance_document_intake_queue').update({document_kind:'card_settlement',status:'card_settlement_imported',
+    extraction_confidence:extracted.settlement.confidence,extracted_payload:extracted.settlement,warnings:extracted.settlement.warnings,
+    processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
+  return {document_kind:'card_settlement',card_settlement_id:imported.data?.settlement_id,state:'card_settlement_imported',...imported.data}
+}
+
+async function storePaymentInstruction(queue:any,extracted:any) {
+  const instruction=extracted.instruction,number=`ZU-${String(queue.message_received_at||queue.discovered_at||new Date().toISOString()).slice(0,4)}-${String(queue.id).padStart(7,'0')}`
+  const upserted=await admin.from('finance_payment_instructions_v3').upsert({
+    queue_id:queue.id,instruction_number:number,instruction_type:instruction.instruction_type,title:instruction.title,
+    sender_address:queue.sender_address||null,subject:queue.subject||null,message_received_at:queue.message_received_at||queue.discovered_at,
+    period_from:instruction.period_from,period_to:instruction.period_to,currency:instruction.currency,total_amount:instruction.total_amount,
+    status:instruction.status,is_historical:instruction.is_historical,confidence:instruction.confidence,warnings:instruction.warnings,
+    source_payload:extracted.value,updated_at:new Date().toISOString()
+  },{onConflict:'queue_id'}).select('id,status').single()
+  if(upserted.error)throw upserted.error
+  const instructionId=upserted.data.id
+  const existing=await admin.from('finance_payment_instruction_items_v3').select('id,liability_id').eq('instruction_id',instructionId)
+  if(existing.error)throw existing.error
+  if(!(existing.data||[]).some((item:any)=>item.liability_id)){
+    await admin.from('finance_payment_instruction_items_v3').delete().eq('instruction_id',instructionId)
+    if(instruction.items.length){
+      const inserted=await admin.from('finance_payment_instruction_items_v3').insert(instruction.items.map((item:any)=>({...item,instruction_id:instructionId})))
+      if(inserted.error)throw inserted.error
+    }
+  }
+  let materialized:any=null
+  if(instruction.status==='ready'){
+    const rpc=await admin.rpc('finance_materialize_payment_instruction_v1',{p_instruction_id:instructionId,p_historical:false,p_note:'Automaticky převzato z podkladu s jistotou 99 % nebo vyšší. Platební příkaz nebyl vytvořen.'})
+    if(rpc.error)throw rpc.error;materialized=rpc.data
+    const retried=await admin.rpc('finance_retry_unmatched_bank_v2')
+    if(retried.error)throw retried.error
+    materialized={...materialized,bank_reconciliation:retried.data}
+  }
+  await admin.from('finance_document_intake_queue').update({document_kind:'payment_instruction',payment_instruction_id:instructionId,
+    historical_mode:instruction.is_historical,status:'instruction_created',extraction_confidence:instruction.confidence,
+    extracted_payload:extracted.value,warnings:instruction.warnings,processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
+  return {document_kind:'payment_instruction',payment_instruction_id:instructionId,state:instruction.status,items:instruction.items.length,total_amount:instruction.total_amount,materialized}
+}
+
+async function importGpcStatement(file:Blob,queue:any) {
+  const parsed=await parseGpc(new Uint8Array(await file.arrayBuffer()),queue.file_name)
+  for(let offset=0;offset<parsed.rows.length;offset+=125){
+    const rpc=await admin.rpc('finance_import_gpc_transactions_v1',{p_rows:parsed.rows.slice(offset,offset+125),p_import_sha256:parsed.import_sha256,
+      p_source_name:parsed.source_name,p_statement_count:parsed.statement_count,p_total_rows:parsed.rows.length,p_is_final:offset+125>=parsed.rows.length})
+    if(rpc.error)throw rpc.error
+  }
+  const reconciled=await admin.rpc('finance_reconcile_bank_import_v2',{p_import_sha256:parsed.import_sha256})
+  if(reconciled.error)throw reconciled.error
+  const cardMatched=await admin.rpc('finance_match_card_settlements_v1')
+  if(cardMatched.error)throw cardMatched.error
+  await admin.from('finance_document_intake_queue').update({document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,
+    status:'bank_imported',extraction_confidence:100,extracted_payload:{transaction_count:parsed.rows.length,statement_count:parsed.statement_count,reconciliation:reconciled.data,card_settlements:cardMatched.data},
+    warnings:[],processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
+  return {document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,state:'bank_imported',transactions:parsed.rows.length,reconciliation:reconciled.data}
 }
 
 async function directoryContext() {
@@ -627,15 +785,41 @@ Deno.serve(async req => {
     await admin.from('finance_document_intake_queue').update({status:'extracting',processing_started_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
     const download=await admin.storage.from('finance-private').download(queue.storage_path)
     if (download.error || !download.data) throw download.error || new Error('Originální soubor se nepodařilo načíst.')
-    const context=await directoryContext()
     const run=await admin.from('finance_ai_runs_v2').insert({queue_id:queue.id,model:MODEL,status:'running'}).select('id').single()
     if(run.error)throw run.error
     runId=run.data.id
-    const extracted=await extractDocument(download.data,queue,context)
-    const result=await upsertInvoice(queue,extracted.document,context)
-    const inputTokens=Number(extracted.usage?.input_tokens||0),outputTokens=Number(extracted.usage?.output_tokens||0)
+    const classified=await classifyDocumentKind(download.data,queue)
+    let result:any,usage:any=classified.usage||{},providerRequestId=classified.providerRequestId||null,attempts=classified.attempts||1
+    if(classified.document_kind==='bank_statement'){
+      result=await importGpcStatement(download.data,queue)
+    }else if(classified.document_kind==='payment_instruction'){
+      const extracted=await extractPaymentInstruction(download.data,queue)
+      result=await storePaymentInstruction(queue,extracted)
+      usage={input_tokens:Number(usage.input_tokens||0)+Number(extracted.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(extracted.usage?.output_tokens||0)}
+      providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
+    }else if(classified.document_kind==='card_settlement'){
+      const extracted=await extractCardSettlement(download.data,queue)
+      result=await storeCardSettlement(queue,extracted)
+      usage={input_tokens:Number(usage.input_tokens||0)+Number(extracted.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(extracted.usage?.output_tokens||0)}
+      providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
+    }else if(classified.document_kind==='invoice'){
+      const context=await directoryContext()
+      const extracted=await extractDocument(download.data,queue,context)
+      result={document_kind:'invoice',...await upsertInvoice(queue,extracted.document,context)}
+      const retried=await admin.rpc('finance_retry_unmatched_bank_v2')
+      if(retried.error)throw retried.error
+      result.bank_reconciliation=retried.data
+      await admin.from('finance_document_intake_queue').update({document_kind:'invoice'}).eq('id',queue.id)
+      usage={input_tokens:Number(usage.input_tokens||0)+Number(extracted.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(extracted.usage?.output_tokens||0)}
+      providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
+    }else{
+      await admin.from('finance_document_intake_queue').update({document_kind:'unknown',status:'needs_review',extraction_confidence:classified.confidence,
+        warnings:[`Dokument nebyl automaticky zařazen: ${classified.reason}`],processed_at:new Date().toISOString()}).eq('id',queue.id)
+      result={state:'needs_review',document_kind:'unknown',reason:classified.reason}
+    }
+    const inputTokens=Number(usage?.input_tokens||0),outputTokens=Number(usage?.output_tokens||0)
     const estimatedCost=(inputTokens/1_000_000*INPUT_COST_PER_MILLION)+(outputTokens/1_000_000*OUTPUT_COST_PER_MILLION)
-    await admin.from('finance_ai_runs_v2').update({invoice_id:result.invoice_id,status:'completed',provider_request_id:extracted.providerRequestId,input_tokens:inputTokens,output_tokens:outputTokens,total_tokens:Number(extracted.usage?.total_tokens||inputTokens+outputTokens),estimated_cost_usd:estimatedCost||null,latency_ms:Date.now()-startedAt,attempt_count:extracted.attempts,completed_at:new Date().toISOString()}).eq('id',runId)
+    await admin.from('finance_ai_runs_v2').update({invoice_id:result.invoice_id||null,status:'completed',provider_request_id:providerRequestId,input_tokens:inputTokens,output_tokens:outputTokens,total_tokens:inputTokens+outputTokens,estimated_cost_usd:estimatedCost||null,latency_ms:Date.now()-startedAt,attempt_count:attempts,completed_at:new Date().toISOString()}).eq('id',runId)
     return json({ok:true,...result,usage:{input_tokens:inputTokens,output_tokens:outputTokens,estimated_cost_usd:estimatedCost||null}})
   } catch (error) {
     const message=error instanceof Error?error.message:'Neznámá chyba.'
