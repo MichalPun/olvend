@@ -127,8 +127,9 @@ with candidates as (
     i.source_provider='money_s3'
     and coalesce(i.money_remaining_amount,0)=0
     and i.status in ('settled','ready_for_payment')
-    and regexp_replace(lower(coalesce(t.counterparty_name,'')),'[^a-z0-9]','','g') like
-      '%'||left(regexp_replace(lower(coalesce(i.supplier_name,'')),'[^a-z0-9]','','g'),8)||'%'
+    and regexp_replace(lower(concat_ws(' ',t.counterparty_name,t.message)),'[^a-z0-9]','','g') like
+      '%'||regexp_replace(lower(split_part(coalesce(i.supplier_name,''),' ',1)),'[^a-z0-9]','','g')||'%'
+    and length(regexp_replace(lower(split_part(coalesce(i.supplier_name,''),' ',1)),'[^a-z0-9]','','g'))>=3
   where t.amount<0
     and t.imported_at>=coalesce((select bank_ai_cutover_at from public.finance_ai_settings_v2 where id=true),'infinity'::timestamptz)
     and not exists(
