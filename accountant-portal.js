@@ -108,7 +108,7 @@ async function selectPackage(packageId) {
     setStatus('Ukázkové podklady jsou připravené.', 'success')
     return
   }
-  const { data: payload, error } = await supabase.rpc('finance_get_accounting_package_v1', { p_package_id: selected.id })
+  const { data: payload, error } = await supabase.functions.invoke('accountant-package-export', { body: { action: 'package_detail', package_id: selected.id } })
   if (error) throw error
   packageData = { ...selected, ...(payload?.package || {}) }
   documents = (payload?.documents || []).map(mapDocument)
@@ -151,7 +151,6 @@ async function createReadyPackage() {
     const { data, error } = await supabase.functions.invoke('accountant-package-export', { body: { invoice_ids: invoiceIds } })
     if (error) throw new Error(data?.error || error.message || 'Balíček se nepodařilo vytvořit.')
     if (!data?.signed_url) throw new Error(data?.error || 'Server nevrátil odkaz ke stažení.')
-    if (data.package?.id) await supabase.rpc('finance_accountant_package_downloaded_v2', { p_package_id: data.package.id })
     triggerDownload(data.signed_url, data.file_name)
     setStatus(`Balíček ${data.file_name || ''} byl vytvořen a stažení začalo.`, 'success')
     await loadPortal(data.package?.id)
@@ -163,15 +162,13 @@ async function createReadyPackage() {
 
 async function downloadExistingPackage() {
   setStatus('Připravuji stažení archivního balíčku…')
-  const { data: audit, error: auditError } = await supabase.rpc('finance_accountant_package_downloaded_v2', { p_package_id: packageData.id })
-  if (auditError) throw auditError
-  const { data, error } = await supabase.storage.from('finance-private').createSignedUrl(audit.storage_path, 300, { download: audit.file_name })
+  const { data, error } = await supabase.functions.invoke('accountant-package-export', { body: { action: 'download_existing', package_id: packageData.id } })
   if (error) throw error
-  if (!data?.signedUrl) throw new Error('Odkaz ke stažení se nepodařilo vytvořit.')
-  triggerDownload(data.signedUrl, audit.file_name)
-  packageData.status = audit.status
+  if (!data?.signed_url) throw new Error('Odkaz ke stažení se nepodařilo vytvořit.')
+  triggerDownload(data.signed_url, data.file_name)
+  packageData.status = data.package?.status || packageData.status
   renderDocuments()
-  setStatus(`Stažení balíčku ${audit.file_name} začalo.`, 'success')
+  setStatus(`Stažení balíčku ${data.file_name} začalo.`, 'success')
 }
 
 async function downloadBatch() {
@@ -182,14 +179,10 @@ async function downloadBatch() {
 }
 
 async function loadPortal(preferPackageId = null) {
-  const [{ data: readyRows, error: readyError }, { data: storedPackages, error: packagesError }] = await Promise.all([
-    supabase.from('finance_accountant_workbench_v2').select('*').eq('queue_status', 'ready').order('ready_at'),
-    supabase.from('finance_accounting_packages').select('*').neq('status', 'draft').order('period_end', { ascending: false }).limit(36),
-  ])
-  if (readyError) throw readyError
-  if (packagesError) throw packagesError
-  const ready = (readyRows || []).map(mapDocument)
-  packages = [virtualPackage(ready), ...(storedPackages || [])].filter(Boolean)
+  const { data, error } = await supabase.functions.invoke('accountant-package-export', { body: { action: 'bootstrap' } })
+  if (error) throw new Error(data?.error || error.message || 'Podklady se nepodařilo načíst.')
+  const ready = (data?.ready || []).map(mapDocument)
+  packages = [virtualPackage(ready), ...(data?.packages || [])].filter(Boolean)
   renderPackages()
   const selected = preferPackageId ? packages.find((row) => String(row.id) === String(preferPackageId)) : packages[0]
   if (selected) await selectPackage(selected.id)
@@ -217,9 +210,9 @@ async function initialize() {
   }
   const { data: sessionData } = await supabase.auth.getSession()
   $('accountantUserEmail').textContent = sessionData?.session?.user?.email || 'Přihlášený uživatel'
-  const { data: scope, error: scopeError } = await supabase.rpc('finance_portal_scope_v1')
-  if (scopeError || !['accountant', 'internal'].includes(scope)) throw new Error('Pro tento účet není přístup k podkladům aktivní.')
-  $('internalFinanceLink').hidden = scope !== 'internal'
+  const { data: access, error: accessError } = await supabase.functions.invoke('accountant-package-export', { body: { action: 'scope' } })
+  if (accessError || !['accountant', 'internal'].includes(access?.scope)) throw new Error('Pro tento účet není přístup k podkladům aktivní.')
+  $('internalFinanceLink').hidden = access.scope !== 'internal'
   await loadPortal()
 }
 
