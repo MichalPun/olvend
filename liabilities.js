@@ -300,7 +300,7 @@ async function load(){
       supabase.from('finance_payment_batches').select('*').order('requested_execution_date',{ascending:false}),
       supabase.from('finance_bank_transaction_overview_v2').select('*').eq('work_queue_scope','current').order('booked_on',{ascending:false}).order('id',{ascending:false}).limit(500),
       supabase.from('finance_bank_transaction_overview_v2').select('*').eq('work_queue_scope','current').in('workflow_state',['review','partial_review']).order('booked_on',{ascending:false}).order('id',{ascending:false}),
-      supabase.from('finance_paid_invoice_reconciliation_candidates_v3').select('*').order('confidence',{ascending:false}),
+      supabase.rpc('finance_paid_invoice_reconciliation_candidates_v4'),
       supabase.from('finance_received_invoice_overview_v1').select('id,internal_number,supplier_name,document_number,due_date,currency,total_amount,operational_remaining_amount,variable_symbol,bank_account,payment_status').gt('operational_remaining_amount',.009).order('due_date',{ascending:false}),
       supabase.from('finance_payment_instructions_v3').select('*').order('message_received_at',{ascending:false}).limit(250),
       supabase.from('finance_payment_instruction_items_v3').select('*').order('line_number'),
