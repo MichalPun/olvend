@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v308-mobile-route-preview';
+const CACHE_NAME = 'olvend-v309-stock-load-complete';
 const APP_SHELL = [
   './',
   './index.html',
