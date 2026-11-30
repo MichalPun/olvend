@@ -862,7 +862,7 @@
       .economy-cell { max-width:none; }
     }
   </style>
-  <link rel="stylesheet" href="./machines-planogram.css?v=20260913d" />
+  <link rel="stylesheet" href="./machines-planogram.css?v=20261130a" />
 </head>
 <body>
   <div class="layout">
@@ -1343,7 +1343,7 @@
   <script type="module">
     import { supabase } from './supabase.js'
     import { initMachineVisits } from './machine-visits.js?v=20260913'
-    import { initPlanogramCard, planogramReplacementLabel, bulkPlanogramCandidates, hasPlanogramChange } from './machines-planogram-ui.js?v=20260913b'
+    import { initPlanogramCard, planogramReplacementLabel, bulkPlanogramCandidates, hasPlanogramChange, getLivePlanogramComposition } from './machines-planogram-ui.js?v=20261130a'
 
     const statusLine = document.getElementById('statusLine')
     const TELEMETRY_FRESHNESS_HOURS = 48
@@ -2152,11 +2152,15 @@
                   const status = getPlanogramStatus(slot)
                   const current = slot.current_units != null ? Number(slot.current_units) : null
                   const capacity = slot.capacity_units != null ? Number(slot.capacity_units) : null
+                  const liveComposition = getLivePlanogramComposition(slot)
                   const expiryStatus = getPlanogramExpiryStatus(slot)
                   const percent = capacity && current != null ? Math.max(0, Math.min(100, Math.round((current / capacity) * 100))) : 0
                   const plannedProduct = hasPlanogramChange(slot) ? String(slot.planned_product_name || slot.planned_product_sku || '').trim() : ''
                   const physicalLayers = Array.isArray(slot._layers) ? slot._layers.filter(layer => Number(layer.quantity || 0) > 0).sort((a, b) => Number(a.layer_order || 0) - Number(b.layer_order || 0)) : []
                   const physicalComposition = physicalLayers.map(layer => `${layer.product_name || layer.product_sku} · ${Number(layer.quantity || 0).toLocaleString('cs-CZ')} ks`).join(' → ')
+                  const countedComposition = liveComposition.hasPhysicalCount
+                    ? `<span class="cabinet-composition cabinet-composition-live">${liveComposition.layers.map((layer, index) => `<span class="cabinet-composition-layer${layer.remaining <= 0 ? ' sold-out' : ''}"><span>${index + 1}. ${escapeHtml(layer.name)}</span><small>${escapeHtml(layer.remaining)} z ${escapeHtml(layer.initial)} ks${layer.sold > 0 ? ` · prodáno ${escapeHtml(layer.sold)}` : ''}</small></span>`).join('')}</span><span class="cabinet-composition-total">Od poslední kontroly: ${escapeHtml(liveComposition.countedUnits)} → ${escapeHtml(liveComposition.currentUnits)} ks${liveComposition.soldUnits > 0 ? ` · prodáno ${escapeHtml(liveComposition.soldUnits)}` : ' · bez prodeje'}</span>`
+                    : ''
                   const primaryProduct = slot.primary_product_name || slot.primary_product_sku || slot.product_name || slot.product_sku || 'Bez hlavního produktu'
                   const changeoverNewUnits = Math.max(0, Number(slot.changeover_new_units || 0))
                   const changeoverOldUnits = Math.max(0, Number(slot.changeover_old_units ?? ((current || 0) - changeoverNewUnits)))
@@ -2179,7 +2183,9 @@
                       </span>
                       <span class="cabinet-product">
                         ${escapeHtml(primaryProduct)}
-                        ${physicalLayers.length
+                        ${liveComposition.hasPhysicalCount
+                          ? countedComposition
+                          : physicalLayers.length
                           ? `<span class="cabinet-composition"><b>V pružině:</b> ${escapeHtml(physicalComposition)}</span><span class="cabinet-primary">Hlavní produkt: ${escapeHtml(primaryProduct)}</span>`
                           : hasCurrentMix
                           ? `<span class="cabinet-changeover">Aktuálně také: ${escapeHtml(plannedProduct)} · ${escapeHtml(changeoverNewUnits)} ks</span>`
@@ -3860,7 +3866,7 @@
       if (machineParam) {
         const machineById = machines.find((item) => String(item.id) === String(machineParam))
         if (machineById) {
-          openDetailModal(machineById)
+          openDetailModal(machineById, { forceReload: true })
           setStatus(`Otevřený detail stroje ${machineById.name}.`, 'success')
           return
         }
@@ -3872,7 +3878,7 @@
         setStatus(`QR token ${qrParam} teď neodpovídá žádnému stroji.`, 'error')
         return
       }
-      openDetailModal(machine)
+      openDetailModal(machine, { forceReload: true })
       setStatus(`Otevřený detail stroje přes QR token ${qrParam}.`, 'success')
     }
 
@@ -3929,7 +3935,7 @@
         const row = event.target.closest('tr[data-machine-id]')
         if (!row) return
         const machine = machines.find((item) => String(item.id) === String(row.dataset.machineId))
-        if (machine) openDetailModal(machine)
+        if (machine) openDetailModal(machine, { forceReload: true })
         return
       }
       event.stopPropagation()
@@ -3945,7 +3951,7 @@
       const row = event.target.closest('tr[data-machine-id]')
       if (!row) return
       const machine = machines.find((item) => String(item.id) === String(row.dataset.machineId))
-      if (machine) openDetailModal(machine)
+      if (machine) openDetailModal(machine, { forceReload: true })
     })
 
     document.addEventListener('click', (event) => {

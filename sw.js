@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v308-mobile-route-preview';
+const CACHE_NAME = 'olvend-v309-physical-planogram';
 const APP_SHELL = [
   './',
   './index.html',
@@ -53,8 +53,8 @@ const APP_SHELL = [
   './vendor/supabase/supabase-js-2.118.0-es2017.bundle.mjs',
   './offline-queue.js',
   './secure-files.js',
-  './machines-planogram.css?v=20260913d',
-  './machines-planogram-ui.js?v=20260913b',
+  './machines-planogram.css?v=20261130a',
+  './machines-planogram-ui.js?v=20261130a',
   './machine-visits.js?v=20260913',
   './dashboard.html',
   './attendance.html',
