@@ -16,5 +16,6 @@ assert.match(moduleScript, /showCompletedStockLoad\(request, storedItems\)/, 'sa
 assert.match(moduleScript, /if \(state\.stockRequestSubmitting\) return/, 'a second in-flight confirmation must be ignored')
 assert.match(html, /Naložit ještě další zboží/, 'another load must require an explicit operator action')
 assert.match(moduleScript, /Ranní nakládka čerstvého zboží/, 'new fresh loads must be auditable in document notes')
+assert.match(moduleScript, /sku\.startsWith\('SIMPLY-'\)/, 'new Simply Fresh variants must count as morning fresh goods without a manual SKU list update')
 
 console.log('mobile fresh-load completion regression checks passed')
