@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v309-stock-load-complete';
+const CACHE_NAME = 'olvend-v310-stock-load-complete';
 const APP_SHELL = [
   './',
   './index.html',
