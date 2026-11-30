@@ -7071,7 +7071,7 @@
     import {
       completeRouteVisitRecord,
       persistUnchangedCoffeeContainerStates
-    } from './mobile-route-completion.js?v=20261026-initial-count-v2'
+    } from './mobile-route-completion.js?v=20261130-completion-refill-v3'
     import {
       persistCoffeeVisitItem,
       saveCoffeePreparationRecord,
@@ -19258,6 +19258,18 @@
       )
       const compositionPatch = compositionResult.slotPatch || {}
       const compositionLayers = compositionResult.layers || []
+      const physicalComposition = compositionLayers.map((layer) => {
+        const product = state.products.find((item) => String(item.id || '') === String(layer.productId || ''))
+          || state.products.find((item) => String(item.sku || '') === String(layer.sku || ''))
+        return {
+          product_id: product?.id || layer.productId || null,
+          sku: product?.sku || layer.sku || null,
+          name: product?.name || layer.name || layer.sku || 'Produkt',
+          quantity: Math.max(0, Number(layer.quantity || 0)),
+          expiry_date: layer.expiryDate || null,
+          source: layer.source || 'operator'
+        }
+      }).filter((layer) => layer.product_id && layer.quantity > 0)
       const storedTargetQuantity = Math.max(0, Number((slot.target_units ?? storedCapacity) || capacity))
       const targetQuantity = Math.max(0, Math.min(capacity, storedCapacity > 0 && storedTargetQuantity >= storedCapacity ? capacity : storedTargetQuantity))
       const nextDesiredQuantity = detail.manualStockMode
@@ -19437,6 +19449,7 @@
           : null,
         draft.note || null
       ].filter(Boolean).join(' · ') || null
+      const acceptedAt = new Date().toISOString()
       const row = {
         visit_id: detail.visitId,
         machine_id: slot.machine_id,
@@ -19457,6 +19470,7 @@
         actual_add_quantity: actualAdd,
         removed_quantity: wasteQuantity + swapReturnQuantity + transferQuantity,
         final_quantity: finalQuantity,
+        stock_composition: physicalComposition,
         capacity_quantity: capacity,
         unit: 'ks',
         issue_type: issueType,
@@ -19470,7 +19484,7 @@
           ? 'Fyzicky nalezen jiný prodejný sortiment; ponechán do expirace jako řízený doprodej'
           : (fillItems.length > 1 ? 'Smíšené doplnění ze schválených variant' : String(selectedProduct.sku) === String(slot.product_sku) ? null : 'Schválená varianta sortimentu'),
         operator_note: operatorNote,
-        accepted_at: new Date().toISOString()
+        accepted_at: acceptedAt
       }
       const existing = (detail.visitItems || []).find((item) => String(item.planogram_slot_id || '') === String(slot.id))
       const { savedRow } = await persistFoodVisitItem({
@@ -19581,6 +19595,10 @@
             planned_product_name: state.products.find((item) => String(item.sku) === String(nextPlanogramSku))?.name || planogramChange?.nextName || slot.product_name
           } : {}),
           ...compositionPatch,
+          physical_composition: physicalComposition,
+          physical_counted_at: acceptedAt,
+          physical_count_units: finalQuantity,
+          ...(/^\d+$/.test(String(savedRow.id || '')) ? { physical_count_visit_item_id: Number(savedRow.id) } : {}),
           ...(replacementPriceChangeRequired && !fullSwap && !finalizedReplacement && !finalizedPriceOnlyChange ? {
             price_czk: planogramChange.nextPrice,
             customer_price_czk: planogramChange.nextPrice,
@@ -19631,6 +19649,10 @@
       slot.desired_units = nextDesiredQuantity
       slot.expiry_date = nextExpiryDate
       Object.assign(slot, compositionPatch)
+      slot.physical_composition = physicalComposition
+      slot.physical_counted_at = acceptedAt
+      slot.physical_count_units = finalQuantity
+      slot.physical_count_visit_item_id = /^\d+$/.test(String(savedRow.id || '')) ? Number(savedRow.id) : null
       slot._layers = layerPayload.map((layer, index) => ({
         layer_order: index + 1,
         product_id: layer.product_id,

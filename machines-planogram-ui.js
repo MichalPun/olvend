@@ -126,3 +126,45 @@ export function hasPlanogramChange(slot) {
   const differentPrice = slot.planned_price_czk != null && slot.price_czk != null && Number(slot.planned_price_czk) !== Number(slot.price_czk)
   return Boolean(differentProduct || differentPrice || Number(slot.changeover_new_units || 0) > 0)
 }
+
+// The physical count is a stable snapshot from the last operator visit. The
+// current slot quantity keeps moving with telemetry, so sales can be split FIFO
+// across every product that was physically placed in one spring.
+export function getLivePlanogramComposition(slot) {
+  const currentUnits = Math.max(0, Number(slot?.current_units || 0))
+  let layers = []
+  try {
+    const parsed = Array.isArray(slot?.physical_composition)
+      ? slot.physical_composition
+      : JSON.parse(String(slot?.physical_composition || '[]'))
+    if (Array.isArray(parsed)) {
+      layers = parsed.map((layer, index) => ({
+        index,
+        productId: layer?.product_id ?? null,
+        sku: String(layer?.sku || ''),
+        name: String(layer?.name || layer?.sku || 'Produkt'),
+        initial: Math.max(0, Number(layer?.quantity || 0)),
+        expiryDate: layer?.expiry_date || null
+      })).filter((layer) => layer.initial > 0)
+    }
+  } catch (_) {
+    layers = []
+  }
+
+  const countedUnits = layers.reduce((sum, layer) => sum + layer.initial, 0)
+  let unitsToConsume = Math.max(0, countedUnits - currentUnits)
+  const liveLayers = layers.map((layer) => {
+    const sold = Math.min(layer.initial, unitsToConsume)
+    unitsToConsume = Math.max(0, unitsToConsume - sold)
+    return { ...layer, sold, remaining: Math.max(0, layer.initial - sold) }
+  })
+
+  return {
+    countedAt: slot?.physical_counted_at || null,
+    countedUnits,
+    currentUnits,
+    soldUnits: liveLayers.reduce((sum, layer) => sum + layer.sold, 0),
+    layers: liveLayers,
+    hasPhysicalCount: Boolean(slot?.physical_counted_at && liveLayers.length)
+  }
+}

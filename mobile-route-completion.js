@@ -39,11 +39,29 @@ export async function persistUnchangedCoffeeContainerStates({ detail, saveContai
   }
   for (const container of missing) {
     const current = Math.max(0, Number(container.current_quantity || 0))
+    const draft = detail?.draft?.containers?.[String(container.id)] || {}
+    const draftBefore = Number(draft.actualBeforeQuantity)
+    const actualBefore = draft.actualBeforeQuantity != null && Number.isFinite(draftBefore)
+      ? Math.max(0, draftBefore)
+      : current
+    const packageCount = Math.max(0, Number(draft.packages || 0))
+    const packageQuantity = Math.max(0, Number(container.refill_package_quantity || 0))
+    const actualAdd = packageCount * packageQuantity
+    const finalQuantity = actualBefore + actualAdd
+    const capacity = Math.max(0, Number(container.capacity_quantity || 0))
+    const wholePackageTolerance = capacity && actualBefore <= capacity * 0.1 + 0.0001
+      ? packageQuantity
+      : 0
+    if (capacity && finalQuantity > capacity + wholePackageTolerance + 0.011) {
+      throw new Error(`Zásobník ${container.container_code || container.product_name || ''} nelze dokončit: uložený fyzický stav a doplnění přesahují kapacitu.`)
+    }
     await saveContainerState(container, {
-      actual_before_quantity: current,
-      final_quantity: current,
+      actual_before_quantity: actualBefore,
+      final_quantity: finalQuantity,
       issue_type: 'none',
-      operator_note: 'Hromadně potvrzeno při dokončení: fyzický stav zásobníku souhlasí, bez dalšího doplnění.'
+      operator_note: actualAdd > 0
+        ? `Obnoveno při dokončení: fyzicky potvrzeno před ${actualBefore}, doplněno ${actualAdd}, konečný stav ${finalQuantity}.`
+        : 'Hromadně potvrzeno při dokončení: fyzický stav zásobníku souhlasí, bez dalšího doplnění.'
     })
   }
   return missing.length

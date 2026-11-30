@@ -9,11 +9,13 @@ import {
 const containers = [
   { id: 1, container_code: 'Z1', current_quantity: 800 },
   { id: 2, container_code: 'Z2', current_quantity: 1200 },
-  { id: 3, container_code: 'Z3', current_quantity: 500 }
+  { id: 3, container_code: 'Z3', current_quantity: 500 },
+  { id: 4, container_code: 'Z4', current_quantity: 300, capacity_quantity: 3000, refill_package_quantity: 1000 }
 ]
 const detail = {
   visitId: 1408,
   containers,
+  draft: { containers: { '4': { packages: 2, actualBeforeQuantity: 300 } } },
   visitItems: [{
     item_kind: 'coffee_container',
     coffee_container_id: 2,
@@ -25,7 +27,7 @@ const detail = {
 }
 
 assert.equal(hasAcceptedCoffeeContainerState(detail, containers[1]), true)
-assert.deepEqual(getMissingCoffeeContainerStates(detail).map((item) => item.id), [1, 3])
+assert.deepEqual(getMissingCoffeeContainerStates(detail).map((item) => item.id), [1, 3, 4])
 assert.equal(hasAcceptedCoffeeContainerState({ visitItems: [{
   item_kind: 'coffee_container',
   coffee_container_id: 3,
@@ -56,7 +58,12 @@ await persistUnchangedCoffeeContainerStates({
     })
   }
 })
-assert.deepEqual(saves.map((item) => [item.container.id, item.payload.final_quantity]), [[1, 800], [3, 500]])
+assert.deepEqual(saves.map((item) => [item.container.id, item.payload.actual_before_quantity, item.payload.final_quantity]), [
+  [1, 800, 800],
+  [3, 500, 500],
+  [4, 300, 2300]
+])
+assert.match(saves[2].payload.operator_note, /doplněno 2000/)
 assert.equal(getMissingCoffeeContainerStates(detail).length, 0)
 
 let pending = 0

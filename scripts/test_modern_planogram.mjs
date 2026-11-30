@@ -8,7 +8,7 @@ const html = readFileSync(new URL('../machines.html', import.meta.url), 'utf8')
 const ui = readFileSync(new URL('../machines-planogram-ui.js', import.meta.url), 'utf8').replaceAll('export function', 'function')
 const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace(/^\s*import .*$/gm, '').replace('    initializePage()', '')
 new vm.Script(ui + script)
-const fixture = { id:901, machine_id:58, slot_code:'25', product_name:'Bongo máta', product_sku:'SOCO-BONGO-MATA-40', product_family:'Bongo', product_variant:'Máta', price_czk:16, customer_price_czk:16, capacity_units:13, current_units:7, fill_percent:53.85, active:true, substitution_policy:'same_family', allowed_substitutes:'SKU SOCO-BONGO-MATA-40, SKU SOCO-BONGO-ORIGINAL-40', planned_product_name:null, planned_product_sku:null, note:'Zachovat poznámku', settlement_type:'subsidy_receivable', settlement_amount_czk:2, settlement_partner:'Škola', settlement_billing_enabled:true, settlement_note:'Smlouva' }
+const fixture = { id:901, machine_id:58, slot_code:'25', product_name:'Bongo máta', product_sku:'SOCO-BONGO-MATA-40', product_family:'Bongo', product_variant:'Máta', price_czk:16, customer_price_czk:16, capacity_units:13, current_units:7, fill_percent:53.85, active:true, substitution_policy:'same_family', allowed_substitutes:'SKU SOCO-BONGO-MATA-40, SKU SOCO-BONGO-ORIGINAL-40', planned_product_name:null, planned_product_sku:null, note:'Zachovat poznámku', settlement_type:'subsidy_receivable', settlement_amount_czk:2, settlement_partner:'Škola', settlement_billing_enabled:true, settlement_note:'Smlouva', physical_counted_at:'2026-11-30T08:00:00Z', physical_count_units:8, physical_composition:[{product_id:1,sku:'SOCO-BONGO-MATA-40',name:'Bongo máta',quantity:3},{product_id:2,sku:'SOCO-BONGO-ORIGINAL-40',name:'Bongo original',quantity:5}] }
 const machine = {id:58,name:'Aria L',machine_type:'snack',evidence_number:'78'}
 const harness = html.replace(/<script[\s\S]*?<\/script>/g,'').replace('</body>', `<script type="module">${ui}\nconst supabase = {}; const initMachineVisits = () => {};\n${script}\nwindow.pgTest={openFull: (machine,detail)=>{machineDetailCache.set(String(machine.id),detail);serviceRules=[{machine_id:machine.id,route_planning_paused_until:'2026-10-01',route_planning_excluded_months:[7,8]}];return openDetailModal(machine)},fillPlanogramForm,openPlanogramModal,closePlanogramModal,getPlanogramPayload,fillCoffeeContainerForm,getCoffeeContainerPayload,bulkPlanogramCandidates,hasPlanogramChange,getPlanogramStatus,renderPlanogramCabinet, setSlots: slots => {planogramSlots=slots}, render: (slots,machine)=>{detailModalBody.innerHTML=renderPlanogramCabinet(slots,machine);detailModalBackdrop.classList.add('show')}};</script></body>`)
 const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_EXECUTABLE || '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'})
@@ -23,9 +23,12 @@ try {
   })
   await page.goto('http://planogram.test/machines.html')
   await page.waitForFunction(()=>window.pgTest)
-  const slots=[fixture,{...fixture,id:902,slot_code:'69',product_name:'Margot',planned_product_name:'RawBar',planned_product_sku:'SOCO-RAWBAR-APPLE',pending_change_mode:'full_swap',planned_price_czk:19,changeover_new_units:2,changeover_old_units:5}]
+  const slots=[fixture,{...fixture,id:902,slot_code:'69',product_name:'Margot',planned_product_name:'RawBar',planned_product_sku:'SOCO-RAWBAR-APPLE',pending_change_mode:'full_swap',planned_price_czk:19,changeover_new_units:2,changeover_old_units:5,physical_counted_at:null,physical_composition:[]}]
   await page.evaluate(({slots,machine})=>{pgTest.setSlots(slots);pgTest.render(slots,machine)}, {slots,machine})
   assert.equal(await page.locator('[data-slot-id="901"]').count(),1)
+  assert.match(await page.locator('[data-slot-id="901"]').innerText(),/Bongo máta/)
+  assert.match(await page.locator('[data-slot-id="901"]').innerText(),/Bongo original/)
+  assert.match(await page.locator('[data-slot-id="901"]').innerText(),/prodáno 1/)
   assert.equal(await page.locator('[data-planogram-layout] [data-slot-id="902"]').count(),1)
   assert.match(await page.locator('[data-planogram-layout]').innerText(),/Aktuálně také: RawBar · 2 ks/)
   await page.locator('[data-planogram-view="changes"]').click()
@@ -68,7 +71,7 @@ try {
   assert.equal(await page.evaluate(()=>pgTest.getPlanogramStatus({fill_percent:100}).label),'OK')
   await page.evaluate(({fixture,machine})=>{
     pgTest.closePlanogramModal()
-    pgTest.render(Array.from({length:7},(_,i)=>({...fixture,id:910+i,slot_code:String(45+i),product_name:'Corny Big Tyčinka banány v mléčné čokoládě 50g',planned_product_name:'Corny Big Tyčinka banány v mléčné čokoládě velmi dlouhý název produktu',planned_product_sku:'OTHER'})),{...machine,name:'Europa Snack'})
+    pgTest.render(Array.from({length:7},(_,i)=>({...fixture,id:910+i,slot_code:String(45+i),product_name:'Corny Big Tyčinka banány v mléčné čokoládě 50g',planned_product_name:'Corny Big Tyčinka banány v mléčné čokoládě velmi dlouhý název produktu',planned_product_sku:'OTHER',physical_counted_at:null,physical_composition:[]})),{...machine,name:'Europa Snack'})
   },{fixture,machine})
   for (const width of [1440,1024,390]) {
     await page.setViewportSize({width,height:1000})

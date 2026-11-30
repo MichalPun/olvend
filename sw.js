@@ -1,10 +1,10 @@
-const CACHE_NAME = 'olvend-v310-stock-load-complete';
+const CACHE_NAME = 'olvend-v311-physical-planogram-and-coffee-completion';
 const APP_SHELL = [
   './',
   './index.html',
   './mobile.html',
   './route-time-core.mjs?v=20261127-route-time-v1',
-  './mobile-route-completion.js?v=20261026-initial-count-v2',
+  './mobile-route-completion.js?v=20261130-completion-refill-v3',
   './mobile-coffee-visit.js?v=20261021-coffee-visit-v1',
   './mobile-coffee-domain.js?v=20261026-initial-count-v3',
   './mobile-food-visit.js?v=20261116-data-guard-v1',
@@ -53,8 +53,8 @@ const APP_SHELL = [
   './vendor/supabase/supabase-js-2.118.0-es2017.bundle.mjs',
   './offline-queue.js',
   './secure-files.js',
-  './machines-planogram.css?v=20260913d',
-  './machines-planogram-ui.js?v=20260913b',
+  './machines-planogram.css?v=20261130a',
+  './machines-planogram-ui.js?v=20261130a',
   './machine-visits.js?v=20260913',
   './dashboard.html',
   './attendance.html',
