@@ -3,7 +3,7 @@ import { XMLParser } from 'https://esm.sh/fast-xml-parser@4.5.3'
 import * as XLSX from 'npm:xlsx@0.18.5'
 import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
-  normalizeText, outputText, validateExtraction
+  normalizeText, outputText, sameDocumentNumber, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
 import {deterministicDocumentKind,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
@@ -542,10 +542,46 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
   if (checks.errors.some((message: string) => /nenulová částka/.test(message))) {
     throw new Error(checks.errors.join(' '))
   }
-  const duplicateQuery = admin.from('finance_received_invoices').select('id,internal_number').eq('document_number', applied.document_number).eq('total_amount', applied.total_amount).or(`source_queue_id.is.null,source_queue_id.neq.${queue.id}`).limit(2)
+  const duplicateQuery = admin.from('finance_received_invoices')
+    .select('id,internal_number,document_number,processing_state,status,payment_status')
+    .eq('total_amount', applied.total_amount)
+    .eq('currency', applied.currency)
+    .neq('payment_status','cancelled')
+    .or(`source_queue_id.is.null,source_queue_id.neq.${queue.id}`)
+    .order('id',{ascending:false})
+    .limit(25)
   if (applied.supplier_company_id) duplicateQuery.eq('supplier_company_id', applied.supplier_company_id)
   else duplicateQuery.ilike('supplier_name', applied.supplier_name)
-  const { data: duplicates } = await duplicateQuery
+  const duplicateResult = await duplicateQuery
+  if (duplicateResult.error) throw duplicateResult.error
+  const duplicates = (duplicateResult.data || []).filter((row:any)=>sameDocumentNumber(applied.document_number,row.document_number))
+
+  if (duplicates.length===1) {
+    const existing=duplicates[0]
+    const duplicateWarning=`Doklad je kopií již evidované faktury ${existing.internal_number}; nové evidenční číslo nebylo vytvořeno.`
+    if (queue.storage_path) {
+      const attachment=await admin.from('finance_invoice_attachments').upsert({
+        invoice_id:existing.id,kind:'original',storage_bucket:'finance-private',storage_path:queue.storage_path,
+        file_name:queue.file_name,mime_type:queue.mime_type,size_bytes:queue.size_bytes || 0,sha256:queue.sha256,immutable:true
+      },{ onConflict:'invoice_id,sha256' })
+      if (attachment.error) throw attachment.error
+    }
+    const queueUpdate=await admin.from('finance_document_intake_queue').update({
+      status:'invoice_created',invoice_id:existing.id,extraction_confidence:applied.confidence,
+      extracted_payload:applied,warnings:[...checks.errors,...checks.warnings,duplicateWarning],
+      processed_at:new Date().toISOString(),error_message:null
+    }).eq('id',queue.id)
+    if (queueUpdate.error) throw queueUpdate.error
+    const event=await admin.from('finance_invoice_events').insert({
+      invoice_id:existing.id,event_type:'duplicate_attachment_linked',to_status:existing.processing_state,
+      note:duplicateWarning,metadata:{queue_id:queue.id,source_document_number:applied.document_number,matched_document_number:existing.document_number,match_method:'normalized_supplier_document_number_amount_currency'}
+    })
+    if (event.error) throw event.error
+    return {
+      invoice_id:existing.id,internal_number:existing.internal_number,state:existing.processing_state,
+      questions:0,actions:0,warnings:[...checks.errors,...checks.warnings,duplicateWarning],reused_existing:true
+    }
+  }
 
   const invoicePayload = {
     source_provider:sourceProvider, source_external_id:queue.sha256, source_event_id:queue.mail_message_id || null,

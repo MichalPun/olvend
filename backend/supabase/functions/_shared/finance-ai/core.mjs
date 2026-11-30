@@ -8,6 +8,20 @@ export function normalizeText(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 }
 
+export function documentNumberKeys(value) {
+  const compact = String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '')
+  if (!compact) return []
+  const keys = new Set([compact])
+  const supplierPrefix = compact.match(/^P(?:0|O)1(\d{6,})$/)
+  if (supplierPrefix) keys.add(supplierPrefix[1])
+  return [...keys]
+}
+
+export function sameDocumentNumber(left, right) {
+  const wanted = new Set(documentNumberKeys(left))
+  return documentNumberKeys(right).some(key => wanted.has(key))
+}
+
 export function number(value) {
   const parsed = Number(String(value ?? '').replace(/\s/g, '').replace(',', '.'))
   return Number.isFinite(parsed) ? parsed : 0
