@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyRules, matchProduct, normalizeExtraction, stateForPlan, validateExtraction } from './core.mjs'
+import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, sameDocumentNumber, stateForPlan, validateExtraction } from './core.mjs'
 
 test('normalizes and validates a balanced invoice', () => {
   const doc = normalizeExtraction({
@@ -35,4 +35,11 @@ test('prioritizes questions and physical receipt in state', () => {
   assert.equal(stateForPlan({openQuestions:1,actions:[]}), 'waiting_answer')
   assert.equal(stateForPlan({openQuestions:0,actions:[{action_type:'stock_receipt',status:'waiting_delivery'}]}), 'waiting_delivery')
   assert.equal(stateForPlan({openQuestions:0,actions:[]}), 'accountant_ready')
+})
+
+test('matches supplier P01 prefixes to the Money document number', () => {
+  assert.deepEqual(documentNumberKeys('P01 2222600116'), ['P012222600116','2222600116'])
+  assert.equal(sameDocumentNumber('P01 2222600116','2222600116'), true)
+  assert.equal(sameDocumentNumber('PO1-2302612387','2302612387'), true)
+  assert.equal(sameDocumentNumber('P01 2222600116','2222600117'), false)
 })
