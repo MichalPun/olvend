@@ -111,3 +111,23 @@ export function expandGroupedRouteStops(orderedGroups, sourceGroups, options = {
     })
   })
 }
+
+export function reorderRouteLocationGroups(stops, fromIndex, toIndex) {
+  const groups = groupRouteStopsByLocation(stops)
+  if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex) || fromIndex === toIndex) {
+    return Array.isArray(stops) ? [...stops] : []
+  }
+  if (fromIndex < 0 || toIndex < 0 || fromIndex >= groups.length || toIndex >= groups.length) {
+    return Array.isArray(stops) ? [...stops] : []
+  }
+
+  const [movedGroup] = groups.splice(fromIndex, 1)
+  groups.splice(toIndex, 0, movedGroup)
+  return groups.flatMap((group) => group.groupMembers)
+}
+
+export function reverseRouteLocationGroups(stops) {
+  return groupRouteStopsByLocation(stops)
+    .reverse()
+    .flatMap((group) => group.groupMembers)
+}

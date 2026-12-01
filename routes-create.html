@@ -1843,6 +1843,7 @@
     .route-card-handle:active,.route-card-handle[aria-pressed="true"] { cursor:grabbing;color:#fff;background:var(--accent); }
     body.route-drag-active,body.route-drag-active * { cursor:grabbing!important;user-select:none!important; }
     .route-card-index { display:grid;place-items:center;width:26px;height:26px;margin:auto;border-radius:7px;color:#9dcdff;background:rgba(88,166,255,.11);font-weight:800;font-size:12px; }
+    .route-card-index small { margin-left:1px;font-size:8px;line-height:1; }
     .route-table-center { text-align:center; }
     .route-table-ev { font-weight:850;white-space:nowrap; }
     .route-card-main { min-width:0; }
@@ -2403,8 +2404,13 @@
   <script src="./vendor/leaflet/leaflet.js?v=1.9.4"></script>
   <script type="module">
     import { supabase, supabaseUrl, supabaseAnonKey } from './supabase.js'
-    import { groupRouteStopsByLocation, expandGroupedRouteStops } from './route-location-groups.js'
-    import { getActionableSameLocationSiblings, getSameLocationCoverageGaps } from './route-same-location-coverage.js'
+    import {
+      groupRouteStopsByLocation,
+      expandGroupedRouteStops,
+      reorderRouteLocationGroups,
+      reverseRouteLocationGroups,
+    } from './route-location-groups.js'
+    import { getSameLocationCoverageGaps } from './route-same-location-coverage.js'
 
     const ROAD_FACTOR = 1.23
     const AVG_SPEED_KMH = 52
@@ -2504,7 +2510,6 @@
       candidates: [],
       filteredCandidates: [],
       selectedKeys: new Set(),
-      sameLocationCoverageExclusions: new Set(),
       expandedStockKeys: new Set(),
       currentEmployeeId: null,
       currentPosition: null,
@@ -2996,27 +3001,12 @@
         : candidate.machineLabel || candidate.name || 'automat'
     }
 
-    function addCandidateWithSameLocationCoverage(candidate) {
+    function addExplicitCandidate(candidate) {
       if (!candidate) return []
-      const added = []
-      const add = (item) => {
-        const key = String(item?.key || '')
-        if (!key || state.selectedKeys.has(key)) return
-        state.selectedKeys.add(key)
-        state.sameLocationCoverageExclusions.delete(key)
-        added.push(item)
-      }
-
-      add(candidate)
-      if (planningMode.value !== 'machine') return added
-
-      getActionableSameLocationSiblings(candidate, state.candidates, {
-        isActionable: isActionableCandidate,
-        isAvailable: isSameLocationCoverageCandidateAvailable,
-      }).forEach((sibling) => {
-        if (!state.sameLocationCoverageExclusions.has(String(sibling.key))) add(sibling)
-      })
-      return added
+      const key = String(candidate.key || '')
+      if (!key || state.selectedKeys.has(key)) return []
+      state.selectedKeys.add(key)
+      return [candidate]
     }
 
     function getUncoveredSameLocationMachines() {
@@ -4447,18 +4437,12 @@
         const candidate = state.candidates.find((item) => String(item.key) === String(key))
         if (state.selectedKeys.has(key)) {
           state.selectedKeys.delete(key)
-          if (candidate && isActionableCandidate(candidate)) {
-            state.sameLocationCoverageExclusions.add(String(key))
-          }
           const uncovered = getUncoveredSameLocationMachines()
           if (uncovered.length) {
             setStatus(`Pozor: na vybraných lokalitách zůstává mimo trasu ${uncovered.map(formatMachineCandidateReference).join(', ')}.`, 'warning')
           }
         } else {
-          const added = addCandidateWithSameLocationCoverage(candidate)
-          if (added.length > 1) {
-            setStatus(`Přidal jsem také doporučené automaty na stejné lokalitě: ${added.slice(1).map(formatMachineCandidateReference).join(', ')}.`, 'success')
-          }
+          addExplicitCandidate(candidate)
         }
         rerenderCandidatesWithoutViewportJump()
         renderSummary()
@@ -4518,7 +4502,21 @@
       }
 
       const scheduledPlan = applyRouteSchedule(plan)
+      const locationGroups = groupRouteStopsByLocation(scheduledPlan.orderedStops, { estimateServiceMinutes })
+      const groupMetaByStop = new Map()
+      locationGroups.forEach((group, groupIndex) => {
+        group.groupMembers.forEach((member, memberIndex) => {
+          groupMetaByStop.set(member, {
+            groupIndex,
+            memberIndex,
+            groupSize: group.groupMembers.length,
+            groupName: group.name,
+          })
+        })
+      })
       const rows = scheduledPlan.orderedStops.map((stop, index) => {
+        const groupMeta = groupMetaByStop.get(stop) || { groupIndex: index, memberIndex: 0, groupSize: 1, groupName: stop.name }
+        const isFirstAtLocation = groupMeta.memberIndex === 0
         const routeNumber = stop.evidenceNumber ?? stop.evidence_number ?? null
         const serviceDescription = String(stop.serviceDescription || '').trim()
         const distanceText = `${formatNumber(stop.distanceFromPreviousKm, 1)} km · ${formatDuration(stop.driveMinutesFromPrevious)}`
@@ -4537,11 +4535,11 @@
           : ''
 
         return `
-          <tr class="modern-route-card" data-route-card-index="${index}" aria-label="Zastávka ${index + 1}: ${escapeHtml(stop.name)}">
+          <tr class="modern-route-card" data-route-card-index="${index}" data-route-group-index="${groupMeta.groupIndex}" aria-label="Zastávka ${groupMeta.groupIndex + 1}: ${escapeHtml(groupMeta.groupName)}">
             <td class="route-table-center">
-              <button class="route-drag-handle route-card-handle" type="button" data-route-drag-handle data-route-drag-index="${index}" aria-label="Přesunout zastávku ${index + 1}: ${escapeHtml(stop.name)}" aria-pressed="false" title="Táhni myší nebo prstem; klávesami ↑ a ↓ změníš pořadí">⋮⋮</button>
+              ${isFirstAtLocation ? `<button class="route-drag-handle route-card-handle" type="button" data-route-drag-handle data-route-drag-index="${groupMeta.groupIndex}" aria-label="Přesunout zastávku ${groupMeta.groupIndex + 1}: ${escapeHtml(groupMeta.groupName)}" aria-pressed="false" title="Táhni myší nebo prstem; přesune se celá lokalita">⋮⋮</button>` : ''}
             </td>
-            <td class="route-table-center"><span class="route-card-index">${formatNumber(index + 1)}</span></td>
+            <td class="route-table-center"><span class="route-card-index">${formatNumber(groupMeta.groupIndex + 1)}${groupMeta.groupSize > 1 ? `<small>${String.fromCharCode(97 + groupMeta.memberIndex)}</small>` : ''}</span></td>
             <td class="route-table-center route-table-ev">${routeNumber != null && routeNumber !== '' ? escapeHtml(String(routeNumber)) : '—'}</td>
             <td class="route-card-main">
               <strong>${escapeHtml(stop.name)}</strong>
@@ -4558,8 +4556,8 @@
             </td>
             <td><div class="route-card-controls">
               <a class="sheet-link" href="${escapeHtml(buildMapSearchUrl(stop))}" target="_blank" rel="noopener noreferrer" aria-label="Otevřít zastávku ${index + 1} na mapě">Mapa</a>
-              <button class="route-move-btn" type="button" data-route-move="${index}" data-route-direction="-1" aria-label="Posunout zastávku ${index + 1} nahoru" title="Posunout nahoru" ${index === 0 ? 'disabled' : ''}>↑</button>
-              <button class="route-move-btn" type="button" data-route-move="${index}" data-route-direction="1" aria-label="Posunout zastávku ${index + 1} dolů" title="Posunout dolů" ${index === plan.orderedStops.length - 1 ? 'disabled' : ''}>↓</button>
+              ${isFirstAtLocation ? `<button class="route-move-btn" type="button" data-route-move="${groupMeta.groupIndex}" data-route-direction="-1" aria-label="Posunout lokalitu ${groupMeta.groupIndex + 1} nahoru" title="Posunout celou lokalitu nahoru" ${groupMeta.groupIndex === 0 ? 'disabled' : ''}>↑</button>
+              <button class="route-move-btn" type="button" data-route-move="${groupMeta.groupIndex}" data-route-direction="1" aria-label="Posunout lokalitu ${groupMeta.groupIndex + 1} dolů" title="Posunout celou lokalitu dolů" ${groupMeta.groupIndex === locationGroups.length - 1 ? 'disabled' : ''}>↓</button>` : '<span class="sheet-muted">stejná lokalita</span>'}
             </div></td>
           </tr>
         `
@@ -4650,16 +4648,19 @@
           event.preventDefault()
           routeList.querySelectorAll('.is-drop-target-before, .is-drop-target-after').forEach((item) => item.classList.remove('is-drop-target-before', 'is-drop-target-after'))
 
-          const hoveredRow = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-route-card-index]')
+          const hoveredRow = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-route-group-index]')
           if (hoveredRow && routeList.contains(hoveredRow)) {
-            const hoveredIndex = Number(hoveredRow.dataset.routeCardIndex)
-            const hoveredRect = hoveredRow.getBoundingClientRect()
-            const placeAfter = event.clientY > hoveredRect.top + hoveredRect.height / 2
+            const hoveredIndex = Number(hoveredRow.dataset.routeGroupIndex)
+            const groupRows = [...routeList.querySelectorAll(`[data-route-group-index="${hoveredIndex}"]`)]
+            const firstRect = groupRows[0]?.getBoundingClientRect()
+            const lastRect = groupRows[groupRows.length - 1]?.getBoundingClientRect()
+            const groupMiddle = firstRect && lastRect ? (firstRect.top + lastRect.bottom) / 2 : hoveredRow.getBoundingClientRect().top
+            const placeAfter = event.clientY > groupMiddle
             const rawInsertIndex = hoveredIndex + (placeAfter ? 1 : 0)
             const adjustedIndex = rawInsertIndex > pointerDrag.fromIndex ? rawInsertIndex - 1 : rawInsertIndex
-            pointerDrag.toIndex = Math.max(0, Math.min((state.currentPlan?.orderedStops?.length || 1) - 1, adjustedIndex))
+            pointerDrag.toIndex = Math.max(0, Math.min(locationGroups.length - 1, adjustedIndex))
             if (pointerDrag.toIndex !== pointerDrag.fromIndex) {
-              hoveredRow.classList.add(placeAfter ? 'is-drop-target-after' : 'is-drop-target-before')
+              groupRows.forEach((row) => row.classList.add(placeAfter ? 'is-drop-target-after' : 'is-drop-target-before'))
             }
           }
 
@@ -4685,7 +4686,7 @@
 
         handle.addEventListener('keydown', (event) => {
           const fromIndex = Number(handle.dataset.routeDragIndex)
-          const lastIndex = (state.currentPlan?.orderedStops?.length || 1) - 1
+          const lastIndex = locationGroups.length - 1
           let toIndex = fromIndex
           if (event.key === 'ArrowUp') toIndex = Math.max(0, fromIndex - 1)
           else if (event.key === 'ArrowDown') toIndex = Math.min(lastIndex, fromIndex + 1)
@@ -5785,24 +5786,30 @@
     function reorderRouteStop(fromIndex, toIndex) {
       const stops = [...(state.currentPlan?.orderedStops || [])]
       if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex) || fromIndex === toIndex) return
-      if (fromIndex < 0 || toIndex < 0 || fromIndex >= stops.length || toIndex >= stops.length) return
-      const [movedStop] = stops.splice(fromIndex, 1)
-      stops.splice(toIndex, 0, movedStop)
-      applyManualRouteOrder(stops, `${movedStop.name || 'Zastávku'} jsem přesunul na pozici ${toIndex + 1}.`)
+      const groups = groupRouteStopsByLocation(stops)
+      if (fromIndex < 0 || toIndex < 0 || fromIndex >= groups.length || toIndex >= groups.length) return
+      const movedGroup = groups[fromIndex]
+      applyManualRouteOrder(
+        reorderRouteLocationGroups(stops, fromIndex, toIndex),
+        `${movedGroup.name || 'Lokalitu'} jsem přesunul na pozici ${toIndex + 1}.`
+      )
     }
 
     function moveRouteStop(index, direction) {
       const stops = [...(state.currentPlan?.orderedStops || [])]
       const targetIndex = index + direction
-      if (!Number.isInteger(index) || !Number.isInteger(direction) || targetIndex < 0 || targetIndex >= stops.length) return
-      ;[stops[index], stops[targetIndex]] = [stops[targetIndex], stops[index]]
-      applyManualRouteOrder(stops, `Zastávku jsem posunul na pozici ${targetIndex + 1}.`)
+      const groups = groupRouteStopsByLocation(stops)
+      if (!Number.isInteger(index) || !Number.isInteger(direction) || targetIndex < 0 || targetIndex >= groups.length) return
+      applyManualRouteOrder(
+        reorderRouteLocationGroups(stops, index, targetIndex),
+        `${groups[index].name || 'Lokalitu'} jsem posunul na pozici ${targetIndex + 1}.`
+      )
     }
 
     function reverseRouteOrder() {
       const stops = [...(state.currentPlan?.orderedStops || [])]
-      if (stops.length < 2) return
-      applyManualRouteOrder(stops.reverse(), 'Pořadí celé trasy jsem otočil.')
+      if (groupRouteStopsByLocation(stops).length < 2) return
+      applyManualRouteOrder(reverseRouteLocationGroups(stops), 'Pořadí celé trasy jsem otočil.')
     }
 
     function scheduleManualRouteGoogleRecalculation() {
