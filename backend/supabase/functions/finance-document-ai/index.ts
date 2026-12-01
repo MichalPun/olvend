@@ -388,12 +388,14 @@ async function importGpcStatement(file:Blob,queue:any) {
   }
   const reconciled=await admin.rpc('finance_reconcile_bank_import_v2',{p_import_sha256:parsed.import_sha256})
   if(reconciled.error)throw reconciled.error
+  const incomingReconciled=await admin.rpc('finance_reconcile_incoming_sales_v1',{p_import_sha256:parsed.import_sha256})
+  if(incomingReconciled.error)throw incomingReconciled.error
   const cardMatched=await admin.rpc('finance_match_card_settlements_v1')
   if(cardMatched.error)throw cardMatched.error
   await admin.from('finance_document_intake_queue').update({document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,
-    status:'bank_imported',extraction_confidence:100,extracted_payload:{transaction_count:parsed.rows.length,statement_count:parsed.statement_count,reconciliation:reconciled.data,card_settlements:cardMatched.data},
+    status:'bank_imported',extraction_confidence:100,extracted_payload:{transaction_count:parsed.rows.length,statement_count:parsed.statement_count,reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data,card_settlements:cardMatched.data},
     warnings:[],processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
-  return {document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,state:'bank_imported',transactions:parsed.rows.length,reconciliation:reconciled.data}
+  return {document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,state:'bank_imported',transactions:parsed.rows.length,reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data}
 }
 
 async function directoryContext() {
