@@ -39,8 +39,10 @@ assert.deepEqual(
 )
 
 const html = fs.readFileSync(new URL('../routes-create.html', import.meta.url), 'utf8')
-assert.match(html, /addCandidateWithSameLocationCoverage\(candidate\)/)
+assert.match(html, /addExplicitCandidate\(candidate\)/)
+assert.doesNotMatch(html, /addCandidateWithSameLocationCoverage\(candidate\)/)
+assert.doesNotMatch(html, /Přidal jsem také doporučené automaty na stejné lokalitě/)
 assert.match(html, /getUncoveredSameLocationMachines\(\)/)
 assert.match(html, /zůstává mimo trasu/)
 
-console.log('OK: plánovač automaticky pokryje doporučené automaty na stejné lokalitě')
+console.log('OK: plánovač pouze upozorní na další automat a vybere jen výslovně označený stroj')

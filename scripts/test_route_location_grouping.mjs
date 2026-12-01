@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import {
   expandGroupedRouteStops,
   groupRouteStopsByLocation,
+  reorderRouteLocationGroups,
+  reverseRouteLocationGroups,
   routeLocationGroupKey,
 } from '../route-location-groups.js'
 
@@ -38,6 +40,17 @@ assert.deepEqual(expanded.map((stop) => stop.googleLegDurationSeconds), [900, 60
 assert.deepEqual(expanded.map((stop) => stop.distanceFromPreviousKm), [12, 8, 0, 5, 0])
 assert.equal(expanded.reduce((sum, stop) => sum + stop.estimatedServiceMinutes, 0), 95)
 
+assert.deepEqual(
+  reorderRouteLocationGroups(selectedStops, 1, 0).map((stop) => stop.machineId),
+  [69, 70, 103, 59, 4],
+  'přesun musí vzít všechny automaty stejné lokality společně',
+)
+assert.deepEqual(
+  reverseRouteLocationGroups(selectedStops).map((stop) => stop.machineId),
+  [4, 69, 70, 103, 59],
+  'obrácení trasy musí obrátit lokality, ne promíchat stroje uvnitř lokality',
+)
+
 assert.equal(routeLocationGroupKey({ locationId: 50, latitude: 1, longitude: 2 }), 'location:50')
 assert.equal(
   routeLocationGroupKey({ latitude: 49.82461041, longitude: 18.16067649 }),
@@ -46,8 +59,10 @@ assert.equal(
 )
 
 const html = fs.readFileSync(new URL('../routes-create.html', import.meta.url), 'utf8')
-assert.match(html, /import \{ groupRouteStopsByLocation, expandGroupedRouteStops \} from '\.\/route-location-groups\.js'/)
+assert.match(html, /groupRouteStopsByLocation,[\s\S]*expandGroupedRouteStops,[\s\S]*reorderRouteLocationGroups,[\s\S]*reverseRouteLocationGroups,[\s\S]*from '\.\/route-location-groups\.js'/)
 assert.ok((html.match(/groupRouteStopsByLocation\(/g) || []).length >= 3, 'Google, manual, and heuristic paths must group locations')
 assert.ok((html.match(/expandGroupedRouteStops\(/g) || []).length >= 3, 'all three planner paths must expand grouped locations')
+assert.match(html, /reorderRouteLocationGroups\(stops, fromIndex, toIndex\)/)
+assert.match(html, /reverseRouteLocationGroups\(stops\)/)
 
 console.log('route location grouping checks passed')
