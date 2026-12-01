@@ -5,6 +5,7 @@ import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
 import { simpleParser } from 'mailparser'
 import { stampInvoicePdf, stampedInvoiceFileName } from './finance-invoice-stamp.mjs'
+import { parseBapaOrderEmail } from './bapa-order-parser.mjs'
 
 const PORT = Number(process.env.PORT || 10000)
 const SUPABASE_URL = process.env.SUPABASE_URL || ''
@@ -314,9 +315,28 @@ async function storeFinanceAttachment(account, parsed, attachment, attachmentInd
   return { queued: 1 }
 }
 
+async function storeBapaOrderEmail(account, parsed, uid) {
+  const order = parseBapaOrderEmail(parsed)
+  if (!order) return {}
+  const sender = parsed.from?.value?.[0] || {}
+  const receivedAt = parsed.date instanceof Date && !Number.isNaN(parsed.date.getTime()) ? parsed.date : new Date()
+  const payload = {
+    ...order,
+    source_message_id: parsed.messageId || `imap:${account.id}:INBOX:${uid}`,
+    source_mail_uid: uid,
+    source_sender: sender.address || null,
+    source_subject: parsed.subject || '(bez předmětu)',
+    source_received_at: receivedAt.toISOString()
+  }
+  const { data, error } = await admin.rpc('ingest_bapa_order_email_v39', { p_payload: payload })
+  if (error) throw error
+  if (data?.status === 'duplicate_conflict') throw new Error(`Objednávka ${order.external_order_number} už existuje s jiným počtem kusů.`)
+  return data?.status === 'created' ? { orders_created: 1 } : { orders_duplicate: 1 }
+}
+
 async function syncFinanceIntake(account) {
   const client = await imapClient(account)
-  const result = { scanned_messages: 0, queued: 0, duplicate: 0, ignored: 0, failed: 0 }
+  const result = { scanned_messages: 0, queued: 0, duplicate: 0, ignored: 0, failed: 0, orders_created: 0, orders_duplicate: 0, orders_failed: 0 }
   let latestUid = Number(account.finance_last_uid || 0)
   const previousUidValidity = String(account.finance_uid_validity || '')
   let uidValidity = previousUidValidity
@@ -335,6 +355,13 @@ async function syncFinanceIntake(account) {
         result.scanned_messages += 1
         try {
           const parsed = await simpleParser(item.source)
+          try {
+            const storedOrder = await storeBapaOrderEmail(account, parsed, uid)
+            for (const [key, value] of Object.entries(storedOrder)) result[key] = (result[key] || 0) + Number(value || 0)
+          } catch (error) {
+            result.orders_failed += 1
+            console.warn(`Finance BAPA order ${uid} failed:`, error.message)
+          }
           for (let index = 0; index < parsed.attachments.length; index += 1) {
             try {
               const stored = await storeFinanceAttachment(account, parsed, parsed.attachments[index], index, uid)
