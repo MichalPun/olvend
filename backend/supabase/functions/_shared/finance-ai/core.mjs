@@ -22,6 +22,23 @@ export function sameDocumentNumber(left, right) {
   return documentNumberKeys(right).some(key => wanted.has(key))
 }
 
+export function unknownDocumentDisposition(input = {}, invoices = []) {
+  const reason = normalizeText(input.reason)
+  const context = [input.file_name,input.subject,input.reason].map(String).join(' ')
+  const candidates = [...new Set((context.match(/[A-Z0-9][A-Z0-9\-\/_ .]{4,}[A-Z0-9]/gi) || [])
+    .flatMap(value => value.split(/\s+/))
+    .map(value => value.replace(/^[^A-Z0-9]+|[^A-Z0-9]+$/gi,''))
+    .filter(value => (value.match(/\d/g) || []).length >= 6))]
+  const supporting = /(priloha k fakture|priloha faktury|soucast faktury|rozpis .*faktur)/.test(reason)
+  if (supporting) {
+    const matches = invoices.filter(invoice => candidates.some(candidate => sameDocumentNumber(candidate,invoice.document_number)))
+    if (matches.length === 1) return { kind:'supporting_attachment', invoice_id:matches[0].id, document_number:matches[0].document_number }
+  }
+  const visualNoise = /(pouze .*logo|pouze .*podpis|firemni podpis|reklamni banner|emailova hlavicka|emailova paticka)/.test(reason)
+  if (Number(input.confidence || 0) >= 95 && visualNoise) return { kind:'non_financial' }
+  return { kind:'review' }
+}
+
 export function number(value) {
   const parsed = Number(String(value ?? '').replace(/\s/g, '').replace(',', '.'))
   return Number.isFinite(parsed) ? parsed : 0
