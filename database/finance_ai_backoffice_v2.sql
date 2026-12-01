@@ -75,7 +75,9 @@ values
   ('fuel','fleet','PHM','Tankování, palivové karty a dobíjení.','vehicle_expense',true,false,21),
   ('vehicle_service','fleet','Servis vozidel','Opravy, pneumatiky, STK a údržba.','vehicle_expense',true,false,22),
   ('vehicle_insurance','fleet','Pojištění vozidel','Povinné a havarijní pojištění.','vehicle_expense',true,false,23),
+  ('vehicle_rent','fleet','Nájem a leasing vozidel','Měsíční nájem, operativní leasing a obdobné platby za vozidla.','record_cost',false,false,24),
   ('premises',null,'Provozovny','Náklady spojené s provozovnami a lokalitami.','record_cost',true,false,30),
+  ('warehouse_rent','premises','Nájem skladových prostor','Režijní nájem skladů bez vazby na obsluhovanou lokalitu.','record_cost',false,false,29),
   ('rent','premises','Nájem','Nájemné a související služby.','record_cost',true,false,31),
   ('energy','premises','Energie','Elektřina, plyn, voda a teplo.','record_cost',true,false,32),
   ('machine_service',null,'Servis a technika','Servis automatů a technické práce.','service_link',true,false,40),
@@ -441,6 +443,7 @@ begin
   set processing_state=v_state,
       accountant_queue_at=case when v_state='accountant_ready' then coalesce(accountant_queue_at,now()) else accountant_queue_at end,
       handoff_status=case when v_state='accountant_ready' then 'ready' else handoff_status end,
+      accounting_status=case when v_state='accountant_ready' and accounting_status='not_prepared' then 'prepared' else accounting_status end,
       status=case when v_state='accountant_ready' then 'handoff_ready' else status end,
       updated_at=now()
   where id=p_invoice_id;

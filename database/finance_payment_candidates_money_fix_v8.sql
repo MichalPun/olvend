@@ -8,14 +8,14 @@ with invoice_orders as (
   from public.finance_payment_batch_items i
   join public.finance_payment_batches b on b.id=i.batch_id
   where i.invoice_id is not null
-    and i.status not in ('rejected','cancelled') and b.status<>'cancelled'
+    and i.status not in ('processed','rejected','cancelled') and b.status<>'cancelled'
   group by i.invoice_id
 ), liability_orders as (
   select i.liability_id,sum(i.amount) active_amount
   from public.finance_payment_batch_items i
   join public.finance_payment_batches b on b.id=i.batch_id
   where i.liability_id is not null and i.source_kind='olvend'
-    and i.status not in ('rejected','cancelled') and b.status<>'cancelled'
+    and i.status not in ('processed','rejected','cancelled') and b.status<>'cancelled'
   group by i.liability_id
 )
 select 'invoice'::text target_type,i.id target_id,i.internal_number reference,

@@ -3,7 +3,7 @@ import { XMLParser } from 'https://esm.sh/fast-xml-parser@4.5.3'
 import * as XLSX from 'npm:xlsx@0.18.5'
 import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
-  normalizeText, outputText, sameDocumentNumber, validateExtraction
+  normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
 import {deterministicDocumentKind,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
@@ -35,6 +35,19 @@ function dataUrl(mime: string, bytes: Uint8Array) {
 function safeDate(value: unknown) {
   const text = String(value || '')
   return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null
+}
+
+async function cnbExchangeRate(currency: unknown, date: unknown) {
+  const code=String(currency || '').trim().toUpperCase()
+  if (!code || code==='CZK') return 1
+  const sourceDate=safeDate(date) || new Date().toISOString().slice(0,10)
+  const [year,month,day]=sourceDate.split('-')
+  const url=`https://www.cnb.cz/en/financial-markets/foreign-exchange-market/central-bank-exchange-rate-fixing/central-bank-exchange-rate-fixing/daily.txt?date=${day}.${month}.${year}`
+  const response=await fetch(url,{headers:{accept:'text/plain'}})
+  if (!response.ok) throw new Error(`ČNB vrátila HTTP ${response.status}.`)
+  const rate=parseCnbDailyRate(await response.text(),code)
+  if (!rate) throw new Error(`ČNB nevrátila kurz měny ${code}.`)
+  return rate
 }
 
 function uniqueKey(prefix: string, invoiceId: number, suffix = 'document') {
@@ -534,6 +547,14 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
   const sourceProvider = queue.source_kind === 'email' ? 'email' : queue.source_kind === 'api' ? 'api' : 'manual'
   const supplier = matchSupplier(extraction, context.suppliers)
   const applied = applyRules(extraction, context.rules)
+  if (applied.currency!=='CZK' && Number(applied.exchange_rate || 0)<=1) {
+    try {
+      applied.exchange_rate=await cnbExchangeRate(applied.currency,applied.taxable_date || applied.issue_date)
+      applied.warnings=[...(applied.warnings || []),`Kurz ${applied.currency} ${applied.exchange_rate} CZK byl doplněn z kurzovního lístku ČNB.`]
+    } catch (error) {
+      applied.warnings=[...(applied.warnings || []),`Kurz ${applied.currency} se nepodařilo načíst z ČNB: ${error instanceof Error ? error.message : String(error)}`]
+    }
+  }
   const categoryDefinition=context.categories.find((row:any)=>row.category_key===applied.category_key)
   const documentType=applied.document_type || 'invoice'
   const isOrdinaryInvoice=documentType==='invoice'

@@ -1,6 +1,6 @@
 export const CATEGORY_KEYS = [
   'goods_resale','ingredients','consumables','spare_parts','fuel','vehicle_service',
-  'vehicle_insurance','rent','energy','machine_service','software','telecom','insurance',
+  'vehicle_insurance','vehicle_rent','warehouse_rent','rent','energy','machine_service','software','telecom','insurance',
   'bank_fees','office','marketing','professional_services','logistics','labor','other'
 ]
 
@@ -29,6 +29,19 @@ export function number(value) {
 
 export function roundMoney(value) {
   return Math.round((number(value) + Number.EPSILON) * 100) / 100
+}
+
+export function parseCnbDailyRate(text, currency) {
+  const wanted = String(currency || '').trim().toUpperCase()
+  if (wanted === 'CZK') return 1
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const cells = line.split('|').map(value => value.trim())
+    if (cells.length < 5 || cells[3].toUpperCase() !== wanted) continue
+    const amount = number(cells[2])
+    const rate = number(cells[4])
+    if (amount > 0 && rate > 0) return rate / amount
+  }
+  return null
 }
 
 export function normalizeExtraction(input = {}) {
@@ -138,6 +151,7 @@ export function applyRules(doc, rules = []) {
     if (outcome.category_key && CATEGORY_KEYS.includes(outcome.category_key)) output.category_key = outcome.category_key
     if (outcome.subcategory_key) output.subcategory_key = outcome.subcategory_key
     if (outcome.target_kind) output.target_kind = outcome.target_kind
+    if (outcome.target_hint) output.target_hint = outcome.target_hint
     if (outcome.target_id) output.target_id = outcome.target_id
     if (outcome.stock_location_id) output.stock_location_id = outcome.stock_location_id
     if (outcome.vehicle_id) output.vehicle_id = outcome.vehicle_id

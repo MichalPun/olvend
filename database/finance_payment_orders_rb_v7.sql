@@ -30,14 +30,14 @@ with invoice_orders as (
   -- Přijatá faktura nemá vlastní ordered_amount. Proto je nutné započítat
   -- jak příkazy vytvořené v OLVENDU, tak historické příkazy importované z Money.
   where i.invoice_id is not null
-    and i.status not in ('rejected','cancelled') and b.status<>'cancelled'
+    and i.status not in ('processed','rejected','cancelled') and b.status<>'cancelled'
   group by i.invoice_id
 ), liability_orders as (
   select i.liability_id,sum(i.amount) active_amount
   from public.finance_payment_batch_items i
   join public.finance_payment_batches b on b.id=i.batch_id
   where i.liability_id is not null and i.source_kind='olvend'
-    and i.status not in ('rejected','cancelled') and b.status<>'cancelled'
+    and i.status not in ('processed','rejected','cancelled') and b.status<>'cancelled'
   group by i.liability_id
 )
 select 'invoice'::text target_type,i.id target_id,i.internal_number reference,
@@ -166,7 +166,7 @@ returns jsonb language sql stable security definer set search_path=public,pg_tem
   select case when public.finance_can_manage_v1() then jsonb_build_object(
     'batch',to_jsonb(b),
     'items',coalesce((select jsonb_agg(to_jsonb(i) order by i.requested_execution_date,i.id)
-      from public.finance_payment_batch_items i where i.batch_id=b.id and i.status not in ('rejected','cancelled')),'[]'::jsonb)
+      from public.finance_payment_batch_items i where i.batch_id=b.id and i.status not in ('processed','rejected','cancelled')),'[]'::jsonb)
   ) else null end
   from public.finance_payment_batches b where b.id=p_batch_id;
 $$;
