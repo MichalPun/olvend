@@ -5,6 +5,17 @@ alter table public.finance_payment_batches
   add column if not exists updated_at timestamptz not null default now(),
   add column if not exists updated_by uuid;
 
+alter table public.finance_payment_batch_items
+  drop constraint if exists finance_payment_batch_items_batch_id_invoice_id_key;
+drop index if exists public.finance_payment_batch_items_invoice_uidx;
+drop index if exists public.finance_payment_batch_items_liability_uidx;
+create unique index if not exists finance_payment_batch_items_active_invoice_uidx
+  on public.finance_payment_batch_items(batch_id,invoice_id)
+  where invoice_id is not null and status not in ('processed','rejected','cancelled');
+create unique index if not exists finance_payment_batch_items_active_liability_uidx
+  on public.finance_payment_batch_items(batch_id,liability_id)
+  where liability_id is not null and status not in ('processed','rejected','cancelled');
+
 create or replace function public.finance_update_payment_batch_v3(
   p_batch_id bigint,
   p_items jsonb,
@@ -74,7 +85,10 @@ begin
     end if;
   end loop;
 
-  delete from public.finance_payment_batch_items where batch_id=p_batch_id;
+  -- Bankou provedené položky jsou auditní historie a při opravě příkazu se
+  -- nesmějí smazat ani znovu exportovat. Nahrazují se jen dosud připravené.
+  delete from public.finance_payment_batch_items
+  where batch_id=p_batch_id and status='prepared';
 
   foreach v_id in array v_invoice_ids loop
     update public.finance_received_invoices i set

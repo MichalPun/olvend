@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, sameDocumentNumber, stateForPlan, validateExtraction } from './core.mjs'
+import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, parseCnbDailyRate, sameDocumentNumber, stateForPlan, validateExtraction } from './core.mjs'
 
 test('normalizes and validates a balanced invoice', () => {
   const doc = normalizeExtraction({
@@ -19,9 +19,11 @@ test('detects header total mismatch', () => {
 
 test('applies a verified supplier rule', () => {
   const doc = applyRules(normalizeExtraction({supplier_name:'DKV Mobility',document_number:'1',net_amount:100,vat_amount:21,total_amount:121}), [
-    {id:7,active:true,priority:1,matcher:{supplier_name_contains:'DKV'},outcome:{category_key:'fuel',target_kind:'vehicle'}}
+    {id:7,active:true,priority:1,matcher:{supplier_name_contains:'DKV'},outcome:{category_key:'vehicle_rent',target_kind:'vehicle',target_hint:'1AMH073'}}
   ])
-  assert.equal(doc.category_key,'fuel')
+  assert.equal(doc.category_key,'vehicle_rent')
+  assert.equal(doc.target_kind,'vehicle')
+  assert.equal(doc.target_hint,'1AMH073')
   assert.deepEqual(doc.applied_rule_ids,[7])
 })
 
@@ -42,4 +44,12 @@ test('matches supplier P01 prefixes to the Money document number', () => {
   assert.equal(sameDocumentNumber('P01 2222600116','2222600116'), true)
   assert.equal(sameDocumentNumber('PO1-2302612387','2302612387'), true)
   assert.equal(sameDocumentNumber('P01 2222600116','2222600117'), false)
+})
+
+test('reads an official CNB daily exchange rate including unit multipliers', () => {
+  const list = 'Country|Currency|Amount|Code|Rate\nEMU|euro|1|EUR|24.455\nHungary|forint|100|HUF|6.570\n'
+  assert.equal(parseCnbDailyRate(list,'EUR'),24.455)
+  assert.ok(Math.abs(parseCnbDailyRate(list,'HUF')-0.0657)<1e-12)
+  assert.equal(parseCnbDailyRate(list,'CZK'),1)
+  assert.equal(parseCnbDailyRate(list,'USD'),null)
 })
