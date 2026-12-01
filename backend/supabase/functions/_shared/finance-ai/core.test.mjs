@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, parseCnbDailyRate, sameDocumentNumber, stateForPlan, validateExtraction } from './core.mjs'
+import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, parseCnbDailyRate, sameDocumentNumber, stateForPlan, unknownDocumentDisposition, validateExtraction } from './core.mjs'
 
 test('normalizes and validates a balanced invoice', () => {
   const doc = normalizeExtraction({
@@ -52,4 +52,10 @@ test('reads an official CNB daily exchange rate including unit multipliers', () 
   assert.ok(Math.abs(parseCnbDailyRate(list,'HUF')-0.0657)<1e-12)
   assert.equal(parseCnbDailyRate(list,'CZK'),1)
   assert.equal(parseCnbDailyRate(list,'USD'),null)
+})
+
+test('routes obvious email noise away and attaches a known invoice supplement', () => {
+  assert.deepEqual(unknownDocumentDisposition({reason:'Obrázek obsahuje pouze firemní podpis s kontakty a logy.',confidence:100,file_name:'image005.png'},[]),{kind:'non_financial'})
+  assert.deepEqual(unknownDocumentDisposition({reason:'Dokument je výslovně označen jako příloha k faktuře č. 1102621640.',confidence:99,file_name:'1102621640_1.pdf'},[{id:633,document_number:'1102621640'}]),{kind:'supporting_attachment',invoice_id:633,document_number:'1102621640'})
+  assert.deepEqual(unknownDocumentDisposition({reason:'Dokument není jednoznačný.',confidence:99,file_name:'scan.pdf'},[]),{kind:'review'})
 })

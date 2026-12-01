@@ -3,7 +3,7 @@ import { XMLParser } from 'https://esm.sh/fast-xml-parser@4.5.3'
 import * as XLSX from 'npm:xlsx@0.18.5'
 import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
-  normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, validateExtraction
+  normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, unknownDocumentDisposition, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
 import {deterministicDocumentKind,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
@@ -276,6 +276,45 @@ async function classifyDocumentKind(file:Blob,queue:any) {
   const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který není dodavatelskou fakturou. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. unknown = ostatní. Nic neúčtuj ani nevytvářej platbu.'
   const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),documentKindSchema,'olvend_document_kind','Jsi bezpečný třídič českých finančních dokumentů. Rozlišuj fakturu od pouhého podkladu k úhradě.')
   return {...result.value,usage:result.usage,providerRequestId:result.providerRequestId,attempts:result.attempts}
+}
+
+async function resolveUnknownDocument(queue:any,classified:any) {
+  const invoiceResult=await admin.from('finance_received_invoices').select('id,document_number').not('document_number','is',null).order('id',{ascending:false}).limit(1500)
+  if(invoiceResult.error)throw invoiceResult.error
+  const disposition=unknownDocumentDisposition({
+    reason:classified.reason,confidence:classified.confidence,file_name:queue.file_name,subject:queue.subject
+  },invoiceResult.data || [])
+  const warning=`Dokument nebyl zařazen jako samostatný finanční doklad: ${classified.reason}`
+  if(disposition.kind==='supporting_attachment'){
+    const attachment=await admin.from('finance_invoice_attachments').upsert({
+      invoice_id:disposition.invoice_id,kind:'supporting',storage_bucket:'finance-private',storage_path:queue.storage_path,
+      file_name:queue.file_name,mime_type:queue.mime_type,size_bytes:queue.size_bytes || 0,sha256:queue.sha256,immutable:true
+    },{onConflict:'invoice_id,sha256'})
+    if(attachment.error)throw attachment.error
+    const updated=await admin.from('finance_document_intake_queue').update({
+      document_kind:'supporting_attachment',status:'invoice_created',invoice_id:disposition.invoice_id,
+      extraction_confidence:classified.confidence,warnings:[warning],processed_at:new Date().toISOString(),error_message:null,
+      extracted_payload:{disposition:'attached_to_invoice',related_document_number:disposition.document_number,classification_reason:classified.reason}
+    }).eq('id',queue.id)
+    if(updated.error)throw updated.error
+    const event=await admin.from('finance_invoice_events').insert({invoice_id:disposition.invoice_id,event_type:'intake_attachment_assigned',
+      note:'Doplňující příloha byla automaticky přiřazena k existující faktuře.',metadata:{queue_id:queue.id,file_name:queue.file_name,match_method:'document_number'}})
+    if(event.error)throw event.error
+    return {state:'invoice_created',document_kind:'supporting_attachment',invoice_id:disposition.invoice_id,reason:classified.reason}
+  }
+  if(disposition.kind==='non_financial'){
+    const updated=await admin.from('finance_document_intake_queue').update({
+      document_kind:'non_financial',status:'ignored',extraction_confidence:classified.confidence,warnings:[warning],
+      processed_at:new Date().toISOString(),error_message:null,
+      extracted_payload:{disposition:'automatic_ignore',classification_reason:classified.reason}
+    }).eq('id',queue.id)
+    if(updated.error)throw updated.error
+    return {state:'ignored',document_kind:'non_financial',reason:classified.reason}
+  }
+  const updated=await admin.from('finance_document_intake_queue').update({document_kind:'unknown',status:'needs_review',extraction_confidence:classified.confidence,
+    warnings:[warning],processed_at:new Date().toISOString()}).eq('id',queue.id)
+  if(updated.error)throw updated.error
+  return {state:'needs_review',document_kind:'unknown',reason:classified.reason}
 }
 
 async function extractPaymentInstruction(file:Blob,queue:any) {
@@ -871,11 +910,7 @@ Deno.serve(async req => {
       await admin.from('finance_document_intake_queue').update({document_kind:'invoice'}).eq('id',queue.id)
       usage={input_tokens:Number(usage.input_tokens||0)+Number(extracted.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(extracted.usage?.output_tokens||0)}
       providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
-    }else{
-      await admin.from('finance_document_intake_queue').update({document_kind:'unknown',status:'needs_review',extraction_confidence:classified.confidence,
-        warnings:[`Dokument nebyl automaticky zařazen: ${classified.reason}`],processed_at:new Date().toISOString()}).eq('id',queue.id)
-      result={state:'needs_review',document_kind:'unknown',reason:classified.reason}
-    }
+    }else result=await resolveUnknownDocument(queue,classified)
     const inputTokens=Number(usage?.input_tokens||0),outputTokens=Number(usage?.output_tokens||0)
     const estimatedCost=(inputTokens/1_000_000*INPUT_COST_PER_MILLION)+(outputTokens/1_000_000*OUTPUT_COST_PER_MILLION)
     await admin.from('finance_ai_runs_v2').update({invoice_id:result.invoice_id||null,status:'completed',provider_request_id:providerRequestId,input_tokens:inputTokens,output_tokens:outputTokens,total_tokens:inputTokens+outputTokens,estimated_cost_usd:estimatedCost||null,latency_ms:Date.now()-startedAt,attempt_count:attempts,completed_at:new Date().toISOString()}).eq('id',runId)
