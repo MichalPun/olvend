@@ -197,6 +197,7 @@
                 <option value="active">Aktivní doklady</option>
                 <option value="draft">Návrhy</option>
                 <option value="issued">Vystaveno</option>
+                <option value="partially_paid">Částečně zaplaceno</option>
                 <option value="paid">Zaplaceno</option>
                 <option value="cancelled">Zrušeno</option>
                 <option value="">Všechny stavy</option>
@@ -399,6 +400,7 @@
               <label for="documentStatus">Stav</label>
               <select id="documentStatus">
                 <option value="issued">Vystaveno</option>
+                <option value="partially_paid" disabled>Částečně zaplaceno (podle banky)</option>
                 <option value="draft">Návrh</option>
                 <option value="paid">Zaplaceno</option>
               </select>
@@ -2642,6 +2644,7 @@
     }
     function statusMeta(status) {
       if (status === 'paid') return { label:'Zaplaceno', badge:'good', icon:'✓' }
+      if (status === 'partially_paid') return { label:'Částečně zaplaceno', badge:'warn', icon:'◐' }
       if (status === 'issued') return { label:'Vystaveno', badge:'info', icon:'•' }
       if (status === 'cancelled') return { label:'Zrušeno', badge:'bad', icon:'×' }
       return { label:'Návrh', badge:'warn', icon:'✎' }
@@ -3305,6 +3308,9 @@
     function rowTotal(row) {
       return invoiceItems(row).length ? rowAmounts(row).total : Number(row.total_amount || 0)
     }
+    function rowOutstanding(row) {
+      return Math.max(0, roundMoney(rowTotal(row) - Number(row.bank_confirmed_amount || 0)))
+    }
     function rowExchangeRate(row) {
       const meta = extractMeta(row)
       const currency = meta.currency || 'CZK'
@@ -3328,6 +3334,14 @@
         const amount = rowTotalCzk(row)
         if (amount == null) return { ...state, missingRate: true }
         return { amount: roundMoney(state.amount + amount), missingRate: state.missingRate }
+      }, { amount: 0, missingRate: false })
+    }
+    function sumOutstandingRowsInCzk(rows) {
+      return rows.reduce((state, row) => {
+        const currency = extractMeta(row).currency || 'CZK'
+        const rate = rowExchangeRate(row)
+        if (currency !== 'CZK' && rate <= 0) return { ...state, missingRate: true }
+        return { amount: roundMoney(state.amount + amountToCzk(rowOutstanding(row), currency, rate)), missingRate: state.missingRate }
       }, { amount: 0, missingRate: false })
     }
     function rowVatRows(row) {
@@ -3559,7 +3573,7 @@
         const meta = extractMeta(row)
         const haystack = normalizeText([row.customer_name, row.note, documentNumber(row), meta.customerOrderNumber, ...(row.items || []).map((item) => item.product_name)].join(' '))
         if (query && !haystack.includes(query)) return false
-        if (status === 'active' && !['draft', 'issued', 'paid'].includes(row.status)) return false
+        if (status === 'active' && !['draft', 'issued', 'partially_paid', 'paid'].includes(row.status)) return false
         if (status && status !== 'active' && row.status !== status) return false
         if (type && row.document_type !== type) return false
         if (moneyStatus === 'exported' && !row.money_s3_exported_at) return false
@@ -3571,26 +3585,26 @@
         if (date === 'previous_month' && issued.slice(0, 7) !== previousMonth) return false
         if (date === 'duzp_current_month' && taxable.slice(0, 7) !== month) return false
         if (date === 'duzp_previous_month' && taxable.slice(0, 7) !== previousMonth) return false
-        if (date === 'unpaid' && !['draft', 'issued'].includes(row.status)) return false
+        if (date === 'unpaid' && !['draft', 'issued', 'partially_paid'].includes(row.status)) return false
         return true
       })
     }
     function renderSummary(rows) {
-      const issued = rows.filter((row) => row.status === 'issued').length
+      const issued = rows.filter((row) => ['issued','partially_paid'].includes(row.status)).length
       const paid = rows.filter((row) => row.status === 'paid').length
       const currencies = Array.from(new Set(rows.map((row) => extractMeta(row).currency || 'CZK')))
       const summaryCurrency = currencies.length === 1 ? currencies[0] : 'CZK'
-      const unpaidRows = rows.filter((row) => ['draft', 'issued'].includes(row.status))
-      const unpaidTotal = unpaidRows.reduce((sum, row) => sum + rowTotal(row), 0)
+      const unpaidRows = rows.filter((row) => ['draft', 'issued', 'partially_paid'].includes(row.status))
+      const unpaidTotal = unpaidRows.reduce((sum, row) => sum + rowOutstanding(row), 0)
       const total = rows.reduce((sum, row) => sum + rowTotal(row), 0)
-      const unpaidCzk = sumRowsInCzk(unpaidRows)
+      const unpaidCzk = sumOutstandingRowsInCzk(unpaidRows)
       const totalCzk = sumRowsInCzk(rows)
       const multiCurrencyNote = 'Přepočteno do Kč kurzem uloženým na dokladech.'
       summaryGrid.innerHTML = [
         { label:'Doklady v přehledu', value: rows.length, note:'Po aktuálních filtrech.' },
         { label:'Vystaveno', value: issued, note:'Čeká na úhradu nebo kontrolu.' },
         { label:'Zaplaceno', value: paid, note:'Uzavřené doklady.' },
-        { label:'Neuhrazeno', value: currencies.length === 1 ? formatMoney(unpaidTotal, summaryCurrency) : (unpaidCzk.missingRate ? 'Chybí kurz' : formatMoney(unpaidCzk.amount, 'CZK')), note: currencies.length === 1 ? 'Návrhy a vystavené doklady.' : multiCurrencyNote },
+        { label:'Neuhrazeno', value: currencies.length === 1 ? formatMoney(unpaidTotal, summaryCurrency) : (unpaidCzk.missingRate ? 'Chybí kurz' : formatMoney(unpaidCzk.amount, 'CZK')), note: currencies.length === 1 ? 'Po odečtení potvrzených plateb z banky.' : multiCurrencyNote },
         { label:'Celkem', value: currencies.length === 1 ? formatMoney(total, summaryCurrency) : (totalCzk.missingRate ? 'Chybí kurz' : formatMoney(totalCzk.amount, 'CZK')), note: currencies.length === 1 ? 'Hrubý součet dokladů.' : multiCurrencyNote }
       ].map((card) => `<article class="summary-box"><div class="summary-box-label">${escapeHtml(card.label)}</div><div class="summary-box-value">${escapeHtml(String(card.value))}</div><div class="summary-box-note">${escapeHtml(card.note)}</div></article>`).join('')
     }
