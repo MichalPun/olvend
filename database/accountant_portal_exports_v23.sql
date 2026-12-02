@@ -196,9 +196,11 @@ begin
       accountant_taken_by=coalesce(accountant_taken_by,p_created_by),handoff_status='packaged',updated_at=now()
   where id=any(p_invoice_ids) and processing_state='accountant_ready';
 
-  insert into public.finance_invoice_events(invoice_id,event_type,detail,created_by)
+  insert into public.finance_invoice_events(invoice_id,event_type,note,metadata,actor_user_id)
   select u.invoice_id,'accountant_package_created',
-    'Doklad byl zařazen do účetního balíčku '||v_package.package_number||'.',p_created_by
+    'Doklad byl zařazen do účetního balíčku '||v_package.package_number||'.',
+    jsonb_build_object('package_id',v_package.id,'package_number',v_package.package_number),
+    p_created_by
   from unnest(p_invoice_ids) as u(invoice_id);
 
   return jsonb_build_object(

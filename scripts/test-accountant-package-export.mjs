@@ -1,4 +1,6 @@
 import { evidenceRows, moneyReceivedBatchXml, packageReadme, safeFileName } from '../backend/supabase/functions/accountant-package-export/export-core.mjs'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 const assert = {
   equal(actual, expected) { if (actual !== expected) throw new Error(`Očekáváno ${JSON.stringify(expected)}, obdrženo ${JSON.stringify(actual)}`) },
@@ -67,4 +69,15 @@ test('README výslovně říká, že MD/D doplní účetní', () => {
 
 test('bezpečně čistí názvy souborů pro Windows', () => {
   assert.equal(safeFileName('FP260584 · DEKOS R, s.r.o..pdf'), 'FP260584-DEKOS-R-s.r.o..pdf')
+})
+
+test('finalizace balíčku zapisuje audit do skutečných sloupců finance_invoice_events', () => {
+  for (const migration of [
+    '../database/accountant_portal_exports_v23.sql',
+    '../database/accountant_portal_export_audit_fix_v25.sql',
+  ]) {
+    const sql = readFileSync(fileURLToPath(new URL(migration, import.meta.url)), 'utf8')
+    assert.match(sql, /finance_invoice_events\s*\(invoice_id,event_type,note,metadata,actor_user_id\)/)
+    assert.doesNotMatch(sql, /finance_invoice_events\s*\(invoice_id,event_type,detail,created_by\)/)
+  }
 })
