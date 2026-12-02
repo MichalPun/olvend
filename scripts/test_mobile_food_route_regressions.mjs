@@ -141,15 +141,46 @@ assert.match(html, /Povinná výměna odložená: nový produkt/)
 assert.match(html, /\.\.\.\(deferredFullSwap \? \{\} : \{/)
 assert.match(html, /const unchanged = \(detail\.slots \|\| \[\]\)\.filter\(\(slot\) => canBulkConfirmFoodSlot\(stopId, slot\)\)/)
 assert.match(html, /supabase\.from\('route_machine_visit_items'\)\.insert\(newRows\)/)
+assert.match(html, /stock_composition: physicalComposition/)
+assert.match(html, /replace_machine_planogram_slot_layers/)
+assert.match(html, /Hromadné potvrzení musí uložit stejnou fyzickou skladbu do obou/)
 assert.doesNotMatch(html, /for \(const slot of exceptionSlots\)/)
 assert.match(html, /const foodActionLocks = new Set\(\)/)
 
 {
   const sandbox = context({
+    state: {
+      products: [
+        { id: 1, sku: 'PEACH', name: 'FRUC Broskev' },
+        { id: 2, sku: 'FOREST', name: 'FRUC Lesní plody' }
+      ]
+    }
+  })
+  vm.runInContext(extractFunction('getFoodSlotComposition'), sandbox)
+  vm.runInContext(extractFunction('getFoodSlotCompositionLabel'), sandbox)
+  vm.runInContext(extractFunction('getFoodSlotPhysicalCompositionPayload'), sandbox)
+  vm.runInContext(extractFunction('shouldShowFoodSlotComposition'), sandbox)
+  const slot = {
+    primary_product_sku: 'PEACH', product_sku: 'FOREST', current_units: 6,
+    _layers: [{ product_id: 2, product_sku: 'FOREST', product_name: 'FRUC Lesní plody', quantity: 6 }]
+  }
+  assert.equal(sandbox.shouldShowFoodSlotComposition(slot), true,
+    'Jednovrstvá fyzická náhrada se musí zobrazit, i když hlavní plán zůstává jiný')
+  const physical = sandbox.getFoodSlotPhysicalCompositionPayload(slot, 6)
+  assert.equal(physical[0].sku, 'FOREST')
+  assert.equal(physical[0].quantity, 6)
+  assert.equal(slot.primary_product_sku, 'PEACH',
+    'Převod fyzických vrstev nesmí přepsat hlavní produkt')
+}
+
+{
+  const sandbox = context({
     todayIso: '2026-09-02',
-    normalizeText: (value) => String(value || '').toLocaleLowerCase('cs-CZ')
+    normalizeText: (value) => String(value || '').toLocaleLowerCase('cs-CZ'),
+    morningBagetteSkus: new Set()
   })
   vm.runInContext(extractFunction('normalizeFoodExpiryDate'), sandbox)
+  vm.runInContext(extractFunction('isMorningBagetteProduct'), sandbox)
   vm.runInContext(extractFunction('isBagetteProduct'), sandbox)
   vm.runInContext(extractFunction('getFoodTransferHorizonDays'), sandbox)
   vm.runInContext(extractFunction('isFoodTransferExpiryInHorizon'), sandbox)
@@ -196,6 +227,7 @@ assert.match(html, /const foodActionLocks = new Set\(\)/)
     getFoodSlotDraft: (_stopId, slot) => ({ accepted: false, assortmentMismatch: false, wasteItems: [], ...drafts.get(slot.id) }),
     normalizeFoodExpiryDate: () => '',
     getFoodPlanogramChange: () => null,
+    getBasicFreshDisplaySlots: () => [],
     compareFoodCartLoadOrder: (a, b) => a.sort_order - b.sort_order
   })
   vm.runInContext(extractFunction('getFoodGuidedWorkSlots'), sandbox)

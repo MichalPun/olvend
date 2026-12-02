@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v312-unrouted-vehicle-choice';
+const CACHE_NAME = 'olvend-v313-food-planogram-persistence';
 const APP_SHELL = [
   './',
   './index.html',
