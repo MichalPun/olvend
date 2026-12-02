@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v311-physical-planogram-and-coffee-completion';
+const CACHE_NAME = 'olvend-v312-unrouted-vehicle-choice';
 const APP_SHELL = [
   './',
   './index.html',

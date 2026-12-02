@@ -5150,7 +5150,9 @@
     .vehicle-picker-list { margin-top:13px; display:grid; gap:9px; }
     .vehicle-picker-card { width:100%; min-height:94px; padding:9px; display:grid; grid-template-columns:104px minmax(0,1fr) 26px; gap:10px; align-items:center; border:1px solid #e1e5eb; border-radius:15px; color:#17212b; background:#fff; text-align:left; }
     .vehicle-picker-card.selected { border:2px solid #d5101a; background:#fff7f7; }
+    .vehicle-picker-card.recommended:not(.selected) { border-color:#b8c6d8; background:#f8fafc; }
     .vehicle-picker-card .shift-vehicle-photo { width:104px; height:72px; background:#f4f6f8; }
+    .vehicle-picker-recommendation { display:inline-flex; width:max-content; margin-top:4px; padding:3px 7px; border-radius:999px; color:#344054; background:#e9eef5; font-size:9px; font-weight:850; letter-spacing:.02em; }
     .vehicle-picker-radio { width:22px; height:22px; display:grid; place-items:center; border:2px solid #c8d0da; border-radius:50%; color:#fff; background:#fff; font-size:12px; }
     .vehicle-picker-card.selected .vehicle-picker-radio { border-color:#d5101a; background:#d5101a; }
     @media (max-width:380px) {
@@ -6095,9 +6097,9 @@
               <h3>Dnešní trasa</h3><p id="operatorRouteCopy">Načítám trasu</p><strong id="operatorRouteValue">–</strong>
             </button>
             <button class="operator-home-tile vehicle" type="button" data-home-action="vehicle">
-              <span class="operator-home-badge" id="operatorVehicleBadge">Přiřazeno</span>
+              <span class="operator-home-badge" id="operatorVehicleBadge">Vybrat</span>
               <span class="operator-home-icon"><svg viewBox="0 0 24 24"><path d="M5 17h14l-1-7-2-3H8l-2 3z"/><circle cx="8" cy="17" r="2"/><circle cx="16" cy="17" r="2"/></svg></span>
-              <h3>Vozidlo</h3><p id="operatorVehicleCopy">Pro dnešní směnu</p><strong id="operatorVehicleValue">–</strong>
+              <h3>Vozidlo</h3><p id="operatorVehicleCopy">Vozidlo zatím není vybrané</p><strong id="operatorVehicleValue">Vybrat skutečné vozidlo</strong>
             </button>
             <button class="operator-home-tile instructions" type="button" data-home-action="instruction">
               <span class="operator-home-badge" id="operatorInstructionBadge">Pokyny</span>
@@ -7064,7 +7066,7 @@
     </nav>
   </div>
 
-  <script src="./pwa.js?v=20261130-stock-load-complete-v8" defer></script>
+  <script src="./pwa.js?v=20261202-unrouted-vehicle-choice-v1" defer></script>
   <script type="module">
     import { supabase, syncOfflineRequests, getOfflineRequestCount } from './supabase.js?v=20260815-offline-auth-refresh-v4'
     import { calculateCanonicalRouteTiming, sameOrder } from './route-time-core.mjs?v=20261127-route-time-v2'
@@ -9074,6 +9076,12 @@
       if (!els.shiftVehicleChoice || !els.vehiclePickerList || !els.vehicleSelect) return
       const selectedId = String(els.vehicleSelect.value || '')
       const selected = state.vehicles.find((vehicle) => String(vehicle.id) === selectedId)
+      const recommendedId = String(state.vehicles.find((vehicle) => String(vehicle.assigned_employee_id || '') === String(state.employee?.id || ''))?.id || '')
+      const orderedVehicles = [...state.vehicles].sort((a, b) => {
+        const aRecommended = String(a.id) === recommendedId ? 1 : 0
+        const bRecommended = String(b.id) === recommendedId ? 1 : 0
+        return bRecommended - aRecommended
+      })
       const closed = isShiftClosed()
       els.shiftVehicleChoice.innerHTML = selected
         ? `<button class="shift-vehicle-selected" type="button" data-open-vehicle-picker ${closed ? 'disabled' : ''}>
@@ -9086,12 +9094,13 @@
             <span class="shift-vehicle-info"><strong>Vybrat vozidlo</strong><small>Zobrazit dostupná auta</small></span>
             <b class="shift-vehicle-chevron" aria-hidden="true">›</b>
           </button>`
-      els.vehiclePickerList.innerHTML = state.vehicles.length
-        ? state.vehicles.map((vehicle) => {
+      els.vehiclePickerList.innerHTML = orderedVehicles.length
+        ? orderedVehicles.map((vehicle) => {
             const isSelected = String(vehicle.id) === selectedId
-            return `<button class="vehicle-picker-card ${isSelected ? 'selected' : ''}" type="button" data-select-shift-vehicle="${escapeHtml(String(vehicle.id))}">
+            const isRecommended = String(vehicle.id) === recommendedId
+            return `<button class="vehicle-picker-card ${isSelected ? 'selected' : ''} ${isRecommended ? 'recommended' : ''}" type="button" data-select-shift-vehicle="${escapeHtml(String(vehicle.id))}">
               ${getVehiclePhotoMarkup(vehicle)}
-              <span class="shift-vehicle-info"><strong>${escapeHtml(vehicle.name || 'Vozidlo')}</strong><span>${escapeHtml(vehicle.plate || 'Bez SPZ')}</span><small>${escapeHtml([vehicle.brand, vehicle.model].filter(Boolean).join(' · '))}${vehicle.current_odometer_km != null ? ` · ${escapeHtml(formatNumber(vehicle.current_odometer_km))} km` : ''}</small></span>
+              <span class="shift-vehicle-info"><strong>${escapeHtml(vehicle.name || 'Vozidlo')}</strong><span>${escapeHtml(vehicle.plate || 'Bez SPZ')}</span><small>${escapeHtml([vehicle.brand, vehicle.model].filter(Boolean).join(' · '))}${vehicle.current_odometer_km != null ? ` · ${escapeHtml(formatNumber(vehicle.current_odometer_km))} km` : ''}</small>${isRecommended ? '<em class="vehicle-picker-recommendation">Dlouhodobě přiřazené · lze změnit</em>' : ''}</span>
               <span class="vehicle-picker-radio" aria-hidden="true">${isSelected ? '✓' : ''}</span>
             </button>`
           }).join('')
@@ -9162,7 +9171,7 @@
       renderVehiclePicker()
     }
 
-    function renderOperatorPreShiftHome(plan, stops, missingRequired, vehicle, isRunning, isClosed) {
+    function renderOperatorPreShiftHome(plan, stops, missingRequired, vehicle, isRunning, isClosed, recommendedVehicle = null) {
       if (!els.operatorPreShiftHome) return
       const preShift = !isRunning && !isClosed
       els.operatorPreShiftHome.hidden = false
@@ -9215,11 +9224,15 @@
       els.operatorRouteBadge.closest('.operator-home-tile')?.classList.toggle('attention', !routeReady)
       els.operatorRouteBadge.closest('.operator-home-tile')?.classList.toggle('done', routeReady)
 
-      els.operatorVehicleBadge.textContent = vehicleReady ? 'Přiřazeno' : 'Vybrat'
-      els.operatorVehicleCopy.textContent = vehicleReady ? 'Pro dnešní směnu' : 'Vozidlo zatím není vybrané'
+      els.operatorVehicleBadge.textContent = vehicleReady ? 'Vybráno' : 'Vybrat'
+      els.operatorVehicleCopy.textContent = vehicleReady
+        ? 'Pro dnešní směnu'
+        : recommendedVehicle
+          ? `Doporučené: ${recommendedVehicle.name || recommendedVehicle.plate || 'stálé vozidlo'}`
+          : 'Vozidlo zatím není vybrané'
       els.operatorVehicleValue.textContent = vehicleReady
         ? `${vehicle.name || 'Vozidlo'}${vehicle.plate ? ` · ${vehicle.plate}` : ''}`
-        : 'Vybrat vozidlo'
+        : 'Vybrat skutečné vozidlo'
       els.operatorVehicleBadge.closest('.operator-home-tile')?.classList.toggle('attention', !vehicleReady)
       els.operatorVehicleBadge.closest('.operator-home-tile')?.classList.toggle('done', vehicleReady)
 
@@ -9288,15 +9301,20 @@
       els.todayMiddleTime.textContent = routeDone ? getTimeLabel(plan?.completed_at, 'hotovo') : plan ? `${closedStops} z ${stops.length}` : 'bez trasy'
       els.todayEndTime.textContent = isClosed ? getTimeLabel(day?.actual_end) : blockingInventory ? 'zamčeno' : 'čeká'
 
-      const vehicle = state.vehicles.find((item) => String(item.id) === String(day?.vehicle_id || plan?.vehicle_id || ''))
-        || state.vehicles.find((item) => String(item.assigned_employee_id || '') === String(state.employee?.id || ''))
-      renderOperatorPreShiftHome(plan, stops, missingRequired, vehicle, isRunning, isClosed)
+      const selectedVehicleId = day?.vehicle_id || plan?.vehicle_id || els.vehicleSelect?.value || ''
+      const vehicle = state.vehicles.find((item) => String(item.id) === String(selectedVehicleId)) || null
+      const recommendedVehicle = state.vehicles.find((item) => String(item.assigned_employee_id || '') === String(state.employee?.id || '')) || null
+      renderOperatorPreShiftHome(plan, stops, missingRequired, vehicle, isRunning, isClosed, recommendedVehicle)
       els.todayVehicleTitle.textContent = vehicle ? `${vehicle.name || 'Vozidlo'}${vehicle.plate ? ` · ${vehicle.plate}` : ''}` : 'Vozidlo zatím není vybrané'
       els.todayVehicleCopy.textContent = isClosed
         ? `Směna uzavřena${state.vehicleLog?.end_odometer_km != null ? ` · konečný stav ${formatNumber(state.vehicleLog.end_odometer_km)} km` : ''}`
         : state.vehicleLog?.end_odometer_km != null
           ? `Návrat potvrzen · konečný stav ${formatNumber(state.vehicleLog.end_odometer_km)} km`
-          : isRunning ? 'Klepnutím můžeš opravit převzaté auto nebo počáteční km' : 'Vybereš ho při zahájení směny.'
+          : isRunning
+            ? 'Klepnutím můžeš opravit převzaté auto nebo počáteční km'
+            : recommendedVehicle
+              ? `Doporučeno ${recommendedVehicle.name || recommendedVehicle.plate || 'stálé vozidlo'}, ale dnešní auto zatím není potvrzené.`
+              : 'Vybereš ho při zahájení směny.'
 
       if (blockingInventory) {
         const items = getVehicleInventoryItems(blockingInventory.id)
