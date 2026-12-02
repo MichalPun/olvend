@@ -13754,6 +13754,29 @@
       return parts.map((part, index) => `${index === 0 ? 'vpředu' : index === parts.length - 1 ? 'vzadu' : `${index + 1}. vrstva`} ${part.quantity}× ${part.name}`).join(' · ')
     }
 
+    function getFoodSlotPhysicalCompositionPayload(slot, totalOverride = null, source = 'existing') {
+      return getFoodSlotComposition(slot, totalOverride).map((layer) => {
+        const product = state.products.find((item) => String(item.id || '') === String(layer.productId || ''))
+          || state.products.find((item) => String(item.sku || '') === String(layer.sku || ''))
+        return {
+          product_id: product?.id || layer.productId || null,
+          sku: product?.sku || layer.sku || null,
+          name: product?.name || layer.name || layer.sku || 'Produkt',
+          quantity: Math.max(0, Math.round(Number(layer.quantity || 0))),
+          expiry_date: layer.expiryDate || null,
+          source: layer.source || source
+        }
+      }).filter((layer) => layer.product_id && layer.quantity > 0)
+    }
+
+    function shouldShowFoodSlotComposition(slot, targetSku = null) {
+      const parts = getFoodSlotComposition(slot)
+      if (parts.length > 1) return true
+      const physicalSku = String(parts[0]?.sku || '')
+      const plannedSku = String(targetSku || slot?.primary_product_sku || slot?.product_sku || '')
+      return Boolean(physicalSku && plannedSku && physicalSku !== plannedSku)
+    }
+
     function buildFoodSlotCompositionPatch(slot, actualBefore, removedQuantity, fillItems) {
       const parts = getFoodSlotComposition(slot, actualBefore).map((part) => ({ ...part }))
       let remainingRemoval = Math.max(0, Number(removedQuantity || 0))
@@ -14704,7 +14727,7 @@
         return `
           <div class="coffee-guide-row ${draft.pickConfirmed || noStockResolved ? 'done' : draft.picked && draft.pickedQuantity > 0 ? 'selected' : emptySkipNeedsReason || canConfirmNoStock ? 'selected' : ''}">
             <span class="coffee-guide-icon">${draft.pickConfirmed || noStockResolved ? '✓' : optionalMode ? '+' : emptySkipNeedsReason || canConfirmNoStock ? '!' : '→'}</span>
-            <span class="coffee-guide-main"><small class="food-position-label">Pozice ${escapeHtml(slot.slot_code)}${planogramChange?.fullSwap ? ' · POVINNÁ KOMPLETNÍ VÝMĚNA' : planogramChange?.productChanged ? ' · povinná změna produktu' : substitute ? ' · schválená náhrada' : ''}</small><strong>${escapeHtml(displayProductName)}</strong>${getFoodSlotComposition(slot).length > 1 ? `<small class="food-substitution-line">Uvnitř nyní: ${escapeHtml(getFoodSlotCompositionLabel(slot))}</small>` : substitute ? `<small class="food-substitution-line">Náhrada za: ${escapeHtml(slot.product_name || suggestion.primary?.name || 'původní produkt')}</small>` : ''}<small>${escapeHtml(rowDetail)}</small>${fullSwapRemovalQuantity > 0 ? `<small class="food-expiry-line danger">U AUTOMATU NEJDŘÍV STÁHNI ${escapeHtml(fullSwapRemovalQuantity)} KS ${escapeHtml(slot.product_name || slot.product_sku || 'PŮVODNÍHO PRODUKTU')} DO VOZIDLA. Teprve potom vlož nový produkt.</small>` : ''}${duplicateMessage ? `<small class="food-expiry-line ${duplicateBlocked ? 'danger' : 'warning'}">${escapeHtml(duplicateMessage)}</small>` : ''}${vehicleExpiryParts.length ? `<small class="food-expiry-line ${vehicleExpiryMissing ? 'warning' : ''}">Ze zásoby FEFO: ${escapeHtml(vehicleExpiryParts.join(' · '))}</small>` : ''}${machineExpiry ? `<small class="food-expiry-line ${machineExpiryExpired ? 'danger' : machineExpiryShort ? 'warning' : ''}">${escapeHtml(machineExpiry)}</small>` : ''}</span>
+            <span class="coffee-guide-main"><small class="food-position-label">Pozice ${escapeHtml(slot.slot_code)}${planogramChange?.fullSwap ? ' · POVINNÁ KOMPLETNÍ VÝMĚNA' : planogramChange?.productChanged ? ' · povinná změna produktu' : substitute ? ' · schválená náhrada' : ''}</small><strong>${escapeHtml(displayProductName)}</strong>${shouldShowFoodSlotComposition(slot, suggestion?.primary?.sku) ? `<small class="food-substitution-line">Uvnitř nyní: ${escapeHtml(getFoodSlotCompositionLabel(slot))}</small>` : substitute ? `<small class="food-substitution-line">Náhrada za: ${escapeHtml(slot.product_name || suggestion.primary?.name || 'původní produkt')}</small>` : ''}<small>${escapeHtml(rowDetail)}</small>${fullSwapRemovalQuantity > 0 ? `<small class="food-expiry-line danger">U AUTOMATU NEJDŘÍV STÁHNI ${escapeHtml(fullSwapRemovalQuantity)} KS ${escapeHtml(slot.product_name || slot.product_sku || 'PŮVODNÍHO PRODUKTU')} DO VOZIDLA. Teprve potom vlož nový produkt.</small>` : ''}${duplicateMessage ? `<small class="food-expiry-line ${duplicateBlocked ? 'danger' : 'warning'}">${escapeHtml(duplicateMessage)}</small>` : ''}${vehicleExpiryParts.length ? `<small class="food-expiry-line ${vehicleExpiryMissing ? 'warning' : ''}">Ze zásoby FEFO: ${escapeHtml(vehicleExpiryParts.join(' · '))}</small>` : ''}${machineExpiry ? `<small class="food-expiry-line ${machineExpiryExpired ? 'danger' : machineExpiryShort ? 'warning' : ''}">${escapeHtml(machineExpiry)}</small>` : ''}</span>
             <span class="coffee-pick-actions">${canConfirm ? `<button class="coffee-pick-confirm ${draft.pickConfirmed ? 'confirmed' : ''}" type="button" data-food-action="confirm-pick" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${draft.pickConfirmed ? `✓ ${escapeHtml(confirmQuantity)} ks` : duplicateEmergency ? `Potvrdit nouzovou duplicitu · ${escapeHtml(confirmQuantity)} ks` : `Potvrdit ${escapeHtml(confirmQuantity)} ks`}</button><button class="coffee-pick-open" type="button" data-food-action="skip-pick-now" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">Nedoplňuji</button>` : canConfirmNoStock ? `<button class="coffee-pick-confirm" type="button" data-food-action="confirm-no-stock" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${suggestion?.routeReserved ? 'Ponechat pro další zastávky' : '✓ Není v zásobě'}</button>` : noStockResolved ? `<span class="coffee-pick-confirm confirmed">${draft.skipReason === 'reserved_for_route' ? '✓ Pro další zastávky' : '✓ 0 ks'}</span>` : ''}${duplicateBlocked && duplicateState.safeAlternatives[0] ? `<button class="coffee-pick-confirm" type="button" data-food-action="use-safe-alternative" data-product-id="${escapeHtml(duplicateState.safeAlternatives[0].id)}" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">Změnit na ${escapeHtml(duplicateState.safeAlternatives[0].name)}</button>` : ''}${routeOverrideButton}<button class="coffee-pick-open" type="button" data-food-action="guided-food-expand-pick" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${open ? 'Zavřít' : optionalMode ? 'Přidat' : emptySkipNeedsReason ? 'Vybrat důvod' : 'Upravit'}</button></span>
           </div>
           ${open ? `<div class="coffee-pick-edit">
@@ -14907,7 +14930,7 @@
       return `
         <div class="coffee-next-box"><small>Teď udělej · pozice ${escapeHtml(slot.slot_code)}</small><h4>${recordedExpired || expiredWasteQuantity > 0 ? 'Nejdřív vyndej prošlé kusy' : `Doplň ${escapeHtml(product?.name || slot.product_name || 'produkt')}`}</h4><p>Postupujeme přesně opačně než při skládání vozíku: čerstvé zboží, cukrovinky, nápoje. Potvrď skutečný stav pozice.</p></div>
         <section class="coffee-guide-panel focus" data-food-machine-card data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">
-          <div class="coffee-focus-top"><div><h4>${escapeHtml(product?.name || slot.product_name || 'Produkt')}</h4><div class="food-product-meta"><span class="food-price-pill">${escapeHtml(priceLabel)}</span><span>SKU ${escapeHtml(product?.sku || slot.product_sku || '—')}</span></div><p>${getFoodSlotComposition(slot).length > 1 ? `Uvnitř: ${escapeHtml(getFoodSlotCompositionLabel(slot, draft.actualBefore))} · ` : ''}Evidence ${escapeHtml(slot.current_units || 0)} / ${escapeHtml(capacity)} ks · z pick-listu ${escapeHtml(draft.basePreparedQuantity)} ks${extraVehicleQuantity ? ` · navíc ze zásoby ${escapeHtml(extraVehicleQuantity)} ks` : ''}</p></div><span class="coffee-focus-number">${escapeHtml(slot.slot_code)}</span></div>
+          <div class="coffee-focus-top"><div><h4>${escapeHtml(product?.name || slot.product_name || 'Produkt')}</h4><div class="food-product-meta"><span class="food-price-pill">${escapeHtml(priceLabel)}</span><span>SKU ${escapeHtml(product?.sku || slot.product_sku || '—')}</span></div><p>${shouldShowFoodSlotComposition(slot, slot.primary_product_sku) ? `Uvnitř: ${escapeHtml(getFoodSlotCompositionLabel(slot, draft.actualBefore))} · ` : ''}Evidence ${escapeHtml(slot.current_units || 0)} / ${escapeHtml(capacity)} ks · z pick-listu ${escapeHtml(draft.basePreparedQuantity)} ks${extraVehicleQuantity ? ` · navíc ze zásoby ${escapeHtml(extraVehicleQuantity)} ks` : ''}</p></div><span class="coffee-focus-number">${escapeHtml(slot.slot_code)}</span></div>
           ${renderFoodPositionGuide(stop, detail, slot)}
           ${recordedExpired ? `<div class="food-expired-warning"><strong>Evidence hlásí prošlou expiraci</strong><span>Odpis všech evidovaných kusů je předvyplněný. Fyzicky ověř počet a datum; pokud evidence nesedí, návrh uprav.</span></div>` : ''}
           <div class="coffee-correction"><h5>Skutečné doplnění</h5><p>Stav začíná podle evidence a vložené množství podle potvrzeného picklistu. Uprav jen podle fyzické skutečnosti.</p>${insertProductOptions.length > 1 ? `<label class="coffee-correction-row"><span><strong>Co právě vkládám</strong><small>Změň druh, pokud picklist nebo rozložení pozic nesedí se skutečností.</small></span><select class="coffee-correction-input" style="width:210px" data-food-insert-product data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${insertProductOptions.map((option) => { const available=getFoodAvailableVehicleQuantity(detail,stop.id,slot.id,option.id); return `<option value="${escapeHtml(option.id)}" ${String(option.id)===String(product?.id || '') ? 'selected' : ''} ${available <= 0 && String(option.id)!==String(product?.id || '') ? 'disabled' : ''}>${escapeHtml(option.name)} · v autě ${escapeHtml(available)} ks</option>` }).join('')}</select></label>` : ''}${insertDuplicateBlocked ? `<div class="food-expired-warning"><strong>${escapeHtml(product?.name || 'Vybraný produkt')} už je na pozici ${escapeHtml(insertDuplicateState.conflict.slot_code)}</strong><span>Vyber tady jiný skutečně vkládaný druh. Aplikace nabízí jen schválené varianty dostupné ve vozidle.</span></div>` : ''}<div class="coffee-correction-row"><span><strong>Stav před doplněním</strong><small>evidence ${escapeHtml(systemCurrent)} ks · kapacita ${escapeHtml(capacity)} ks</small></span><span class="food-actual-stepper"><button type="button" data-food-action="adjust-actual-before" data-delta="-1" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Ubrat jeden kus ze stavu před doplněním">−</button><input class="coffee-correction-input" type="number" inputmode="numeric" min="0" max="${escapeHtml(capacity)}" step="1" value="${escapeHtml(draft.actualBefore)}" data-food-field="actual-before" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Skutečný stav před doplněním"><button type="button" data-food-action="adjust-actual-before" data-delta="1" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Přidat jeden kus ke stavu před doplněním">+</button></span></div><div class="coffee-correction-row"><span><strong>Skutečně vloženo</strong><small>výchozí hodnota z picklistu ${escapeHtml(draft.preparedQuantity)} ks</small></span><span class="food-actual-stepper"><button type="button" data-food-action="adjust-actual-add" data-delta="-1" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Ubrat jeden skutečně vložený kus">−</button><input class="coffee-correction-input" type="number" inputmode="numeric" min="0" max="${escapeHtml(draft.preparedQuantity)}" step="1" value="${escapeHtml(actualAdd)}" data-food-field="actual-add" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Skutečně vložené množství"><button type="button" data-food-action="adjust-actual-add" data-delta="1" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Přidat jeden skutečně vložený kus">+</button></span></div></div>
@@ -19766,7 +19789,11 @@
       const rows = unchanged.map((slot) => {
         const draft = getFoodSlotDraft(stopId, slot)
         const product = state.products.find((item) => String(item.sku || '') === String(slot.product_sku || ''))
+        const plannedProduct = state.products.find((item) => String(item.sku || '') === String(slot.primary_product_sku || slot.product_sku || '')) || product
         const current = Math.max(0, Number(slot.current_units || 0))
+        const physicalComposition = getFoodSlotPhysicalCompositionPayload(slot, current)
+        const physicalFront = physicalComposition[0]
+        const actualProduct = state.products.find((item) => String(item.id || '') === String(physicalFront?.product_id || '')) || product
         const skippedForMissingStock = draft.skipReason === 'not_in_vehicle'
         const skippedWithReason = Boolean(draft.skipped && draft.skipReason)
         return {
@@ -19776,12 +19803,12 @@
           planogram_slot_id: slot.id,
           physical_position_label: slot.slot_code,
           telemetry_key: slot.telemetry_key || slot.slot_code,
-          planned_product_id: product?.id || null,
-          planned_product_sku: slot.product_sku || null,
-          planned_product_name: slot.product_name || null,
-          actual_product_id: product?.id || null,
-          actual_product_sku: slot.product_sku || null,
-          actual_product_name: slot.product_name || null,
+          planned_product_id: plannedProduct?.id || null,
+          planned_product_sku: plannedProduct?.sku || slot.primary_product_sku || slot.product_sku || null,
+          planned_product_name: plannedProduct?.name || slot.primary_product_name || slot.product_name || null,
+          actual_product_id: actualProduct?.id || null,
+          actual_product_sku: physicalFront?.sku || slot.product_sku || null,
+          actual_product_name: physicalFront?.name || slot.product_name || null,
           sale_price_czk: slot.price_czk ?? null,
           system_current_quantity: current,
           actual_before_quantity: current,
@@ -19789,6 +19816,7 @@
           actual_add_quantity: 0,
           removed_quantity: 0,
           final_quantity: current,
+          stock_composition: physicalComposition,
           capacity_quantity: Number(slot.capacity_units || 0),
           unit: 'ks',
           issue_type: skippedForMissingStock ? 'missing_stock' : skippedWithReason ? 'other' : 'none',
@@ -19804,6 +19832,50 @@
         const { data, error } = await supabase.from('route_machine_visit_items').insert(newRows).select('*')
         if (error) throw error
         detail.visitItems = [...(detail.visitItems || []), ...(data || [])]
+      }
+      // Hromadné potvrzení musí uložit stejnou fyzickou skladbu do obou
+      // evidencí. Jinak další návštěva načte staré vrstvy a „zapomene“, co
+      // operátor při předchozí návštěvě skutečně potvrdil.
+      for (const slot of unchanged) {
+        const current = Math.max(0, Math.round(Number(slot.current_units || 0)))
+        const physicalComposition = getFoodSlotPhysicalCompositionPayload(slot, current)
+        const front = physicalComposition[0] || null
+        const visitItem = (detail.visitItems || []).find((item) => String(item.planogram_slot_id || '') === String(slot.id))
+        const acceptedAt = visitItem?.accepted_at || new Date().toISOString()
+        const slotPatch = {
+          physical_composition: physicalComposition,
+          physical_counted_at: acceptedAt,
+          physical_count_units: current,
+          ...(/^\d+$/.test(String(visitItem?.id || '')) ? { physical_count_visit_item_id: Number(visitItem.id) } : {}),
+          ...(front ? {
+            product_sku: front.sku,
+            product_name: front.name,
+            expiry_date: front.expiry_date || null
+          } : {})
+        }
+        const { error: slotError } = await supabase.from('machine_planogram_slots').update(slotPatch).eq('id', slot.id)
+        if (slotError) throw new Error(`Fyzický stav pozice ${slot.slot_code} se nepodařilo uložit: ${slotError.message}`)
+        const layerPayload = physicalComposition.map((layer) => ({
+          product_id: layer.product_id,
+          product_sku: layer.sku,
+          quantity: layer.quantity,
+          expiry_date: layer.expiry_date || ''
+        }))
+        const { error: layersError } = await supabase.rpc('replace_machine_planogram_slot_layers', {
+          p_slot_id: slot.id,
+          p_layers: layerPayload,
+          p_source_visit_id: detail.visitId
+        })
+        if (layersError) throw new Error(`Vrstvy pozice ${slot.slot_code} se nepodařilo uložit: ${layersError.message}`)
+        Object.assign(slot, slotPatch)
+        slot._layers = physicalComposition.map((layer, index) => ({
+          layer_order: index + 1,
+          product_id: layer.product_id,
+          product_sku: layer.sku,
+          product_name: layer.name,
+          quantity: layer.quantity,
+          expiry_date: layer.expiry_date
+        }))
       }
       for (const slot of unchanged) updateFoodSlotDraft(stopId, slot.id, { accepted: true })
       renderRouteMachineScreen()
