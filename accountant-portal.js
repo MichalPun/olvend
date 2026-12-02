@@ -23,6 +23,17 @@ function setStatus(text, type = '') {
   $('statusStrip').className = `accountant-status ${type}`.trim()
 }
 
+async function functionErrorMessage(error, fallback) {
+  const response = error?.context
+  if (response && typeof response.clone === 'function') {
+    try {
+      const payload = await response.clone().json()
+      if (payload?.error) return String(payload.error)
+    } catch { /* use the SDK message below */ }
+  }
+  return error?.message || fallback
+}
+
 function statusLabel(status, virtual = false) {
   if (virtual) return 'K předání'
   if (status === 'accepted') return 'Převzato'
@@ -149,7 +160,7 @@ async function createReadyPackage() {
   setStatus(`Vytvářím účetní balíček z ${invoiceIds.length} faktur. U většího balíčku to může chvíli trvat…`)
   try {
     const { data, error } = await supabase.functions.invoke('accountant-package-export', { body: { invoice_ids: invoiceIds } })
-    if (error) throw new Error(data?.error || error.message || 'Balíček se nepodařilo vytvořit.')
+    if (error) throw new Error(await functionErrorMessage(error, 'Balíček se nepodařilo vytvořit.'))
     if (!data?.signed_url) throw new Error(data?.error || 'Server nevrátil odkaz ke stažení.')
     triggerDownload(data.signed_url, data.file_name)
     setStatus(`Balíček ${data.file_name || ''} byl vytvořen a stažení začalo.`, 'success')
