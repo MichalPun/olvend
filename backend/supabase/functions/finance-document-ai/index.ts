@@ -5,7 +5,7 @@ import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
   normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, unknownDocumentDisposition, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
-import {deterministicDocumentKind,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
+import {decodeXmlText,deterministicDocumentKind,inferDueDate,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -248,7 +248,8 @@ function inputContent(bytes:Uint8Array,mime:string,fileName:string,prompt:string
     const workbook=XLSX.read(bytes,{type:'array',cellDates:true})
     const sheets=workbook.SheetNames.map(name=>`LIST: ${name}\n${XLSX.utils.sheet_to_csv(workbook.Sheets[name],{FS:'\t'})}`).join('\n\n')
     content.push({type:'input_text',text:sheets.slice(0,600000)})
-  }else if(/xml|isdoc|text/i.test(mime)||/\.(xml|isdoc|csv|txt)$/i.test(fileName))content.push({type:'input_text',text:new TextDecoder('utf-8').decode(bytes)})
+  }else if(/xml|isdoc/i.test(mime)||/\.(xml|isdoc)$/i.test(fileName))content.push({type:'input_text',text:decodeXmlText(bytes)})
+  else if(/text/i.test(mime)||/\.(csv|txt)$/i.test(fileName))content.push({type:'input_text',text:new TextDecoder('utf-8').decode(bytes)})
   else content.push({type:'input_file',filename:fileName||'doklad.pdf',file_data:dataUrl(mime,bytes),detail:'high'})
   return content
 }
@@ -442,7 +443,7 @@ async function extractDocument(file: Blob, queue: any, context: any) {
   }]
   if (/^image\//i.test(mime)) content.push({ type:'input_image', image_url:dataUrl(mime,bytes), detail:'high' })
   else if (/xml|isdoc|text/i.test(mime) || /\.(xml|isdoc)$/i.test(queue.file_name || '')) {
-    const xml=new TextDecoder(/1250/i.test(queue.encoding || '') ? 'windows-1250' : 'utf-8').decode(bytes)
+    const xml=decodeXmlText(bytes)
     try {
       exactDocument=parseIsdoc(xml)
       content.push({type:'input_text',text:`Toto je přesně parsovaný ISDOC. Neměň fakta ani částky; pouze doplň provozní kategorii, cíl a shrnutí: ${JSON.stringify(exactDocument)}`})
@@ -572,6 +573,23 @@ function purchaseOrderDocumentCandidates(documentNumber: unknown, variableSymbol
   return [...values]
 }
 
+async function fillKnownSupplierDueDate(document:any,supplier:any){
+  if(safeDate(document.due_date)||!safeDate(document.issue_date))return document
+  let history:any[]=[]
+  if(document.supplier_company_id){
+    const result=await admin.from('finance_received_invoices').select('issue_date,due_date')
+      .eq('supplier_company_id',document.supplier_company_id).not('due_date','is',null)
+      .order('issue_date',{ascending:false}).limit(12)
+    if(result.error)throw result.error
+    history=result.data||[]
+  }
+  const inferred=inferDueDate(document.issue_date,supplier?.default_due_days,history)
+  if(!inferred)return document
+  document.due_date=inferred.date
+  document.warnings=[...(document.warnings||[]),`Datum splatnosti ${inferred.date} bylo dopočteno z obvyklé ${inferred.days}denní lhůty dodavatele.`]
+  return document
+}
+
 async function findExistingPurchaseOrder(extraction: any, supplierId: number | null) {
   const candidates=purchaseOrderDocumentCandidates(extraction.document_number,extraction.variable_symbol)
   if (!candidates.length) return null
@@ -588,6 +606,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
   const sourceProvider = queue.source_kind === 'email' ? 'email' : queue.source_kind === 'api' ? 'api' : 'manual'
   const supplier = matchSupplier(extraction, context.suppliers)
   const applied = applyRules(extraction, context.rules)
+  await fillKnownSupplierDueDate(applied,supplier)
   if (applied.currency!=='CZK' && Number(applied.exchange_rate || 0)<=1) {
     try {
       applied.exchange_rate=await cnbExchangeRate(applied.currency,applied.taxable_date || applied.issue_date)

@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict'
-import {deterministicDocumentKind,normalizeInstruction,parseGpc} from './intake-routing.mjs'
+import {decodeXmlText,deterministicDocumentKind,inferDueDate,normalizeInstruction,parseGpc} from './intake-routing.mjs'
 
 assert.equal(deterministicDocumentKind({file_name:'Vypis_6544188002_EUR_2026_011.gpc'}),'bank_statement')
 assert.equal(deterministicDocumentKind({file_name:'ISDOC-123.isdoc'}),'invoice')
 assert.equal(deterministicDocumentKind({file_name:'728650001_20261129_CZK.pdf'}),'card_settlement')
 assert.equal(deterministicDocumentKind({file_name:'podklady.pdf',subject:'Mzdy a odvody za listopad'}),'payment_instruction')
 assert.equal(deterministicDocumentKind({file_name:'scan.pdf',subject:'Doklad'}),null)
+
+const cp1250=new Uint8Array([60,63,120,109,108,32,118,101,114,115,105,111,110,61,34,49,46,48,34,32,101,110,99,111,100,105,110,103,61,34,119,105,110,100,111,119,115,45,49,50,53,48,34,63,62,60,78,97,109,101,62,74,73,80,32,118,253,99,104,111,100,111,232,101,115,107,225,60,47,78,97,109,101,62])
+assert.match(decodeXmlText(cp1250),/JIP východočeská/)
+assert.deepEqual(inferDueDate('2026-12-03',null,[
+  {issue_date:'2026-11-25',due_date:'2026-12-05'},
+  {issue_date:'2026-11-03',due_date:'2026-11-13'},
+  {issue_date:'2026-10-20',due_date:'2026-10-30'},
+  {issue_date:'2026-11-16',due_date:'2026-11-16'}
+]),{date:'2026-12-13',days:10,source:'supplier_history'})
 
 const normalized=normalizeInstruction({
   instruction_type:'payroll',title:'Mzdy listopad',currency:'CZK',confidence:99,is_historical:false,warnings:[],
