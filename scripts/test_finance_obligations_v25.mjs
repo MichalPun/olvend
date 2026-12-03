@@ -29,6 +29,7 @@ assert.match(missing,/missing_document_candidate/)
 assert.match(cards,/finance_card_terminal_control_v1/)
 assert.match(cards,/revenue_duplicated',false/)
 assert.match(edge,/document_kind==='card_settlement'/)
+assert.equal([...edge.matchAll(/\/xml\|isdoc\|text\/i\.test\(mime\)/g)].length,2)
 assert.match(page,/Karetní zúčtování a kontrola tržeb/)
 assert.doesNotMatch(ui,/paymentFilter/)
 

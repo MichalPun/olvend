@@ -248,7 +248,7 @@ function inputContent(bytes:Uint8Array,mime:string,fileName:string,prompt:string
     const workbook=XLSX.read(bytes,{type:'array',cellDates:true})
     const sheets=workbook.SheetNames.map(name=>`LIST: ${name}\n${XLSX.utils.sheet_to_csv(workbook.Sheets[name],{FS:'\t'})}`).join('\n\n')
     content.push({type:'input_text',text:sheets.slice(0,600000)})
-  }else if(/^text\//i.test(mime)||/\.(csv|txt)$/i.test(fileName))content.push({type:'input_text',text:new TextDecoder('utf-8').decode(bytes)})
+  }else if(/xml|isdoc|text/i.test(mime)||/\.(xml|isdoc|csv|txt)$/i.test(fileName))content.push({type:'input_text',text:new TextDecoder('utf-8').decode(bytes)})
   else content.push({type:'input_file',filename:fileName||'doklad.pdf',file_data:dataUrl(mime,bytes),detail:'high'})
   return content
 }
