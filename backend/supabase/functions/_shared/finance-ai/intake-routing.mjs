@@ -1,5 +1,41 @@
 const compact = value => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
 
+export function decodeXmlText(bytes) {
+  const raw=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes)
+  const header=String.fromCharCode(...raw.subarray(0,Math.min(raw.length,512)))
+  const declared=String(header.match(/<\?xml[^>]*encoding=["']\s*([^"']+)/i)?.[1]||'').trim().toLowerCase()
+  let encoding='utf-8'
+  if(/^(windows-1250|cp1250|x-cp1250)$/.test(declared))encoding='windows-1250'
+  else if(/^(iso-8859-2|latin2|iso-ir-101)$/.test(declared))encoding='iso-8859-2'
+  else if(/^(utf-16|utf-16le)$/.test(declared)||(raw[0]===0xff&&raw[1]===0xfe))encoding='utf-16le'
+  else if(declared==='utf-16be'||(raw[0]===0xfe&&raw[1]===0xff))encoding='utf-16be'
+  return new TextDecoder(encoding).decode(raw)
+}
+
+export function inferDueDate(issueDate, defaultDueDays, previousInvoices = []) {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(issueDate||'')))return null
+  const hasDefault=defaultDueDays!==null&&defaultDueDays!==undefined&&String(defaultDueDays).trim()!==''
+  let days=hasDefault?Number(defaultDueDays):Number.NaN
+  let source='supplier_default'
+  if(!Number.isInteger(days)||days<0||days>180){
+    source='supplier_history'
+    const terms=previousInvoices.map(row=>{
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(String(row?.issue_date||''))||!/^\d{4}-\d{2}-\d{2}$/.test(String(row?.due_date||'')))return null
+      const start=Date.parse(`${row.issue_date}T00:00:00Z`),end=Date.parse(`${row.due_date}T00:00:00Z`)
+      const value=Math.round((end-start)/86400000)
+      return Number.isInteger(value)&&value>=0&&value<=180?value:null
+    }).filter(value=>value!==null)
+    const counts=new Map()
+    for(const value of terms)counts.set(value,(counts.get(value)||0)+1)
+    const best=[...counts.entries()].sort((a,b)=>b[1]-a[1]||a[0]-b[0])[0]
+    if(!best||best[1]<3||best[1]/terms.length<0.6)return null
+    days=best[0]
+  }
+  const date=new Date(`${issueDate}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate()+days)
+  return {date:date.toISOString().slice(0,10),days,source}
+}
+
 export function deterministicDocumentKind(queue = {}) {
   const name=compact(queue.file_name),subject=compact(queue.subject),mime=compact(queue.mime_type)
   if (/\.gpc$/.test(name) || /gpc/.test(mime)) return 'bank_statement'
