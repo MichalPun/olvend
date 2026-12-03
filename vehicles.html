@@ -715,6 +715,21 @@
       display: block;
     }
 
+    .fleet-detail-photo img {
+      display: block;
+      width: 100%;
+      height: 118px;
+      object-fit: contain;
+      object-position: center;
+      filter: drop-shadow(0 10px 12px rgba(0,0,0,.24));
+    }
+
+    .fleet-detail-photo.has-image {
+      border-style: solid;
+      border-color: rgba(255,255,255,.14);
+      background: radial-gradient(circle at 50% 42%, rgba(255,255,255,.14), rgba(255,255,255,.045) 72%);
+    }
+
     .fleet-detail-photo small {
       display: block;
       font-size: 11px;
@@ -2579,6 +2594,14 @@
     }
 
     .fleet-card-thumb svg { width: 39px; }
+    .fleet-card-thumb img {
+      display: block;
+      width: 48px;
+      height: 42px;
+      object-fit: contain;
+      object-position: center;
+      filter: drop-shadow(0 4px 5px rgba(0,0,0,.16));
+    }
     .fleet-card-compact-main { min-width: 0; }
 
     .fleet-card-compact-name {
@@ -4555,6 +4578,35 @@
       `).join('')
     }
 
+    function resolveVehicleImageUrl(vehicle) {
+      let path = String(vehicle?.image_path || '').trim()
+      if (path.startsWith('static:')) path = path.slice('static:'.length)
+      path = path.replace(/^\.\.\/assets\//, './assets/')
+      if (path.startsWith('/assets/')) path = `.${path}`
+      if (path) {
+        try { return new URL(path, document.baseURI).href } catch (_) { return path }
+      }
+
+      // Stejná bezpečnostní náhrada jako v mobilní aplikaci. SPZ má přednost,
+      // aby se dva různé Fiaty Doblo nikdy neprohodily.
+      const plate = String(vehicle?.plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase()
+      const key = String([vehicle?.brand, vehicle?.model, vehicle?.name].filter(Boolean).join(' '))
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      const fallbackPath = plate === '3BU9736'
+        ? './assets/vehicles/fiat-doblo-2012.png'
+        : plate === '5AP9000'
+          ? './assets/vehicles/fiat-doblo-modern.png'
+          : key.includes('kangoo')
+            ? './assets/vehicles/renault-kangoo-2019.png'
+            : key.includes('combo')
+              ? './assets/vehicles/opel-combo-2024-passenger.png'
+              : key.includes('movano')
+                ? './assets/vehicles/opel-movano-older.png'
+                : ''
+      if (!fallbackPath) return ''
+      try { return new URL(fallbackPath, document.baseURI).href } catch (_) { return fallbackPath }
+    }
+
     function renderVehicleDetail(vehicle, target = vehicleDetailContent) {
       if (!target) return
       const key = String(vehicle.id)
@@ -4610,14 +4662,18 @@
         }))
       ].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 12)
       const vehicleIcon = `<svg viewBox="0 0 120 62" fill="none" aria-hidden="true"><path d="M8 44V29c0-4 3-7 7-7h48l13 3 19 14h12c3 0 5 2 5 5v7H8v-7Z" fill="currentColor" opacity=".17"/><path d="M15 22h48l13 3 19 14h12c3 0 5 2 5 5v7H8V29c0-4 3-7 7-7Z" stroke="currentColor" stroke-width="3"/><path d="M66 25v14h25L76 27" stroke="currentColor" stroke-width="3"/><circle cx="29" cy="51" r="8" fill="#fff" stroke="currentColor" stroke-width="4"/><circle cx="91" cy="51" r="8" fill="#fff" stroke="currentColor" stroke-width="4"/></svg>`
+      const vehicleImageUrl = resolveVehicleImageUrl(vehicle)
+      const vehiclePhoto = vehicleImageUrl
+        ? `<img src="${escapeHtml(vehicleImageUrl)}" alt="${escapeHtml(vehicle.name || vehicle.plate || 'Vozidlo')}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div hidden>${vehicleIcon}<small>Fotografii vozidla se nepodařilo načíst</small></div>`
+        : `<div>${vehicleIcon}<small>Fotografie vozidla<br>zatím není nahraná</small></div>`
 
       if (target === vehicleDetailContent && vehicleDetailTitle) {
         vehicleDetailTitle.textContent = [vehicle.name, vehicle.plate].filter(Boolean).join(' · ') || 'Detail vozidla'
       }
       target.innerHTML = `
         <section class="fleet-detail-hero">
-          <div class="fleet-detail-photo">
-            <div>${vehicleIcon}<small>Fotografie vozidla<br>zatím není nahraná</small></div>
+          <div class="fleet-detail-photo${vehicleImageUrl ? ' has-image' : ''}">
+            ${vehiclePhoto}
           </div>
           <div class="fleet-detail-identity">
             <h3>${escapeHtml(vehicle.name || 'Vozidlo')}</h3>
@@ -5077,11 +5133,15 @@
         const reviewItems = vehicleReviewMap.get(String(vehicle.id)) || []
         const operationalState = getVehicleOperationalState(vehicle.id)
         const assignedLabel = operationalState?.employeeLabel || (vehicle.assigned_employee_id ? getAssignedEmployeeName(vehicle) : 'Bez řidiče')
+        const vehicleImageUrl = resolveVehicleImageUrl(vehicle)
+        const compactVehiclePhoto = vehicleImageUrl
+          ? `<img src="${escapeHtml(vehicleImageUrl)}" alt="" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>${compactVehicleIcon}</span>`
+          : compactVehicleIcon
 
         card.className = `fleet-card${String(vehicle.id) === String(selectedVehicleId) ? ' selected' : ''}${reviewItems.length ? ' has-alert' : ''}${operationalState?.isOpen ? ' is-live' : ''}${isActive ? '' : ' is-inactive'}`
         card.setAttribute('aria-label', `Zobrazit kartu vozidla ${vehicle.name || vehicle.plate || vehicle.id}`)
         card.innerHTML = `
-          <div class="fleet-card-thumb">${compactVehicleIcon}</div>
+          <div class="fleet-card-thumb">${compactVehiclePhoto}</div>
           <div class="fleet-card-compact-main">
             <strong class="fleet-card-compact-name">${escapeHtml(vehicle.name || '-')}</strong>
             <span class="fleet-card-compact-plate">${escapeHtml(vehicle.plate || 'Bez SPZ')}</span>
