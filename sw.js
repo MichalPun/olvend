@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v314-vehicle-card-history';
+const CACHE_NAME = 'olvend-v315-vehicle-master-detail';
 const APP_SHELL = [
   './',
   './index.html',
