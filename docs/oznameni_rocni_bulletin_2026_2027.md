@@ -6,7 +6,7 @@ Ahoj všem,
 
 posíláme roční bulletin OLMIKA: otevřeně uzavírá rok 2026 a ukazuje plán pro rok 2027.
 
-Od července do listopadu vzrostly tržby zachycené telemetrií přibližně o 39 %, počet prodaných kusů o 40 % a počet sledovaných automatů o 28 %. V evidenci máme 17 lokalit s prvním umístěním a 30 strojových umístění. Současně si přiznáváme, že jsme bojovali s lidskými zdroji, nákladnou změnou dodavatelského modelu, slabými prodeji automatů rhFS1 a nevyrovnanou kvalitou služby. Kristýna je naopak pozitivním příkladem partnera, který se osvědčil.
+Od července do listopadu vzrostl celkový index tržeb přibližně o 35 %. Nově do něj správně zahrnujeme jak prodeje z automatů, tak vystavené faktury. Počet prodaných kusů vzrostl o 40 % a počet sledovaných automatů o 28 %. V evidenci máme 17 lokalit s prvním umístěním a 30 strojových umístění. Současně si přiznáváme, že jsme bojovali s lidskými zdroji, nákladnou změnou dodavatelského modelu, slabými prodeji automatů rhFS1 a nevyrovnanou kvalitou služby. Kristýna je naopak pozitivním příkladem partnera, který se osvědčil.
 
 V roce 2027 nás čeká minimálně 16 nových automatů a přibližně 10 výměn za nové modely. Mezi rozjednané projekty patří Nemocnice Opava, Frýdecká skládka, Městský úřad Hodonín a Luhačovice.
 

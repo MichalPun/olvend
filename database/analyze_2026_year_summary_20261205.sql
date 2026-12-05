@@ -41,3 +41,51 @@ where mt.from_location_id is null
   and mt.transferred_at < timestamptz '2027-01-01 00:00:00+01'
 group by l.id, l.name, l.city
 order by first_placement, l.name;
+
+-- Combined commercial-performance index used in the redesigned bulletin.
+-- The public-facing PDF deliberately shows only the index, not exact company revenue.
+with telemetry as (
+  select date_trunc('month', source_event_at at time zone 'Europe/Prague')::date as month_start,
+         sum(coalesce(total_amount_czk, 0)) as vending_revenue,
+         sum(coalesce(quantity, 0)) as vending_units
+  from public.telemetry_sales_events
+  where source_event_at >= timestamptz '2026-07-01 00:00:00+02'
+    and source_event_at < timestamptz '2026-12-01 00:00:00+01'
+  group by 1
+),
+item_totals as (
+  select document_id,
+         round(sum(quantity * unit_price * (1 + coalesce(vat_rate, 0) / 100.0)), 2) as items_gross
+  from public.sales_document_items
+  group by document_id
+),
+invoicing as (
+  select date_trunc('month', d.issued_at at time zone 'Europe/Prague')::date as month_start,
+         sum(coalesce(d.total_amount, i.items_gross, 0)) as invoiced_revenue,
+         count(*) as invoices
+  from public.sales_documents d
+  left join item_totals i on i.document_id = d.id
+  where d.issued_at >= timestamptz '2026-07-01 00:00:00+02'
+    and d.issued_at < timestamptz '2026-12-01 00:00:00+01'
+    and d.document_type in ('invoice', 'advance_invoice')
+    and d.status in ('issued', 'paid')
+  group by 1
+),
+combined as (
+  select t.month_start,
+         t.vending_revenue,
+         coalesce(i.invoiced_revenue, 0) as invoiced_revenue,
+         t.vending_revenue + coalesce(i.invoiced_revenue, 0) as combined_revenue,
+         t.vending_units,
+         coalesce(i.invoices, 0) as invoices
+  from telemetry t
+  left join invoicing i using (month_start)
+)
+select to_char(month_start, 'YYYY-MM') as month_key,
+       round(100 * combined_revenue
+             / nullif(first_value(combined_revenue) over (order by month_start), 0), 1) as combined_index,
+       round(100 * invoiced_revenue / nullif(combined_revenue, 0), 1) as invoicing_share_percent,
+       round(vending_units, 0) as vending_units,
+       invoices
+from combined
+order by month_start;
