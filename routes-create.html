@@ -2190,8 +2190,8 @@
                         <input id="coffeeServiceMinutesInput" type="number" min="1" max="120" step="1" value="20" inputmode="numeric" />
                       </div>
                       <div class="compact-field setup-advanced">
-                        <label for="foodServiceMinutesInput">Obsluha potravin / automat (min)</label>
-                        <input id="foodServiceMinutesInput" type="number" min="1" max="120" step="1" value="20" inputmode="numeric" />
+                        <label for="foodSecondsPerUnitInput">Potraviny · norma (s/kus)</label>
+                        <input id="foodSecondsPerUnitInput" type="number" min="1" max="60" step="0.1" value="17.5" inputmode="decimal" />
                       </div>
                       <button class="btn secondary setup-advanced" id="locateBtn" type="button">Načíst moji polohu</button>
                     </div>
@@ -2428,7 +2428,7 @@
     const routeOvertimeHint = document.getElementById('routeOvertimeHint')
     const preparationMinutesInput = document.getElementById('preparationMinutesInput')
     const coffeeServiceMinutesInput = document.getElementById('coffeeServiceMinutesInput')
-    const foodServiceMinutesInput = document.getElementById('foodServiceMinutesInput')
+    const foodSecondsPerUnitInput = document.getElementById('foodSecondsPerUnitInput')
     const candidateList = document.getElementById('candidateList')
     const routeList = document.getElementById('routeList')
     const savedPlansList = document.getElementById('savedPlansList')
@@ -2503,6 +2503,7 @@
       planogramSlots: [],
       machineServiceRules: new Map(),
       machineServiceMinuteOverrides: new Map(),
+      foodForecastByMachine: new Map(),
       telemetryEligibleMachineIds: new Set(),
       inventoriedMachineIds: new Set(),
       lastMachineVisits: new Map(),
@@ -2572,9 +2573,16 @@
     }
 
     const requestedRouteDate = new URLSearchParams(window.location.search).get('date')
+    const nextPlanningDate = new Date()
+    nextPlanningDate.setDate(nextPlanningDate.getDate() + 1)
+    const defaultNextDay = [
+      nextPlanningDate.getFullYear(),
+      String(nextPlanningDate.getMonth() + 1).padStart(2, '0'),
+      String(nextPlanningDate.getDate()).padStart(2, '0'),
+    ].join('-')
     routeDateInput.value = /^\d{4}-\d{2}-\d{2}$/.test(requestedRouteDate || '')
       ? requestedRouteDate
-      : new Date().toISOString().slice(0, 10)
+      : defaultNextDay
     routeDepartureTimeInput.value = '07:00'
 
     function normalizeText(value) {
@@ -2660,10 +2668,13 @@
       const budget = route?.route_payload?.route_time_budget || {}
       const storedTotal = Number(budget.estimated_total_minutes)
       if (Number.isFinite(storedTotal) && storedTotal > 0) return Math.round(storedTotal)
+      const serviceMinutes = route?.estimated_service_seconds != null
+        ? Number(route.estimated_service_seconds || 0) / 60
+        : Number(route?.estimated_service_minutes || 0)
       return Math.max(0, Math.round(
         Number(budget.preparation_minutes || 0)
         + Number(route?.estimated_drive_minutes || 0)
-        + Number(route?.estimated_service_minutes || 0)
+        + serviceMinutes
         + Number(budget.waiting_minutes || 0)
       ))
     }
@@ -2813,7 +2824,7 @@
             .lte('attendance_date', month.to),
           supabase
             .from('route_plans')
-            .select('id,planning_date,planned_employee_id,execution_status,estimated_drive_minutes,estimated_service_minutes,route_payload')
+            .select('id,planning_date,planned_employee_id,execution_status,estimated_drive_minutes,estimated_service_minutes,estimated_service_seconds,route_payload')
             .eq('planned_employee_id', employee.id)
             .gte('planning_date', month.from)
             .lte('planning_date', month.to),
@@ -3141,10 +3152,10 @@
       renderRouteShiftHint()
       preparationMinutesInput.value = String(payload.route_time_budget?.preparation_minutes ?? 30)
       coffeeServiceMinutesInput.value = String(payload.route_time_budget?.coffee_service_minutes ?? 20)
-      foodServiceMinutesInput.value = String(payload.route_time_budget?.food_service_minutes ?? 20)
+      foodSecondsPerUnitInput.value = String(payload.route_time_budget?.food_seconds_per_unit ?? 17.5)
       state.machineServiceMinuteOverrides = new Map(
         Object.entries(payload.route_time_budget?.machine_service_overrides || {})
-          .map(([machineId, minutes]) => [String(machineId), Math.min(120, Math.max(1, Math.round(Number(minutes) || 20)))])
+          .map(([machineId, minutes]) => [String(machineId), Math.min(120, Math.max(0.1, Number(minutes) || 20))])
       )
 
       await Promise.all([loadScheduledStopsForDate(), loadTerritoryAssignments()])
@@ -3721,9 +3732,13 @@
     }
 
     function getConfiguredServiceMinutes(kind) {
-      const input = kind === 'coffee' ? coffeeServiceMinutesInput : foodServiceMinutesInput
+      const input = coffeeServiceMinutesInput
       const fallback = 20
       return Math.min(120, Math.max(1, Math.round(Number(input?.value) || fallback)))
+    }
+
+    function getFoodSecondsPerUnit() {
+      return Math.min(60, Math.max(1, Number(foodSecondsPerUnitInput?.value) || 17.5))
     }
 
     function isCoffeeMachine(machine) {
@@ -3735,12 +3750,48 @@
       return normalizeText(machine.machine_type || machine.machineType || '').includes('coffee')
     }
 
+    function isFoodMachine(machine) {
+      if (!machine) return false
+      return normalizeText(machine.machine_type || machine.machineType || '') === 'snack'
+    }
+
+    function getFoodSlotTargetUnits(slot) {
+      const capacity = Math.max(0, Number(slot?.capacity_units || 0))
+      const configuredTarget = Number(slot?.desired_units ?? slot?.target_units ?? capacity)
+      const target = Number.isFinite(configuredTarget) ? Math.max(0, configuredTarget) : capacity
+      return capacity > 0 ? Math.min(capacity, target) : target
+    }
+
+    function getCurrentFoodMissingUnits(machineId) {
+      return Math.ceil(state.planogramSlots
+        .filter((slot) => slot.active !== false && String(slot.machine_id || '') === String(machineId || ''))
+        .reduce((sum, slot) => {
+          const current = Math.max(0, Number(slot.current_units || 0))
+          return sum + Math.max(0, getFoodSlotTargetUnits(slot) - current)
+        }, 0))
+    }
+
+    function getPlannedFoodUnits(machine) {
+      const machineId = String(machine?.id || machine?.machineId || machine?.machine_id || '')
+      if (!machineId) return 0
+      const forecast = state.foodForecastByMachine.get(machineId)
+      if (forecast && Number.isFinite(Number(forecast.planned_add_units))) {
+        return Math.max(0, Math.round(Number(forecast.planned_add_units)))
+      }
+      return getCurrentFoodMissingUnits(machineId)
+    }
+
+    function getFoodServiceMinutes(machine) {
+      return getPlannedFoodUnits(machine) * getFoodSecondsPerUnit() / 60
+    }
+
     function getMachineServiceMinutes(machine) {
       const machineId = String(machine?.id || machine?.machineId || machine?.machine_id || '')
       if (machineId && state.machineServiceMinuteOverrides.has(machineId)) {
         return state.machineServiceMinuteOverrides.get(machineId)
       }
-      return getConfiguredServiceMinutes(isCoffeeMachine(machine) ? 'coffee' : 'food')
+      if (isFoodMachine(machine)) return getFoodServiceMinutes(machine)
+      return getConfiguredServiceMinutes('coffee')
     }
 
     function estimateServiceMinutes(stop) {
@@ -3753,7 +3804,63 @@
         const machine = state.machines.find((item) => String(item.id) === String(stop.machineId))
         return getMachineServiceMinutes(machine || stop)
       }
-      return getConfiguredServiceMinutes('food')
+      return 0
+    }
+
+    function getFoodMachinesForStop(stop) {
+      const machineId = stop?.machineId ?? stop?.machine_id ?? null
+      if (machineId != null) {
+        const machine = state.machines.find((item) => String(item.id) === String(machineId))
+        return machine && isFoodMachine(machine) ? [machine] : []
+      }
+      const locationId = stop?.locationId ?? stop?.location_id ?? stop?.id ?? null
+      if (locationId == null) return []
+      return state.machines.filter((machine) => (
+        String(machine.location_id || '') === String(locationId) && isFoodMachine(machine) && isPlanningEligibleMachine(machine)
+      ))
+    }
+
+    async function applyFoodForecastToPlan(plan) {
+      if (!plan?.orderedStops?.length) return plan
+      const provisional = applyRouteSchedule(plan)
+      const targets = provisional.orderedStops.flatMap((stop) => {
+        if (!stop.estimatedArrivalAt) return []
+        return getFoodMachinesForStop(stop).map((machine) => ({
+          machine_id: machine.id,
+          arrival_at: stop.estimatedArrivalAt,
+        }))
+      })
+      if (!targets.length) return provisional
+
+      const asOfAt = new Date().toISOString()
+      const { data, error } = await supabase.rpc('get_food_route_fill_forecast_v67', {
+        p_targets: targets,
+        p_as_of_at: asOfAt,
+        p_history_weeks: 8,
+      })
+      if (error) throw error
+
+      state.foodForecastByMachine = new Map((data || []).map((row) => [String(row.machine_id), row]))
+      buildCandidateRows()
+      const orderedStops = provisional.orderedStops.map((stop) => {
+        const candidate = findCandidateForRouteStop(stop)
+        if (!candidate || !getFoodMachinesForStop(stop).length) return stop
+        return {
+          ...stop,
+          estimatedServiceMinutes: Number(candidate.estimatedServiceMinutes || 0),
+          plannedFoodUnits: Number(candidate.plannedFoodUnits || 0),
+          machineServiceEntries: candidate.machineServiceEntries || [],
+          foodForecastGeneratedAt: asOfAt,
+        }
+      })
+      return applyRouteSchedule({
+        ...plan,
+        orderedStops,
+        estimatedServiceMinutes: orderedStops.reduce((sum, stop) => sum + Number(stop.estimatedServiceMinutes || 0), 0),
+        foodForecast: data || [],
+        foodForecastGeneratedAt: asOfAt,
+        foodSecondsPerUnit: getFoodSecondsPerUnit(),
+      })
     }
 
     function effectivePriority(stop) {
@@ -4016,7 +4123,7 @@
       const maximumHours = maximumMinutes / 60
       const preparationMinutes = Math.min(180, Math.max(0, Math.round(Number(preparationMinutesInput.value) || 0)))
       const coffeeServiceMinutes = getConfiguredServiceMinutes('coffee')
-      const foodServiceMinutes = getConfiguredServiceMinutes('food')
+      const foodSecondsPerUnit = getFoodSecondsPerUnit()
       const driveMinutes = Math.max(0, Math.round(Number(plan?.estimatedDriveMinutes || 0)))
       const serviceMinutes = Math.max(0, Math.round(Number(plan?.estimatedServiceMinutes || 0)))
       const waitingMinutes = Math.max(0, Math.round(Number(plan?.totalWaitingMinutes || applyRouteSchedule(plan)?.totalWaitingMinutes || 0)))
@@ -4029,7 +4136,7 @@
         maximumMinutes,
         preparationMinutes,
         coffeeServiceMinutes,
-        foodServiceMinutes,
+        foodSecondsPerUnit,
         driveMinutes,
         serviceMinutes,
         waitingMinutes,
@@ -4094,7 +4201,7 @@
             </div>
             <div class="route-time-cell"><div class="route-time-label">Příprava auta</div><div class="route-time-value">${escapeHtml(formatDuration(timing.preparationMinutes))}</div></div>
             <div class="route-time-cell"><div class="route-time-label">Jízda</div><div class="route-time-value">—</div></div>
-            <div class="route-time-cell"><div class="route-time-label">Obsluha strojů</div><div class="route-time-value">—</div><div class="route-time-note">Káva ${escapeHtml(formatDuration(timing.coffeeServiceMinutes))} · potraviny ${escapeHtml(formatDuration(timing.foodServiceMinutes))} / automat</div></div>
+            <div class="route-time-cell"><div class="route-time-label">Obsluha strojů</div><div class="route-time-value">—</div><div class="route-time-note">Káva ${escapeHtml(formatDuration(timing.coffeeServiceMinutes))} / automat · potraviny ${escapeHtml(formatNumber(timing.foodSecondsPerUnit, 1))} s/kus</div></div>
             <div class="route-time-cell"><div class="route-time-label">Celkem</div><div class="route-time-value">—</div></div>
             <div class="route-time-cell verdict"><div class="route-time-label">Plánovaná směna</div><div class="route-time-value">${escapeHtml(formatDuration(timing.maximumMinutes))}</div><div class="route-time-note">Vyber zastávky a klikni na Spočítat trasu. Překročení je povolené.</div></div>
           </div>
@@ -4123,7 +4230,7 @@
         <div class="route-time-check-grid">
           <div class="route-time-cell"><div class="route-time-label">Příprava auta</div><div class="route-time-value">${escapeHtml(formatDuration(timing.preparationMinutes))}</div></div>
           <div class="route-time-cell"><div class="route-time-label">Jízda</div><div class="route-time-value">${escapeHtml(formatDuration(timing.driveMinutes))}</div><div class="route-time-note">${formatNumber(plan.estimatedDistanceKm, 1)} km</div></div>
-          <div class="route-time-cell"><div class="route-time-label">Obsluha strojů</div><div class="route-time-value">${escapeHtml(formatDuration(timing.serviceMinutes))}</div><div class="route-time-note">${escapeHtml(formatStopCount(plan.orderedStops?.length || 0))} · káva ${escapeHtml(formatDuration(timing.coffeeServiceMinutes))}, potraviny ${escapeHtml(formatDuration(timing.foodServiceMinutes))} / automat</div></div>
+          <div class="route-time-cell"><div class="route-time-label">Obsluha strojů</div><div class="route-time-value">${escapeHtml(formatDuration(timing.serviceMinutes))}</div><div class="route-time-note">${escapeHtml(formatStopCount(plan.orderedStops?.length || 0))} · káva ${escapeHtml(formatDuration(timing.coffeeServiceMinutes))} / automat · potraviny ${escapeHtml(formatNumber(timing.foodSecondsPerUnit, 1))} s/kus</div></div>
           ${timing.waitingMinutes ? `<div class="route-time-cell"><div class="route-time-label">Čekání na otevření</div><div class="route-time-value">${escapeHtml(formatDuration(timing.waitingMinutes))}</div></div>` : ''}
           <div class="route-time-cell"><div class="route-time-label">Celkem</div><div class="route-time-value">${escapeHtml(formatDuration(timing.totalMinutes))}</div></div>
           <div class="route-time-cell"><div class="route-time-label">Plánovaná směna</div><div class="route-time-value">${escapeHtml(formatDuration(timing.maximumMinutes))}</div></div>
@@ -4246,13 +4353,13 @@
             <div class="machine-time-list">
               ${machineServiceEntries.map((entry) => `
                 <label class="machine-time-row">
-                  <span>${escapeHtml(entry.name)}</span>
+                  <span>${escapeHtml(entry.name)}${entry.plannedFoodUnits != null ? ` · ${escapeHtml(formatNumber(entry.plannedFoodUnits))} ks` : ''}</span>
                   <input
                     class="machine-time-input"
                     type="number"
-                    min="1"
+                    min="0.1"
                     max="120"
-                    step="1"
+                    step="0.1"
                     value="${escapeHtml(String(entry.minutes))}"
                     data-machine-time-id="${escapeHtml(String(entry.machineId))}"
                     aria-label="Čas obsluhy ${escapeHtml(entry.name)} v minutách"
@@ -4414,7 +4521,7 @@
                 ${machineIdLabel}
                 <span class="candidate-card-title">${escapeHtml(candidate.name)}</span>
               </div>
-              <span class="candidate-card-place">${locationLabel} · ${formatNumber(candidate.estimatedServiceMinutes || 0)} min${escapeHtml(ownerNote)}</span>
+              <span class="candidate-card-place">${locationLabel} · ${formatNumber(candidate.estimatedServiceMinutes || 0, 1)} min${candidate.plannedFoodUnits ? ` · plán ${formatNumber(candidate.plannedFoodUnits)} ks` : ''}${escapeHtml(ownerNote)}</span>
               <span class="candidate-card-last-visit${lastVisit.missing ? ' no-visit' : ''}">${escapeHtml(lastVisit.label)}</span>
               <div class="candidate-card-badges">${reasons.join('') || '<span class="candidate-card-empty">Bez upozornění</span>'}</div>
               <div class="candidate-card-actions">
@@ -4471,7 +4578,7 @@
         input.addEventListener('change', (event) => {
           const machineId = String(event.target.dataset.machineTimeId || '')
           if (!machineId) return
-          const minutes = Math.min(120, Math.max(1, Math.round(Number(event.target.value) || 20)))
+          const minutes = Math.min(120, Math.max(0.1, Number(event.target.value) || 20))
           state.machineServiceMinuteOverrides.set(machineId, minutes)
           refreshConfiguredServiceTimes()
         })
@@ -4550,7 +4657,7 @@
             <td class="route-card-time"><strong>${escapeHtml(formatTimeOfDay(arrival))}</strong></td>
             <td class="route-table-center">
               <label class="route-service-duration">
-                <input class="route-service-minutes" type="number" min="1" max="120" step="1" inputmode="numeric" value="${escapeHtml(String(Math.max(1, Math.round(Number(stop.estimatedServiceMinutes) || 20))))}" data-route-service-index="${index}" aria-label="Délka zastávky ${index + 1} v minutách" />
+                <input class="route-service-minutes" type="number" min="0.1" max="120" step="0.1" inputmode="decimal" value="${escapeHtml(String(Math.max(0.1, Math.round((Number(stop.estimatedServiceMinutes) || 20) * 10) / 10)))}" data-route-service-index="${index}" aria-label="Délka zastávky ${index + 1} v minutách" />
                 <span>min</span>
               </label>
             </td>
@@ -4570,7 +4677,7 @@
           const index = Number(event.target.dataset.routeServiceIndex)
           const stops = [...(state.currentPlan?.orderedStops || [])]
           if (!Number.isInteger(index) || !stops[index]) return
-          const minutes = Math.min(120, Math.max(1, Math.round(Number(event.target.value) || 20)))
+          const minutes = Math.min(120, Math.max(0.1, Number(event.target.value) || 20))
           const machineId = stops[index].machineId ?? stops[index].machine_id ?? null
           if (machineId != null) state.machineServiceMinuteOverrides.set(String(machineId), minutes)
           stops[index] = { ...stops[index], estimatedServiceMinutes: minutes }
@@ -4929,7 +5036,9 @@
           city: stop.city || stop.city_snapshot || location?.city || '',
           latitude: stop.latitude != null ? Number(stop.latitude) : (location?.latitude != null ? Number(location.latitude) : null),
           longitude: stop.longitude != null ? Number(stop.longitude) : (location?.longitude != null ? Number(location.longitude) : null),
-          estimatedServiceMinutes: Number(stop.estimatedServiceMinutes ?? stop.estimated_service_minutes ?? 0),
+          estimatedServiceMinutes: stop.estimated_service_seconds != null
+            ? Number(stop.estimated_service_seconds || 0) / 60
+            : Number(stop.estimatedServiceMinutes ?? stop.estimated_service_minutes ?? 0),
           distanceFromPreviousKm: Number(stop.distanceFromPreviousKm ?? stop.distance_from_previous_km ?? 0),
           driveMinutesFromPrevious: Number(stop.driveMinutesFromPrevious ?? stop.drive_minutes_from_previous ?? 0),
           routeLegMissing: stop.distanceFromPreviousKm == null && stop.distance_from_previous_km == null,
@@ -4977,7 +5086,9 @@
         estimatedDistanceKm: Number(plan.estimated_distance_km ?? payload.estimatedDistanceKm ?? 0),
         estimatedDriveMinutes: getGoogleDriveTiming(payload.google?.route).preferredMinutes || Number(plan.estimated_drive_minutes ?? payload.estimatedDriveMinutes ?? 0),
         trafficEstimatedDriveMinutes: getGoogleDriveTiming(payload.google?.route).trafficMinutes || Number(payload.trafficEstimatedDriveMinutes || 0),
-        estimatedServiceMinutes: Number(payload.estimatedServiceMinutes ?? orderedStops.reduce((sum, stop) => sum + Number(stop.estimatedServiceMinutes || 0), 0)),
+        estimatedServiceMinutes: plan.estimated_service_seconds != null
+          ? Number(plan.estimated_service_seconds || 0) / 60
+          : Number(payload.estimatedServiceMinutes ?? plan.estimated_service_minutes ?? orderedStops.reduce((sum, stop) => sum + Number(stop.estimatedServiceMinutes || 0), 0)),
         telemetryRevenue: payload.telemetryRevenue || plan.telemetryRevenue || null,
       }
       const hasMissingLegs = orderedStops.some((stop) => stop.routeLegMissing)
@@ -5247,6 +5358,14 @@
             (sum, machine) => sum + getMachineServiceMinutes(machine),
             0
           )
+          const plannedFoodUnits = locationMachines.reduce(
+            (sum, machine) => sum + (isFoodMachine(machine) ? getPlannedFoodUnits(machine) : 0),
+            0
+          )
+          const recommendedTaskMinutes = operationalRecommendations.reduce((sum, entry) => {
+            const needsNonStockWork = entry.recommendation?.reasons?.some((reason) => ['hygiene', 'inventory'].includes(reason.type))
+            return sum + (needsNonStockWork ? Number(entry.recommendation.estimatedMinutes || 0) : 0)
+          }, 0)
           const planningWindow = getPlanningServiceWindow(location)
           const historicalWindowHint = location.route_window_hint || ''
           const routeAccess = getLocationAccessForDate(location, routeDateInput.value)
@@ -5292,7 +5411,8 @@
             estimatedServiceMinutes: Math.max(
               relatedRequests.reduce((sum, request) => sum + (request.estimated_duration_minutes || 0), 0),
               configuredMachineMinutes,
-              locationMachines.length ? 0 : getConfiguredServiceMinutes('food')
+              recommendedTaskMinutes,
+              0
             ) || null,
             sourceNote: relatedRequests.length
               ? 'Servis'
@@ -5305,11 +5425,14 @@
                   : 'Lokalita',
             requests: relatedRequests,
             machineCount: locationMachines.length,
+            plannedFoodUnits,
             machineLabel: locationMachines.length ? `${locationMachines.length} strojů na místě` : '',
             machineServiceEntries: locationMachines.map((machine) => ({
               machineId: machine.id,
               name: machine.name || `Stroj ${machine.id}`,
               minutes: getMachineServiceMinutes(machine),
+              plannedFoodUnits: isFoodMachine(machine) ? getPlannedFoodUnits(machine) : null,
+              forecastConfidence: state.foodForecastByMachine.get(String(machine.id))?.confidence || null,
             })),
           }
 
@@ -5329,6 +5452,9 @@
           }, null)
           const operationalRecommendation = buildOperationalRecommendation(machine)
           const hasManualTime = state.machineServiceMinuteOverrides.has(String(machine.id))
+          const hygieneMinutes = operationalRecommendation?.reasons?.some((reason) => ['hygiene', 'inventory'].includes(reason.type))
+            ? Number(operationalRecommendation.estimatedMinutes || 0)
+            : 0
           const planningWindow = getPlanningServiceWindow(location)
           const historicalWindowHint = location.route_window_hint || ''
           const routeAccess = getLocationAccessForDate(location, routeDateInput.value)
@@ -5378,7 +5504,8 @@
             })),
             estimatedServiceMinutes: Math.max(
               hasManualTime ? 0 : relatedRequests.reduce((sum, request) => sum + (request.estimated_duration_minutes || 0), 0),
-              getMachineServiceMinutes(machine)
+              getMachineServiceMinutes(machine),
+              hygieneMinutes
             ) || null,
             sourceNote: relatedRequests.length
               ? 'Servis stroje'
@@ -5391,10 +5518,13 @@
                   : 'Konkrétní stroj',
             requests: relatedRequests,
             machineType: machine.machine_type || '',
+            plannedFoodUnits: isFoodMachine(machine) ? getPlannedFoodUnits(machine) : 0,
             machineServiceEntries: [{
               machineId: machine.id,
               name: machine.name || `Stroj ${machine.id}`,
               minutes: getMachineServiceMinutes(machine),
+              plannedFoodUnits: isFoodMachine(machine) ? getPlannedFoodUnits(machine) : null,
+              forecastConfidence: state.foodForecastByMachine.get(String(machine.id))?.confidence || null,
             }],
           }
 
@@ -6253,7 +6383,8 @@
         stop_count: persistedStopTargets.length,
         estimated_distance_km: Number(state.currentPlan.estimatedDistanceKm.toFixed(2)),
         estimated_drive_minutes: state.currentPlan.estimatedDriveMinutes,
-        estimated_service_minutes: state.currentPlan.estimatedServiceMinutes,
+        estimated_service_minutes: Math.round(state.currentPlan.estimatedServiceMinutes),
+        estimated_service_seconds: Math.round(Number(state.currentPlan.estimatedServiceMinutes || 0) * 60),
         route_template_id: selectedTemplate?.id || null,
         route_payload: {
           stock_source_mode: !selectedVehicleId && selectedWarehouseId ? 'warehouse_direct' : 'vehicle',
@@ -6272,6 +6403,8 @@
           manually_reordered: Boolean(state.currentPlan.manuallyReordered),
           google: state.currentPlan.google || null,
           telemetryRevenue: state.currentPlan.telemetryRevenue || null,
+          food_forecast: state.currentPlan.foodForecast || [],
+          food_forecast_generated_at: state.currentPlan.foodForecastGeneratedAt || null,
           route_time_budget: {
             source: state.routeTimeBudgetSource,
             shift_plan_day_id: state.selectedPublishedShift?.id || null,
@@ -6283,7 +6416,7 @@
             maximum_minutes: getRouteTiming(state.currentPlan).maximumMinutes,
             preparation_minutes: getRouteTiming(state.currentPlan).preparationMinutes,
             coffee_service_minutes: getRouteTiming(state.currentPlan).coffeeServiceMinutes,
-            food_service_minutes: getRouteTiming(state.currentPlan).foodServiceMinutes,
+            food_seconds_per_unit: getRouteTiming(state.currentPlan).foodSecondsPerUnit,
             machine_service_overrides: Object.fromEntries(state.machineServiceMinuteOverrides),
             estimated_total_minutes: getRouteTiming(state.currentPlan).totalMinutes,
             remaining_minutes: getRouteTiming(state.currentPlan).remainingMinutes,
@@ -6315,7 +6448,8 @@
         longitude: stop.longitude,
         priority_snapshot: stop.effectivePriority,
         service_window_snapshot: stop.serviceWindow,
-        estimated_service_minutes: Number(target.minutes || stop.estimatedServiceMinutes || 0) || null,
+        estimated_service_minutes: Math.round(Number(target.minutes ?? stop.estimatedServiceMinutes ?? 0)) || null,
+        estimated_service_seconds: Math.round(Number(target.minutes ?? stop.estimatedServiceMinutes ?? 0) * 60) || null,
         note: stop.routeNote || null,
       }))
 
@@ -6577,7 +6711,7 @@
 
         const primary = await supabase
           .from('route_plans')
-          .select('id, planning_date, planned_departure_time, title, vehicle_id, planned_employee_id, warehouse_id, start_latitude, start_longitude, end_latitude, end_longitude, return_to_start, optimization_provider, provider_status, execution_status, assigned_at, started_at, completed_at, stop_count, estimated_distance_km, estimated_drive_minutes, route_payload, created_at, route_plan_stops(id, location_id, machine_id, service_request_id, stop_kind, stop_order, status, arrived_at, completed_at, skipped_at, title, address_snapshot, city_snapshot, latitude, longitude, priority_snapshot, service_window_snapshot, estimated_service_minutes, note)')
+          .select('id, planning_date, planned_departure_time, title, vehicle_id, planned_employee_id, warehouse_id, start_latitude, start_longitude, end_latitude, end_longitude, return_to_start, optimization_provider, provider_status, execution_status, assigned_at, started_at, completed_at, stop_count, estimated_distance_km, estimated_drive_minutes, estimated_service_minutes, estimated_service_seconds, route_payload, created_at, route_plan_stops(id, location_id, machine_id, service_request_id, stop_kind, stop_order, status, arrived_at, completed_at, skipped_at, title, address_snapshot, city_snapshot, latitude, longitude, priority_snapshot, service_window_snapshot, estimated_service_minutes, estimated_service_seconds, note)')
           .order('planning_date', { ascending: false })
           .order('created_at', { ascending: false })
           .limit(12)
@@ -6831,7 +6965,7 @@
         const to = from + pageSize - 1
         const { data, error } = await supabase
           .from('machine_planogram_slots')
-          .select('id, machine_id, slot_code, product_name, product_sku, capacity_units, current_units, expiry_date, active, note')
+          .select('id, machine_id, slot_code, product_name, product_sku, capacity_units, current_units, desired_units, target_units, expiry_date, active, note, updated_at')
           .eq('active', true)
           .order('machine_id', { ascending: true })
           .range(from, to)
@@ -7008,7 +7142,7 @@
           renderMap()
         }
         if (!state.editingPlanKey) {
-          setStatus('Trasy jsou připravené. Vyber dnešní zastávky a pak spočítej trasu.', 'success')
+          setStatus('Trasy jsou připravené. Vyber zastávky na následující den a pak spočítej trasu.', 'success')
         }
       } catch (error) {
         console.error(error)
@@ -7145,6 +7279,7 @@
     })
     routeDateInput.addEventListener('change', async () => {
       state.machineServiceMinuteOverrides.clear()
+      state.foodForecastByMachine.clear()
       state.editingPlanKey = null
       state.currentPlan = null
       syncEditUi()
@@ -7240,12 +7375,13 @@
     routeDepartureTimeInput.addEventListener('input', refreshPlannedTiming)
     preparationMinutesInput.addEventListener('input', refreshPlannedTiming)
     coffeeServiceMinutesInput.addEventListener('change', refreshConfiguredServiceTimes)
-    foodServiceMinutesInput.addEventListener('change', refreshConfiguredServiceTimes)
+    foodSecondsPerUnitInput.addEventListener('change', refreshConfiguredServiceTimes)
 
     refreshBtn.addEventListener('click', () => {
       state.currentPlan = null
       state.editingPlanKey = null
       state.machineServiceMinuteOverrides.clear()
+      state.foodForecastByMachine.clear()
       initializePage()
     })
 
@@ -7415,6 +7551,13 @@
         }
         if ((plan?.orderedStops?.length || 0) !== calculationSelectedCount) {
           throw new Error(`Výpočet nevrátil správný počet zastávek (${plan?.orderedStops?.length || 0} z ${calculationSelectedCount}). Zkus trasu spočítat znovu.`)
+        }
+
+        try {
+          plan = assertRouteFeasible(await applyFoodForecastToPlan(plan), { allowWindowConflicts: true })
+        } catch (forecastError) {
+          console.warn('Food fill forecast failed:', forecastError)
+          setStatus('Trasa je spočítaná, ale krátkodobou předpověď prodeje se nepodařilo načíst. Čas potravin proto vychází z aktuálního stavu automatu.', 'warning')
         }
 
         try {

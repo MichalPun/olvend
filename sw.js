@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v316-vehicle-photos';
+const CACHE_NAME = 'olvend-v317-food-route-norm';
 const APP_SHELL = [
   './',
   './index.html',
