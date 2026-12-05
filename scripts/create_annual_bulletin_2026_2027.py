@@ -1,60 +1,63 @@
 from pathlib import Path
 
+from reportlab.lib.colors import HexColor
+from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.colors import HexColor
-from reportlab.lib.enums import TA_LEFT, TA_CENTER
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.utils import ImageReader
 from reportlab.platypus import Paragraph
 
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output/pdf/OLMIKA_rocni_bulletin_2026_a_plan_2027.pdf"
+
 ICON = ROOT / "icons/icon-192.png"
-PHOTO = ROOT / "assets/operator-bulletin/rhea-caffe-europa-touch-pro-2027.jpeg"
-CUP_PHOTOS = [
+RHEA_2027 = ROOT / "assets/operator-bulletin/rhea-caffe-europa-touch-pro-2027.jpeg"
+RHFS1 = ROOT / "assets/machine-overview/models/rheavendors-rhfs1-touch.jpg"
+CLOTHING = ROOT / "assets/operator-bulletin/olmika-operator-clothing-concept-2027.png"
+CUPS = [
     ROOT / "assets/operator-bulletin/cups/olmika-cup-180-front.jpeg",
     ROOT / "assets/operator-bulletin/cups/olmika-cup-180-logo.jpeg",
     ROOT / "assets/operator-bulletin/cups/olmika-cup-180-recycling.jpeg",
 ]
-CLOTHING = ROOT / "assets/operator-bulletin/olmika-operator-clothing-concept-2027.png"
-RHFS1 = ROOT / "assets/machine-overview/models/rheavendors-rhfs1-touch.jpg"
-PARTNER_LOGOS = [
+LOGOS = [
     ROOT / "assets/machine-overview/partner-vitar.png",
     ROOT / "assets/machine-overview/partners/osram.jpg",
     ROOT / "assets/machine-overview/partner-hanak.png",
     ROOT / "assets/machine-overview/partners/panep.png",
-    ROOT / "assets/machine-overview/partners/kanak.png",
 ]
+
 FONT = ROOT / "assets/fonts/Aptos-Narrow.ttf"
 FONT_BOLD = ROOT / "assets/fonts/Aptos-Narrow-Bold.ttf"
-
 pdfmetrics.registerFont(TTFont("Aptos", str(FONT)))
 pdfmetrics.registerFont(TTFont("Aptos-Bold", str(FONT_BOLD)))
 
 W, H = A4
-M = 36
+M = 42
 
 RED = HexColor("#E30613")
-RED_PALE = HexColor("#FFF0F1")
+RED_DARK = HexColor("#A6000A")
+RED_PALE = HexColor("#FFF1F2")
 INK = HexColor("#171C26")
-SLATE = HexColor("#596376")
-MUTED = HexColor("#7A8497")
-LINE = HexColor("#DDE1E8")
-BG = HexColor("#F6F7F9")
+SLATE = HexColor("#4F5A6D")
+MUTED = HexColor("#778195")
+LINE = HexColor("#DCE1E8")
+BG = HexColor("#F4F6F8")
 WHITE = HexColor("#FFFFFF")
-COFFEE = HexColor("#875531")
+GREEN = HexColor("#14875A")
+BLUE = HexColor("#2E69B3")
+COFFEE = HexColor("#805339")
 
 
-def style(name, size, leading=None, color=INK, font="Aptos", align=TA_LEFT):
+def ps(name, size, leading=None, color=INK, font="Aptos", align=TA_LEFT):
     return ParagraphStyle(
         name=name,
         fontName=font,
         fontSize=size,
-        leading=leading or size * 1.2,
+        leading=leading or size * 1.35,
         textColor=color,
         alignment=align,
         spaceBefore=0,
@@ -62,468 +65,438 @@ def style(name, size, leading=None, color=INK, font="Aptos", align=TA_LEFT):
     )
 
 
-S = {
-    "eyebrow": style("eyebrow", 8.5, 10, RED, "Aptos-Bold"),
-    "title": style("title", 31, 32, INK, "Aptos-Bold"),
-    "lead": style("lead", 12, 16, SLATE),
-    "h2": style("h2", 17, 19, INK, "Aptos-Bold"),
-    "h3": style("h3", 12.5, 14, INK, "Aptos-Bold"),
-    "body": style("body", 10.4, 14.2, SLATE),
-    "small": style("small", 8.5, 11, MUTED),
-    "tiny": style("tiny", 7.5, 9, MUTED),
-    "white_h": style("white_h", 16, 18, WHITE, "Aptos-Bold"),
-    "white_body": style("white_body", 9.6, 13, WHITE),
+STYLE = {
+    "eyebrow": ps("eyebrow", 9.5, 12, RED, "Aptos-Bold"),
+    "lead": ps("lead", 13, 18, SLATE),
+    "h2": ps("h2", 19, 22, INK, "Aptos-Bold"),
+    "h3": ps("h3", 13.5, 16, INK, "Aptos-Bold"),
+    "body": ps("body", 11.2, 15.8, SLATE),
+    "body_b": ps("body_b", 11.2, 15.8, INK, "Aptos-Bold"),
+    "small": ps("small", 9.5, 13, SLATE),
+    "tiny": ps("tiny", 8.5, 11, MUTED),
+    "white": ps("white", 11.2, 15.5, WHITE),
+    "white_h": ps("white_h", 20, 23, WHITE, "Aptos-Bold"),
 }
 
 
-def para(c, text, st, x, top, width, max_height=300):
-    p = Paragraph(text, st)
-    _, ph = p.wrap(width, max_height)
-    p.drawOn(c, x, top - ph)
-    return ph
+def para(c, text, style, x, top, width, max_height=500):
+    p = Paragraph(text, style)
+    _, height = p.wrap(width, max_height)
+    p.drawOn(c, x, top - height)
+    return height
 
 
-def rounded(c, x, y, w, h, fill=WHITE, stroke=None, radius=13, width=1):
-    c.setLineWidth(width)
+def rounded(c, x, y, w, h, fill=WHITE, stroke=None, radius=14, line=1):
+    c.setLineWidth(line)
     c.setFillColor(fill)
     c.setStrokeColor(stroke or fill)
     c.roundRect(x, y, w, h, radius, fill=1, stroke=1 if stroke else 0)
 
 
-def page_base(c, page):
-    c.setFillColor(BG)
+def draw_cover_image(c, path, x, y, w, h, darken=0):
+    image = ImageReader(str(path))
+    iw, ih = image.getSize()
+    scale = max(w / iw, h / ih)
+    dw, dh = iw * scale, ih * scale
+    c.saveState()
+    clip = c.beginPath()
+    clip.rect(x, y, w, h)
+    c.clipPath(clip, stroke=0, fill=0)
+    c.drawImage(image, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, mask="auto")
+    if darken:
+        c.setFillColorRGB(0, 0, 0, alpha=darken)
+        c.rect(x, y, w, h, fill=1, stroke=0)
+    c.restoreState()
+
+
+def page_base(c, page, section=None, dark=False):
+    c.setFillColor(INK if dark else BG)
     c.rect(0, 0, W, H, fill=1, stroke=0)
-    c.drawImage(ImageReader(str(ICON)), M, H - 61, 39, 39, preserveAspectRatio=True, mask="auto")
-    c.setFillColor(INK)
-    c.setFont("Aptos-Bold", 22)
-    c.drawString(M + 49, H - 48, "OLMIKA")
-    c.setStrokeColor(INK)
-    c.setLineWidth(1.4)
-    c.line(M + 49, H - 54, M + 137, H - 54)
-    c.setFillColor(MUTED)
-    c.setFont("Aptos-Bold", 8)
-    c.drawRightString(W - M, H - 39, "BULLETIN  |  PROSINEC 2026")
-    c.setStrokeColor(LINE)
-    c.setLineWidth(0.8)
-    c.line(M, H - 70, W - M, H - 70)
-    c.setFillColor(MUTED)
-    c.setFont("Aptos", 7.5)
+    if not dark:
+        c.drawImage(ImageReader(str(ICON)), M, H - 59, 34, 34, preserveAspectRatio=True, mask="auto")
+        c.setFillColor(INK)
+        c.setFont("Aptos-Bold", 18)
+        c.drawString(M + 43, H - 47, "OLMIKA")
+        c.setFillColor(MUTED)
+        c.setFont("Aptos-Bold", 8.5)
+        c.drawRightString(W - M, H - 43, section or "ROČNÍ BULLETIN 2026 / 2027")
+        c.setStrokeColor(LINE)
+        c.line(M, H - 69, W - M, H - 69)
+    c.setFillColor(HexColor("#A9B0BD") if dark else MUTED)
+    c.setFont("Aptos", 8)
     c.drawString(M, 18, "OLMIKA s.r.o.  |  LIDÉ · KVALITA · RŮST")
-    c.drawRightString(W - M, 18, f"{page}/8")
+    c.drawRightString(W - M, 18, f"{page}/12")
 
 
-def project(c, x, y, w, number, title, detail):
-    c.setStrokeColor(LINE)
-    c.setLineWidth(1)
-    c.line(x, y + 74, x + w, y + 74)
+def section_head(c, eyebrow, title, lead=None, title_size=30):
+    para(c, eyebrow, STYLE["eyebrow"], M, H - 96, W - 2 * M, 16)
+    para(c, title, ps(f"title_{eyebrow}", title_size, title_size + 2, INK, "Aptos-Bold"), M, H - 118, W - 2 * M, 82)
+    if lead:
+        para(c, lead, STYLE["lead"], M, H - 192, W - 2 * M, 72)
+
+
+def story_block(c, x, top, w, heading, text, accent=RED, max_h=170):
+    c.setFillColor(accent)
+    c.rect(x, top - 7, 32, 4, fill=1, stroke=0)
+    heading_height = para(c, heading, STYLE["h2"], x, top - 18, w, 52)
+    return para(c, text, STYLE["body"], x, top - 30 - heading_height, w, max_h)
+
+
+def stat(c, x, y, w, value, label, note, color=RED):
+    rounded(c, x, y, w, 101, WHITE, LINE, 13)
+    para(c, value, ps(f"stat_{x}_{y}", 27, 29, color, "Aptos-Bold"), x + 15, y + 82, w - 30, 32)
+    para(c, label, STYLE["h3"], x + 15, y + 48, w - 30, 21)
+    para(c, note, STYLE["tiny"], x + 15, y + 25, w - 30, 24)
+
+
+def photo_card(c, path, x, y, w, h, caption=None):
+    rounded(c, x, y, w, h, WHITE, LINE, 13)
+    draw_cover_image(c, path, x + 9, y + 34 if caption else y + 9, w - 18, h - 43 if caption else h - 18)
+    if caption:
+        para(c, caption, STYLE["tiny"], x + 12, y + 25, w - 24, 18)
+
+
+def page_1(c):
+    page_base(c, 1, dark=True)
+    draw_cover_image(c, RHEA_2027, W * 0.50, 0, W * 0.50, H, darken=0.25)
     c.setFillColor(RED)
-    c.setFont("Aptos-Bold", 9)
-    c.drawString(x, y + 55, number)
-    para(c, title, S["h3"], x, y + 42, w, 20)
-    para(c, detail, S["small"], x, y + 20, w, 26)
-
-
-def year_stat(c, x, y, w, value, label, detail, color=RED):
-    rounded(c, x, y, w, 96, WHITE, LINE, 12)
-    para(c, value, style(f"year_stat_{x}", 25, 27, color, "Aptos-Bold"), x + 13, y + 77, w - 26, 31)
-    para(c, label, style(f"year_label_{x}", 10.5, 12, INK, "Aptos-Bold"), x + 13, y + 43, w - 26, 25)
-    para(c, detail, S["tiny"], x + 13, y + 20, w - 26, 20)
-
-
-def review_item(c, x, y, w, number, title, detail, tone=RED, photo=None):
-    rounded(c, x, y, w, 112, WHITE, LINE, 12)
-    rounded(c, x + 13, y + 69, 28, 28, tone, radius=8)
+    c.rect(0, 0, 11, H, fill=1, stroke=0)
+    c.drawImage(ImageReader(str(ICON)), M, H - 86, 50, 50, preserveAspectRatio=True, mask="auto")
     c.setFillColor(WHITE)
-    c.setFont("Aptos-Bold", 9)
-    c.drawCentredString(x + 27, y + 79, number)
-    text_w = w - 66 if photo is None else w - 122
-    para(c, title, S["h3"], x + 50, y + 91, text_w, 25)
-    para(c, detail, S["small"], x + 13, y + 52, w - 26 if photo is None else w - 86, 45)
-    if photo is not None:
-        c.drawImage(ImageReader(str(photo)), x + w - 69, y + 13, 55, 82,
-                    preserveAspectRatio=True, mask="auto", anchor="c")
-
-
-def page_one(c):
-    page_base(c, 1)
-    para(c, "UZAVÍRÁME ROK 2026", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Vyrostli jsme. Naučili jsme se. A víme, co musí být v roce 2027 lepší.",
-         style("year_title", 29, 30, INK, "Aptos-Bold"), M, H - 122, W - 2*M, 72)
+    c.setFont("Aptos-Bold", 24)
+    c.drawString(M + 63, H - 67, "OLMIKA")
+    para(c, "ROČNÍ BULLETIN", ps("cover_eye", 10, 12, RED, "Aptos-Bold"), M, H - 156, 235, 16)
+    para(c, "Rok 2026 jsme uzavřeli růstem. Rok 2027 musí být hlavně o kvalitě.",
+         ps("cover_title", 35, 38, WHITE, "Aptos-Bold"), M, H - 181, 275, 190)
     para(c,
-         "Rok 2026 přinesl rozšíření sítě, vyšší prodeje a každodenní provoz v OLVENDu. Současně naplno ukázal, že další růst stojí na správných lidech, spolehlivých dodavatelských vztazích a stejné kvalitě služby na každém místě.",
-         S["lead"], M, H - 190, W - 2*M, 55)
+         "Otevřené ohlédnutí za tím, co se povedlo, co nás brzdilo a jak chceme spojit další rozvoj s lepší službou, stabilnějším týmem a jednotnou značkou.",
+         ps("cover_lead", 13, 18, HexColor("#D9DEE7")), M, H - 385, 260, 110)
+    rounded(c, M, 153, 212, 74, RED, radius=13)
+    para(c, "UZAVŘENÍ 2026", ps("cover_box_a", 9, 11, WHITE, "Aptos-Bold"), M + 17, 205, 176, 14)
+    para(c, "Výsledky · zkušenosti · plán 2027", ps("cover_box_b", 13, 16, WHITE, "Aptos-Bold"), M + 17, 187, 176, 40)
+    c.setFillColor(HexColor("#CDD2DB"))
+    c.setFont("Aptos", 9)
+    c.drawString(M, 112, "Prosinec 2026")
+    c.showPage()
 
-    gap = 10
-    sw = (W - 2*M - 3*gap) / 4
-    year_stat(c, M, 489, sw, "+39 %", "tržby v telemetrii", "červenec → listopad")
-    year_stat(c, M + sw + gap, 489, sw, "+40 %", "prodané kusy", "35 tis. → 49 tis.", HexColor("#15925C"))
-    year_stat(c, M + 2*(sw + gap), 489, sw, "+28 %", "sledované automaty", "58 → 74", COFFEE)
-    year_stat(c, M + 3*(sw + gap), 489, sw, "17", "lokalit s prvním umístěním", "30 strojových umístění", HexColor("#3C6DB5"))
 
-    rounded(c, M, 244, W - 2*M, 216, INK, radius=16)
-    para(c, "TRŽBY ZACHYCENÉ TELEMETRIÍ", style("chart_e", 8.5, 10, RED, "Aptos-Bold"), M + 20, 438, 245, 14)
-    para(c, "554 → 767 tis. Kč", style("chart_h", 22, 24, WHITE, "Aptos-Bold"), M + 20, 414, 230, 28)
-    values = [554, 563, 655, 726, 767]
-    months = ["ČVC", "SRP", "ZÁŘ", "ŘÍJ", "LIS"]
-    chart_x = M + 278
-    chart_y = 278
-    chart_h = 130
-    bar_w = 31
-    bar_gap = 14
-    max_value = max(values)
-    for i, (value, month) in enumerate(zip(values, months)):
-        x = chart_x + i * (bar_w + bar_gap)
-        h = chart_h * value / max_value
-        c.setFillColor(RED if i == len(values) - 1 else HexColor("#4C5565"))
-        c.roundRect(x, chart_y, bar_w, h, 5, fill=1, stroke=0)
+def page_2(c):
+    page_base(c, 2, "ÚVOD")
+    section_head(c, "ROK 2026 V KOSTCE", "Vyrostli jsme rychleji, než se nám dařilo stabilizovat provoz.")
+    left = 308
+    story_block(c, M, 602, left, "Rok, ve kterém se OLMIKA změnila",
+                "Rok 2026 nebyl jen dalším rokem provozu automatů. Byl to rok, ve kterém se začala měnit samotná firma. Síť se rozšířila, přibyly nové lokality a větší část každodenní práce se přesunula do OLVENDU. Díky tomu dnes lépe vidíme prodeje, pohyb zboží, stav tras i skutečnou práci u jednotlivých automatů.")
+    story_block(c, M, 410, left, "Růst ale odkryl slabá místa",
+                "S větším počtem automatů se zároveň ukázalo, že další rozvoj nelze stavět pouze na instalacích. Potřebujeme stabilní lidi, předvídatelné zásobování, přesnější plánogramy a stejnou úroveň služby na každém místě. Tam, kde tyto základy chyběly, vznikaly zbytečné náklady, opakované opravy a nespokojenost zákazníků.")
+    story_block(c, M, 220, left, "Nejdůležitější zkušenost",
+                "Největším výsledkem roku proto není jedno konkrétní číslo. Je jím poznání, že růst sítě má smysl jen tehdy, když současně roste kvalita práce. Právě podle toho je postaven plán pro rok 2027.", max_h=120)
+    rx = M + left + 18
+    rw = W - M - rx
+    stat(c, rx, 510, rw, "+35 %", "celkový index tržeb", "automaty + vystavené faktury · červenec až listopad")
+    stat(c, rx, 392, rw, "+40 %", "prodané kusy", "souvislá telemetrická data")
+    stat(c, rx, 274, rw, "+28 %", "sledované automaty", "58 → 74 strojů v telemetrii", BLUE)
+    stat(c, rx, 156, rw, "17", "nových lokalit", "30 prvních strojových umístění", GREEN)
+    rounded(c, rx, 60, rw, 83, INK, radius=12)
+    para(c, "Čísla jsou interně spočítána z OLVENDU. V bulletinu uvádíme trend a procenta, nikoli přesný obrat firmy.", STYLE["white"], rx + 14, 126, rw - 28, 62)
+    c.showPage()
+
+
+def page_3(c):
+    page_base(c, 3, "VÝVOJ TRŽEB")
+    section_head(c, "JAK ČÍST VÝVOJ ROKU", "Tržby nejsou jen prodeje z automatů. Patří do nich také fakturace.",
+                 "Pro správný pohled na výkon firmy jsme spojili dvě části: prodeje zachycené telemetrií a vystavené faktury. Výsledek proto lépe odpovídá skutečnému obchodnímu výkonu než samotná data z automatů.")
+    chart_x, chart_y, chart_w, chart_h = M, 386, W - 2 * M, 190
+    rounded(c, chart_x, chart_y, chart_w, chart_h, INK, radius=16)
+    para(c, "INDEX CELKOVÝCH TRŽEB · ČERVENEC = 100", ps("chart_e", 9, 11, RED, "Aptos-Bold"), chart_x + 20, chart_y + chart_h - 18, 320, 16)
+    values = [100, 107, 137, 133, 135]
+    months = ["ČERVENEC", "SRPEN", "ZÁŘÍ", "ŘÍJEN", "LISTOPAD"]
+    gx, gy, gw, gh = chart_x + 30, chart_y + 42, chart_w - 60, 105
+    for level in [100, 120, 140]:
+        yy = gy + (level - 90) / 50 * gh
+        c.setStrokeColor(HexColor("#3E4654"))
+        c.setLineWidth(0.7)
+        c.line(gx, yy, gx + gw, yy)
+        c.setFillColor(HexColor("#AAB2BF"))
+        c.setFont("Aptos", 8)
+        c.drawRightString(gx - 8, yy - 3, str(level))
+    points = []
+    for i, value in enumerate(values):
+        px = gx + i * gw / 4
+        py = gy + (value - 90) / 50 * gh
+        points.append((px, py))
+    c.setStrokeColor(RED)
+    c.setLineWidth(3)
+    path = c.beginPath()
+    path.moveTo(*points[0])
+    for point in points[1:]:
+        path.lineTo(*point)
+    c.drawPath(path, stroke=1, fill=0)
+    for i, ((px, py), value, month) in enumerate(zip(points, values, months)):
+        c.setFillColor(RED if i else WHITE)
+        c.circle(px, py, 5, fill=1, stroke=0)
         c.setFillColor(WHITE)
-        c.setFont("Aptos-Bold", 7.5)
-        c.drawCentredString(x + bar_w / 2, chart_y + h + 8, str(value))
-        c.setFillColor(HexColor("#B3BAC7"))
-        c.setFont("Aptos-Bold", 7)
-        c.drawCentredString(x + bar_w / 2, chart_y - 15, month)
-    para(c,
-         "Srovnání vychází z období, pro které má OLVEND souvislá telemetrická data. Nejde o účetní obrat celé firmy; růst zahrnuje i rozšíření počtu sledovaných automatů.",
-         style("chart_note", 8.2, 10.5, HexColor("#C9CFD9")), M + 20, 362, 232, 60)
-
-    rounded(c, M, 76, W - 2*M, 140, WHITE, LINE, 13)
-    para(c, "MÍSTA, KTERÁ FORMOVALA ROK 2026", style("logos_e", 8.5, 10, RED, "Aptos-Bold"), M + 17, 194, W - 2*M - 34, 14)
-    logo_w = (W - 2*M - 34 - 4*12) / 5
-    for i, logo in enumerate(PARTNER_LOGOS):
-        x = M + 17 + i * (logo_w + 12)
-        c.drawImage(ImageReader(str(logo)), x, 101, logo_w, 70,
-                    preserveAspectRatio=True, mask="auto", anchor="c")
-    para(c, "Výběr partnerů a instalací: Vitar, OSRAM, HANÁK, PANEP a Karel Kaňák.",
-         style("logos_note", 7.7, 9.5, MUTED, "Aptos", TA_CENTER), M + 25, 95, W - 2*M - 50, 16)
+        c.setFont("Aptos-Bold", 9)
+        c.drawCentredString(px, py + 12, str(value))
+        c.setFillColor(HexColor("#C7CDD7"))
+        c.setFont("Aptos-Bold", 8)
+        c.drawCentredString(px, gy - 19, month)
+    col_gap = 24
+    col_w = (W - 2 * M - col_gap) / 2
+    story_block(c, M, 352, col_w, "Co je v grafu zahrnuto",
+                "Součet obsahuje tržby z automatů i vystavené faktury ve stavu vystaveno nebo uhrazeno. Ve sledovaném období představovala fakturace přibližně třetinu až dvě pětiny měsíčního výkonu. Její vynechání proto původní pohled výrazně zkreslovalo.", max_h=150)
+    story_block(c, M + col_w + col_gap, 352, col_w, "Co graf neříká",
+                "Růst není čistým měřítkem efektivity. Ve stejném období se počet automatů s telemetrií zvýšil z 58 na 74. Vývoj tedy kombinuje lepší prodej, nové instalace i postupné zpřesňování dat. Pro rozhodování budeme tyto vlivy dál oddělovat.", BLUE, 150)
+    rounded(c, M, 75, W - 2 * M, 66, RED_PALE, HexColor("#F2BCC0"), 12)
+    para(c, "Proč bez přesných částek?", STYLE["h3"], M + 16, 124, 160, 20)
+    para(c, "Bulletin může být sdílen v širším týmu. Trend a index ukazují směr dostatečně přesně, aniž bychom zveřejňovali citlivý obrat firmy.", STYLE["body"], M + 180, 126, W - 2 * M - 196, 48)
     c.showPage()
 
 
-def page_two_review(c):
-    page_base(c, 2)
-    para(c, "ROK 2026 BEZ PŘIKRÁŠLOVÁNÍ", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Co se povedlo. A co si musíme přiznat.", S["title"], M, H - 122, W - 2*M, 70)
-    para(c,
-         "Máme na čem stavět, ale některé problémy už nelze řešit provizorně. Rok 2027 musí přinést nejen další automaty, ale hlavně stabilnější tým, lepší sortimentní řízení a kvalitní službu bez výjimek.",
-         S["lead"], M, H - 190, W - 2*M, 48)
-
-    para(c, "Co se povedlo", S["h2"], M, 595, W - 2*M, 28)
-    gap = 11
-    cw = (W - 2*M - 2*gap) / 3
-    review_item(c, M, 467, cw, "01", "OLVEND v provozu", "Trasy, sklad, telemetrie, servis a plánování jsou konečně propojené v jednom systému.", HexColor("#15925C"))
-    review_item(c, M + cw + gap, 467, cw, "02", "Rozšíření a modernizace", "17 lokalit s prvním umístěním a 30 strojových umístění v evidenci roku 2026.", HexColor("#15925C"))
-    review_item(c, M + 2*(cw + gap), 467, cw, "03", "Kristýna se osvědčila", "Je pozitivním příkladem spolehlivého partnera a práce, na které chceme stavět.", HexColor("#15925C"))
-
-    para(c, "Co musíme změnit", S["h2"], M, 438, W - 2*M, 28)
-    iw = (W - 2*M - gap) / 2
-    review_item(c, M, 304, iw, "01", "Lidské zdroje", "Nedařilo se nám vždy najít ideální partnery. Výběr, zaučení a jasná odpovědnost musí být důslednější.")
-    review_item(c, M + iw + gap, 304, iw, "02", "Dodavatelské vazby", "Přechod od jednoho velkoobchodu k přímým odběrům mění plánogramy a přináší vysoké jednorázové náklady.")
-    review_item(c, M, 181, iw, "03", "Rheavendors rhFS1", "Uvedení těchto automatů nepřineslo očekávané prodeje. Musíme upravit koncept, nabídku nebo jejich umístění.", photo=RHFS1)
-    review_item(c, M + iw + gap, 181, iw, "04", "Kvalita služby", "Na některých místech naše práce není dostatečná a hrozí výpověď. V roce 2027 se to musí výrazně zlepšit.")
-
-    rounded(c, M, 76, W - 2*M, 78, RED_PALE, HexColor("#F6B8BE"), 12)
-    para(c, "Hlavní závěr roku 2026", S["h3"], M + 17, 133, 190, 22)
-    para(c,
-         "Růst sítě nestačí. Hodnotu vytváří až pravidelně odvedená práce, spokojený zákazník a automat, který je čistý, funkční a správně naplněný.",
-         style("closing_note", 10, 13.5, SLATE, "Aptos-Bold"), M + 212, 139, W - M - (M + 229), 48)
+def page_4(c):
+    page_base(c, 4, "SÍŤ A INSTALACE")
+    section_head(c, "KDE JSME V ROCE 2026 VYROSTLI", "Sedmnáct nových lokalit. Každá z nich znamená nový závazek.")
+    story_block(c, M, 604, 300, "Nejde jen o počet automatů",
+                "V evidenci roku 2026 je 17 lokalit s prvním umístěním a celkem 30 prvních strojových instalací. Rozšíření nám otevřelo nové regiony i nové typy zákazníků: výrobní podniky, zdravotnictví, školství, sportovní areály a sociální služby.")
+    story_block(c, M, 414, 300, "Instalací práce teprve začíná",
+                "Každý nový automat potřebuje správný sortiment, pravidelný servis, dostupného operátora a kontrolu výsledků. Právě v roce 2026 jsme se přesvědčili, že rychlá instalace bez dobře připraveného následného provozu může firmu zatížit více, než kolik jí přinese.")
+    story_block(c, M, 228, 300, "Co z toho plyne pro rok 2027",
+                "Nové projekty budeme spouštět až s jasnou odpovědností za trasu, zásobování a servis. Součástí rozhodnutí bude i vyhodnocení očekávaného prodeje a kapacity lidí v daném regionu.", GREEN, 120)
+    rx = 366
+    rw = W - M - rx
+    rounded(c, rx, 292, rw, 325, WHITE, LINE, 15)
+    para(c, "NOVÁ MÍSTA V EVIDENCI 2026", ps("location_e", 9, 11, RED, "Aptos-Bold"), rx + 18, 595, rw - 36, 16)
+    locations = [
+        "Ridera Bohemia", "Obědy Blučina", "TEXTILOMANIE", "ViaPharma", "Sportisimo",
+        "Vitar", "OU a PrŠ Hlučín", "HANÁK Kojetín", "Konzervatoř Kroměříž",
+        "EK Hodonín", "RÖHLIG Holubice", "Domov seniorů Břeclav", "MORAVSKÁ MODELÁRNA Uničov",
+        "Renostav Jedlí", "OSRAM Bruntál", "PANEP Rosice", "Karel Kaňák Rohatec",
+    ]
+    y = 566
+    for i, name in enumerate(locations, 1):
+        c.setFillColor(RED if i <= 5 else INK)
+        c.setFont("Aptos-Bold", 9.3)
+        c.drawString(rx + 18, y, f"{i:02d}")
+        c.setFillColor(SLATE)
+        c.setFont("Aptos", 9.7)
+        c.drawString(rx + 47, y, name)
+        y -= 15.6
+    para(c, "Seznam vychází z prvních umístění vedených v OLVENDU.", STYLE["tiny"], rx + 18, 315, rw - 36, 22)
+    rounded(c, rx, 83, rw, 185, INK, radius=15)
+    para(c, "VÝBĚR PARTNERŮ ROKU", ps("partner_e", 9, 11, RED, "Aptos-Bold"), rx + 18, 246, rw - 36, 16)
+    logo_w = (rw - 56) / 2
+    for i, logo in enumerate(LOGOS):
+        lx = rx + 16 + (i % 2) * (logo_w + 8)
+        ly = 180 - (i // 2) * 67
+        rounded(c, lx, ly, logo_w, 50, WHITE, radius=7)
+        c.drawImage(ImageReader(str(logo)), lx + 5, ly + 5, logo_w - 10, 40, preserveAspectRatio=True, mask="auto", anchor="c")
     c.showPage()
 
 
-def page_three_projects(c):
-    page_base(c, 3)
-    para(c, "PLÁN OLMIKA PRO ROK 2027", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Minimálně 16 nových automatů. Přibližně 10 výměn za nové.",
-         style("growth_title", 29, 30, INK, "Aptos-Bold"), M, H - 122, W - 2*M, 72)
-    para(c,
-         "V roce 2027 spojíme růst s modernizací technologií a stabilní kvalitou. Minimum 16 nových automatů vychází z dnes rozjednaných projektů.",
-         S["lead"], M, H - 190, W - 2*M, 55)
-
-    left_w = 294
-    gap = 18
-    right_x = M + left_w + gap
-    right_w = W - M - right_x
-
-    rounded(c, M, 513, left_w, 104, INK, radius=15)
-    para(c, "2027 V ČÍSLECH", style("numbers_e", 8.5, 10, RED, "Aptos-Bold"), M + 18, 597, left_w - 36, 14)
-    para(c, "16+", style("new_count", 29, 30, WHITE, "Aptos-Bold"), M + 18, 573, 65, 34)
-    para(c, "nových automatů", S["white_body"], M + 18, 541, 112, 22)
-    c.setStrokeColor(HexColor("#414856"))
-    c.line(M + 142, 529, M + 142, 596)
-    para(c, "≈ 10", style("replace_count", 29, 30, WHITE, "Aptos-Bold"), M + 160, 573, 82, 34)
-    para(c, "výměn za nové", S["white_body"], M + 160, 541, 110, 22)
-
-    para(c, "Rozjednané instalace", S["h2"], M, 486, left_w, 28)
-    project(c, M, 378, left_w, "01", "Nemocnice Opava · 11", "Největší plánované rozšíření roku 2027.")
-    project(c, M, 286, left_w, "02", "Frýdecká skládka · 2", "Dva nové automaty v Moravskoslezském kraji.")
-    project(c, M, 194, left_w, "03", "Městský úřad Hodonín · 1", "Nová instalace ve spolupráci s městem Hodonín.")
-    project(c, M, 102, left_w, "04", "Luhačovice · 2", "Dva automaty ve dvou léčebných domech.")
-
-    rounded(c, right_x, 202, right_w, 415, WHITE, LINE, 15)
-    c.drawImage(ImageReader(str(PHOTO)), right_x + 14, 355, right_w - 28, 240,
-                preserveAspectRatio=True, mask="auto", anchor="c")
-    para(c, "Rhea Caffè Europa Touch Pro", S["h3"], right_x + 15, 338, right_w - 30, 34)
-    para(c,
-         "Tento model bude v roce 2027 nasazován při nových instalacích i při plánovaných obměnách stávajících automatů.",
-         S["small"], right_x + 15, 300, right_w - 30, 54)
-    rounded(c, right_x + 14, 221, right_w - 28, 52, RED_PALE, HexColor("#F6B8BE"), 10)
-    para(c, "Teplárny Přerov", S["h3"], right_x + 27, 259, right_w - 54, 18)
-    para(c, "Další připravovaný projekt nad rámec minima 16 automatů.", S["tiny"], right_x + 27, 240, right_w - 54, 22)
-
-    para(c,
-         "Sportisimo a další výměny zvyšují technologickou úroveň sítě, nikoli počet lokalit. Proto je sledujeme odděleně od nových instalací.",
-         style("replacement_note", 8.4, 10.5, SLATE, "Aptos", TA_CENTER), M + 26, 83, W - 2*M - 52, 34)
+def page_5(c):
+    page_base(c, 5, "LIDÉ")
+    section_head(c, "NEJVĚTŠÍ PROBLÉM ROKU 2026", "Nebyly to automaty. Byli to lidé a stabilita každodenní práce.")
+    left_w = 298
+    story_block(c, M, 602, left_w, "Hledali jsme spolehlivé partnery",
+                "Během roku se nám opakovaně nedařilo najít lidi, kteří by dlouhodobě zvládali samostatnou práci v terénu, odpovědnost za zboží a současně profesionální vystupování u zákazníka. Každá personální změna přinášela další zaučení, přesuny tras a nejistotu v tom, zda bude služba provedena správně a včas.")
+    story_block(c, M, 382, left_w, "Pozitivní výjimkou je Kristýna",
+                "Kristýna se naopak osvědčila jako spolehlivá součást týmu. Její příklad potvrzuje, že když člověk dostane jasná pravidla, funkční nástroje a prostor převzít odpovědnost, dokáže se rychle zapojit a být pro firmu skutečným partnerem.", GREEN, 150)
+    story_block(c, M, 202, left_w, "Co změníme",
+                "V roce 2027 chceme zlepšit výběr lidí, praktičtější zaučení i průběžnou zpětnou vazbu. Očekávání musí být srozumitelná od prvního dne a výkon se bude posuzovat podle reálné kvality služby, nikoli jen podle odjeté trasy.", BLUE, 130)
+    rx = M + left_w + 20
+    rw = W - M - rx
+    rounded(c, rx, 407, rw, 211, INK, radius=16)
+    para(c, "MORAVSKOSLEZSKÝ KRAJ", ps("msk_e", 9, 11, RED, "Aptos-Bold"), rx + 18, 595, rw - 36, 16)
+    para(c, "Nové rozdělení práce už ukazuje lepší výsledky.", STYLE["white_h"], rx + 18, 567, rw - 36, 58)
+    para(c, "Potravinové trasy převzal Michal, kávové automaty Lukáš. Cílem je méně překládání zásob, jasnější odpovědnost a větší specializace.", STYLE["white"], rx + 18, 501, rw - 36, 82)
+    stats = [("+111 %", "kusů za minutu"), ("−35 %", "času na automat"), ("+49 %", "kusů za trasový den")]
+    y = 364
+    for value, label in stats:
+        rounded(c, rx, y, rw, 62, WHITE, LINE, 11)
+        para(c, value, ps(f"people_{y}", 20, 22, RED, "Aptos-Bold"), rx + 14, y + 47, 86, 26)
+        para(c, label, STYLE["small"], rx + 105, y + 40, rw - 119, 30)
+        y -= 75
+    para(c, "Srovnání je zatím pilotní a budeme ho dál ověřovat na delším období. Jižní Morava zůstává beze změny.", STYLE["tiny"], rx, 127, rw, 45)
     c.showPage()
 
 
-def page_four_cups(c):
-    page_base(c, 4)
-    para(c, "NOVÝ VZHLED OLMIKA", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Firemní kelímky budou součástí každého zážitku z kávy.",
-         style("cups_title", 29, 30, INK, "Aptos-Bold"), M, H - 122, W - 2*M, 72)
-    para(c,
-         "Nový potisk sjednocuje vzhled našich kávových automatů a posiluje značku OLMIKA přímo v rukou zákazníka. První fázi spouštíme s kelímky 180 ml.",
-         S["lead"], M, H - 190, W - 2*M, 48)
+def page_6(c):
+    page_base(c, 6, "KVALITA SLUŽBY")
+    section_head(c, "RŮST NÁS NEOMLOUVÁ", "Na některých místech naše služba nebyla dostatečná. To musíme říct otevřeně.")
+    story_block(c, M, 600, W - 2 * M, "Největší provozní riziko",
+                "V průběhu roku zůstala místa, kde nebyly automaty dostatečně doplněné, čisté nebo správně obsloužené. V některých případech nám kvůli tomu hrozí výpověď. Pro zákazníka není podstatné, kolik instalací jsme právě zvládli nebo kolik personálních změn řešíme. Hodnotí pouze to, co vidí u svého automatu.", max_h=110)
+    rounded(c, M, 320, W - 2 * M, 145, RED_DARK, radius=16)
+    para(c, "STANDARD OLMIKA PRO KAŽDOU NÁVŠTĚVU", ps("quality_e", 9, 11, WHITE, "Aptos-Bold"), M + 20, 442, 300, 16)
+    para(c, "Funkční automat · čisté okolí · správné ceny · doplněný sortiment · vyřešená závada · zaznamenaná práce",
+         ps("quality_line", 21, 25, WHITE, "Aptos-Bold"), M + 20, 413, W - 2 * M - 40, 85)
+    items = [
+        ("01", "Jasná odpovědnost", "Každá lokalita bude mít konkrétního vlastníka trasy a zálohu pro případ nepřítomnosti."),
+        ("02", "Kontrola výsledku", "OLVEND nebude sledovat jen návštěvu, ale také doplněné množství, fotografie, závady a opakované odchylky."),
+        ("03", "Rychlá náprava", "Stížnost nebo chyba musí mít termín řešení a člověka, který za uzavření odpovídá."),
+        ("04", "Pravidelná komunikace", "U ohrožených lokalit budeme aktivně ověřovat spokojenost, nečekat až na výpověď."),
+    ]
+    card_gap = 12
+    card_w = (W - 2 * M - card_gap) / 2
+    for i, (num, title, text) in enumerate(items):
+        x = M + (i % 2) * (card_w + card_gap)
+        y = 186 - (i // 2) * 126
+        rounded(c, x, y, card_w, 112, WHITE, LINE, 12)
+        para(c, num, ps(f"qnum_{i}", 11, 13, RED, "Aptos-Bold"), x + 14, y + 90, 30, 16)
+        para(c, title, STYLE["h3"], x + 47, y + 92, card_w - 61, 22)
+        para(c, text, STYLE["small"], x + 14, y + 58, card_w - 28, 52)
+    c.showPage()
 
+
+def page_7(c):
+    page_base(c, 7, "DODAVATELÉ A SORTIMENT")
+    section_head(c, "MĚNÍME ZPŮSOB NÁKUPU", "Od jednoho velkoobchodu přecházíme k přímým dodavatelům. Dává to smysl, ale není to zdarma.")
+    col_gap = 22
+    col_w = (W - 2 * M - col_gap) / 2
+    story_block(c, M, 602, col_w, "Proč tuto změnu děláme",
+                "Přímé odběry nám mohou přinést lepší nákupní podmínky, širší nabídku a větší kontrolu nad tím, co v automatech prodáváme. Zároveň snižují závislost na jednom dodavateli. Z dlouhodobého pohledu je to cesta k lepší marži i zajímavějšímu sortimentu.")
+    story_block(c, M + col_w + col_gap, 602, col_w, "Proč je přechod náročný",
+                "Každý nový dodavatel znamená jiné balení, minimální odběry, termíny závozů a někdy i odlišné rozměry výrobků. Změny se proto promítají do skladu, aut, pružin v automatech i do plánogramů. V přechodném období vznikají vyšší zásoby a jednorázové náklady.", COFFEE)
+    rounded(c, M, 327, W - 2 * M, 150, INK, radius=16)
+    para(c, "CO SE V ROCE 2026 NEDAŘILO", ps("supplier_e", 9, 11, RED, "Aptos-Bold"), M + 20, 454, 240, 16)
+    para(c,
+         "Plánogramy se někdy měnily rychleji, než jsme dokázali změnu bezpečně přenést do všech automatů. Výsledkem byly duplicity, nevhodně obsazené pružiny a zboží, které se nedalo efektivně rozdělit mezi trasy.",
+         STYLE["white"], M + 20, 424, W - 2 * M - 40, 85)
+    story_block(c, M, 285, col_w, "Nový princip plánogramu",
+                "Výchozí plán musí odpovídat fyzickému automatu a skutečné prodejnosti. Lokální zkušenost operátora je důležitá, ale změna se musí uložit do OLVENDU, aby podle ní fungovala další nakládka a objednávka.", GREEN, 135)
+    story_block(c, M + col_w + col_gap, 285, col_w, "Jak omezíme náklady",
+                "Dodavatelské změny budeme zavádět po etapách, s jasným datem přechodu a doprodejem stávajících zásob. Nový sortiment nejprve ověříme na vybraných automatech a teprve potom jej rozšíříme.", BLUE, 135)
+    rounded(c, M, 72, W - 2 * M, 60, RED_PALE, HexColor("#F2BCC0"), 12)
+    para(c, "Cíl pro rok 2027: méně improvizace, méně mrtvé zásoby a plánogram, kterému může sklad i operátor věřit.", STYLE["body_b"], M + 18, 112, W - 2 * M - 36, 40)
+    c.showPage()
+
+
+def page_8(c):
+    page_base(c, 8, "CO SE NEPOVEDLO")
+    section_head(c, "RHEAVENDORS rhFS1", "Nový automat automaticky neznamená lepší prodej.")
+    photo_card(c, RHFS1, M, 328, 226, 290, "Rheavendors rhFS1 · nasazení roku 2026")
+    rx = M + 248
+    rw = W - M - rx
+    story_block(c, rx, 603, rw, "Očekávání se nepotvrdilo",
+                "Uvedení modelů rhFS1 mělo přinést modernější vzhled a novou zákaznickou zkušenost. Reálné prodeje však zůstaly pod očekáváním. Samotná technická novinka tedy nedokázala nahradit správné umístění, vhodnou nabídku a srozumitelné ovládání.")
+    story_block(c, rx, 401, rw, "Co z výsledku vyvozujeme",
+                "Nejde o hledání viníka ani o rychlé odepsání technologie. Potřebujeme rozlišit, zda je problém v lokalitě, ceně, sortimentu, viditelnosti automatu nebo ve způsobu, jakým zákazník produkt chápe. Bez tohoto rozboru by přesun stroje pouze přenesl stejný problém jinam.", COFFEE)
+    story_block(c, rx, 195, rw, "Nový postup pro inovace",
+                "Každý nový koncept dostane předem stanovené cíle, pilotní období a porovnání s podobnou lokalitou. Teprve podle výsledku rozhodneme o rozšíření, úpravě nebo ukončení. Inovace musí být řízený test, ne drahý odhad.", GREEN, 125)
+    rounded(c, M, 83, 226, 212, INK, radius=15)
+    para(c, "TŘI OTÁZKY PŘED DALŠÍM PILOTEM", ps("pilot_e", 9, 11, RED, "Aptos-Bold"), M + 17, 272, 192, 16)
+    para(c, "1. Jaký problém řešíme?<br/><br/>2. Podle čeho poznáme úspěch?<br/><br/>3. Co uděláme, když se výsledek nepotvrdí?", STYLE["white"], M + 17, 238, 192, 125)
+    c.showPage()
+
+
+def page_9(c):
+    page_base(c, 9, "ROK 2027")
+    section_head(c, "RŮST A OBNOVA SÍTĚ", "Minimálně 16 nových automatů a přibližně 10 výměn za nové.")
+    left_w = 292
+    story_block(c, M, 603, left_w, "Růst má připravený základ",
+                "Minimum 16 nových automatů nevychází z obecného přání, ale z konkrétních projektů, které jsou nyní rozjednané. Největší z nich je Nemocnice Opava. Vedle nových instalací chceme přibližně deset starších automatů vyměnit za modernější technologii.")
+    projects = [
+        ("11", "Nemocnice Opava", "největší plánované rozšíření"),
+        ("2", "Frýdecká skládka", "nová lokalita v MSK"),
+        ("1", "Městský úřad Hodonín", "instalace s městem Hodonín"),
+        ("2", "Luhačovice", "dva léčebné domy"),
+    ]
+    y = 395
+    for count, name, note in projects:
+        rounded(c, M, y, left_w, 74, WHITE, LINE, 12)
+        para(c, count, ps(f"proj_{y}", 24, 26, RED, "Aptos-Bold"), M + 15, y + 57, 48, 30)
+        para(c, name, STYLE["h3"], M + 67, y + 56, left_w - 82, 20)
+        para(c, note, STYLE["tiny"], M + 67, y + 31, left_w - 82, 22)
+        y -= 87
+    rounded(c, M, 66, left_w, 68, RED_PALE, HexColor("#F2BCC0"), 11)
+    para(c, "Teplárny Přerov jsou další příležitostí nad rámec uvedeného minima.", STYLE["small"], M + 14, 116, left_w - 28, 42)
+    rx = M + left_w + 20
+    rw = W - M - rx
+    photo_card(c, RHEA_2027, rx, 260, rw, 358, "Rhea Caffè Europa Touch Pro · nový a obměňovaný model 2027")
+    story_block(c, rx, 226, rw, "Technologie nestačí",
+                "Nové automaty nasadíme tam, kde máme připravený provoz, odpovídající nabídku a člověka, který za místo převezme odpovědnost. Obměna má zvýšit spolehlivost a kvalitu služby, ne pouze zlepšit vzhled.", GREEN, 135)
+    c.showPage()
+
+
+def page_10(c):
+    page_base(c, 10, "ZNAČKA OLMIKA")
+    section_head(c, "ZNAČKA V RUKOU ZÁKAZNÍKA", "Nové kelímky sjednotí vzhled služby přímo u každého vydaného nápoje.")
     gap = 12
-    card_w = (W - 2*M - 2*gap) / 3
+    card_w = (W - 2 * M - 2 * gap) / 3
     captions = ["Hlavní motiv", "Logo OLMIKA", "Materiálové označení"]
-    for i, photo in enumerate(CUP_PHOTOS):
+    for i, (photo, caption) in enumerate(zip(CUPS, captions)):
         x = M + i * (card_w + gap)
-        rounded(c, x, 323, card_w, 292, WHITE, LINE, 13)
-        c.drawImage(ImageReader(str(photo)), x + 12, 365, card_w - 24, 226,
-                    preserveAspectRatio=True, mask="auto", anchor="c")
-        para(c, captions[i], S["h3"], x + 14, 351, card_w - 28, 22)
-        para(c, "180 ml · firemní potisk", S["tiny"], x + 14, 330, card_w - 28, 16)
-
-    rounded(c, M, 170, W - 2*M, 121, INK, radius=16)
-    para(c, "ZAVÁDĚNÍ", style("cups_timeline_e", 8.5, 10, RED, "Aptos-Bold"), M + 20, 269, 120, 14)
-    para(c, "180 ml", style("cup_180", 27, 29, WHITE, "Aptos-Bold"), M + 20, 242, 120, 34)
-    para(c, "první fáze · start", S["white_body"], M + 20, 207, 135, 20)
-    c.setStrokeColor(HexColor("#414856"))
-    c.line(M + 253, 189, M + 253, 272)
-    para(c, "350 ml", style("cup_350", 27, 29, WHITE, "Aptos-Bold"), M + 282, 242, 120, 34)
-    para(c, "rozšíření v průběhu roku 2027", S["white_body"], M + 282, 207, 205, 24)
-
-    rounded(c, M, 74, W - 2*M, 72, RED_PALE, HexColor("#F6B8BE"), 12)
-    para(c, "Jednotný design bude postupně nasazován napříč sítí. Cílem je, aby zákazník poznal službu OLMIKA nejen podle automatu, ale i podle každého vydaného nápoje.",
-         style("cups_note", 10, 13.5, SLATE, "Aptos", TA_CENTER), M + 25, 124, W - 2*M - 50, 45)
+        photo_card(c, photo, x, 360, card_w, 255, caption)
+    col_gap = 22
+    col_w = (W - 2 * M - col_gap) / 2
+    story_block(c, M, 326, col_w, "První fáze: 180 ml",
+                "Nový firemní potisk se začne zavádět na základním kávovém kelímku 180 ml. Cílem není pouze hezčí vzhled. Jednotný kelímek pomůže zákazníkovi spojit kvalitu nápoje se značkou OLMIKA bez ohledu na typ automatu nebo lokalitu.")
+    story_block(c, M + col_w + col_gap, 326, col_w, "Další krok: 350 ml",
+                "V průběhu roku 2027 chceme stejný vizuální princip rozšířit také na objem 350 ml. Nejdříve ověříme dodávky, chování materiálu v automatech a reálnou spotřebu, aby změna nezpůsobila provozní problémy.", BLUE)
+    rounded(c, M, 77, W - 2 * M, 65, INK, radius=12)
+    para(c, "Jednotná značka vzniká v detailech: automat, kelímek, oblečení operátora i způsob, jakým komunikujeme se zákazníkem.", STYLE["white"], M + 18, 125, W - 2 * M - 36, 48)
     c.showPage()
 
 
-def page_five_clothing(c):
-    page_base(c, 5)
-    para(c, "FIREMNÍ KULTURA 2027", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Jedna značka. Jeden tým. Jednotný vzhled.",
-         style("clothing_title", 31, 32, INK, "Aptos-Bold"), M, H - 122, W - 2*M, 70)
-    para(c,
-         "Na jaře 2027 chceme dokončit firemní identitu také v oblečení. Každý operátor dostane sladěnou sadu pro každodenní provoz a reprezentaci OLMIKA u zákazníků.",
-         S["lead"], M, H - 190, W - 2*M, 48)
-
-    rounded(c, M, 323, W - 2*M, 300, WHITE, LINE, 15)
-    c.drawImage(ImageReader(str(CLOTHING)), M + 17, 350, W - 2*M - 34, 244,
-                preserveAspectRatio=True, mask="auto", anchor="c")
-    para(c, "Vizuální koncept · výsledné střihy a materiály ověříme před výrobou v reálném provozu.",
-         style("clothing_caption", 8.2, 10, MUTED, "Aptos", TA_CENTER), M + 35, 342, W - 2*M - 70, 18)
-
-    gap = 12
-    card_w = (W - 2*M - 2*gap) / 3
-    metric_card(c, M, 190, card_w, "01", "Tričko", "Lehká základní vrstva pro každodenní práci.")
-    metric_card(c, M + card_w + gap, 190, card_w, "02", "Mikina", "Praktická vrstva pro sklad, cestu i lokalitu.", COFFEE)
-    metric_card(c, M + 2*(card_w + gap), 190, card_w, "03", "Vesta", "Odolná reprezentativní vrstva s kapsami.", HexColor("#15925C"))
-
-    rounded(c, M, 72, W - 2*M, 88, INK, radius=14)
-    para(c, "PŘEDPOKLÁDANÉ ZAVEDENÍ", style("clothing_e", 8.5, 10, RED, "Aptos-Bold"), M + 20, 139, 190, 14)
-    para(c, "Jaro 2027", style("clothing_date", 25, 27, WHITE, "Aptos-Bold"), M + 20, 116, 190, 32)
-    para(c, "Kompletní sada pro každého operátora", S["white_body"], M + 270, 125, 235, 28)
+def page_11(c):
+    page_base(c, 11, "FIREMNÍ KULTURA")
+    section_head(c, "LIDÉ MUSÍ BÝT VIDĚT JAKO JEDEN TÝM", "Na jaře 2027 chceme zavést jednotné oblečení a současně zlepšit odměňování.")
+    photo_card(c, CLOTHING, M, 345, 300, 272, "Vizuální koncept · tričko, mikina a pracovní vesta")
+    rx = M + 322
+    rw = W - M - rx
+    story_block(c, rx, 602, rw, "Proč oblečení není jen reklama",
+                "Operátor je pro zákazníka často jediným člověkem, kterého za značkou OLMIKA osobně potká. Jednotné tričko, mikina a vesta proto zvyšují důvěryhodnost, pomáhají rozpoznat náš tým a podporují pocit, že každý patří ke stejné firmě.")
+    story_block(c, rx, 395, rw, "Zavedení na jaře 2027",
+                "Před výrobou ověříme střih, materiál a kapsy v běžném provozu. Oblečení musí vydržet práci ve skladu i u automatů a přitom reprezentovat OLMIKA.", GREEN, 140)
+    rounded(c, M, 52, W - 2 * M, 225, INK, radius=16)
+    para(c, "ODMĚŇOVÁNÍ 2027", ps("wage_e", 9, 11, RED, "Aptos-Bold"), M + 20, 253, 180, 16)
+    para(c, "30 000 Kč", ps("wage_big", 31, 33, WHITE, "Aptos-Bold"), M + 20, 222, 145, 38)
+    para(c, "nová základní mzda", STYLE["white"], M + 20, 181, 150, 22)
+    c.setStrokeColor(HexColor("#424A58"))
+    c.line(M + 178, 134, M + 178, 246)
+    para(c, "+9,1 %", ps("wage_pct", 26, 28, WHITE, "Aptos-Bold"), M + 199, 222, 110, 32)
+    para(c, "růst základu z 27 500 Kč", STYLE["white"], M + 199, 183, 125, 40)
+    c.line(M + 337, 134, M + 337, 246)
+    para(c, "130 Kč", ps("wage_bonus", 26, 28, WHITE, "Aptos-Bold"), M + 358, 222, 110, 32)
+    para(c, "bonus za každou skutečně odpracovanou směnu od 1. 1. 2027", STYLE["white"], M + 358, 183, 145, 70)
+    para(c, "Při 20 směnách odpovídá celkové měsíční plnění 32 600 Kč, tedy růstu o 18,5 % proti původnímu základu. Skutečná částka se mění podle počtu odpracovaných směn.",
+         ps("wage_note", 9.5, 13, HexColor("#C7CED8")), M + 20, 119, W - 2 * M - 40, 60)
     c.showPage()
 
 
-def schedule_band(c, x, y, w, color, title, days, subtitle):
-    rounded(c, x, y, w, 77, WHITE, LINE, 12)
-    c.setFillColor(color)
-    c.rect(x, y, 7, 77, fill=1, stroke=0)
-    para(c, title, S["h3"], x + 20, y + 59, w - 40, 20)
-    para(c, days, style(f"days_{y}", 15, 17, color, "Aptos-Bold"), x + 20, y + 38, w - 40, 20)
-    para(c, subtitle, S["small"], x + 20, y + 18, w - 40, 16)
-
-
-def person_column(c, x, top, w, initials, color, name, text):
-    rounded(c, x, top - 111, w, 111, WHITE, LINE, 12)
-    rounded(c, x + 12, top - 48, 36, 36, color, radius=10)
-    c.setFillColor(WHITE)
-    c.setFont("Aptos-Bold", 11)
-    c.drawCentredString(x + 30, top - 35, initials)
-    para(c, name, S["h3"], x + 58, top - 17, w - 70, 22)
-    para(c, text, S["small"], x + 12, top - 59, w - 24, 49)
-
-
-def metric_card(c, x, y, w, value, label, comparison, color=RED):
-    rounded(c, x, y, w, 101, WHITE, LINE, 12)
-    para(c, value, style(f"metric_{x}_{y}", 27, 29, color, "Aptos-Bold"), x + 15, y + 82, w - 30, 34)
-    para(c, label, S["h3"], x + 15, y + 46, w - 30, 20)
-    para(c, comparison, S["tiny"], x + 15, y + 24, w - 30, 24)
-
-
-def page_six_msk(c):
-    page_base(c, 6)
-    para(c, "MORAVSKOSLEZSKÝ KRAJ", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Změna se už projevuje v datech.", S["title"], M, H - 122, W - 2*M, 70)
-    para(c,
-         "Po předání potravinové trasy Veroniky Jirdové Michalu Punčochářovi sledujeme rychlejší doplňování i vyšší počet doplněných kusů za provozní minutu. Výsledek je zatím pilotní, ale směr je jednoznačný.",
-         S["lead"], M, H - 190, W - 2*M, 48)
-
-    gap = 11
-    card_w = (W - 2*M - 2*gap) / 3
-    metric_card(c, M, 518, card_w, "+111 %", "kusů za minutu", "3,96 nyní oproti 1,88 dříve")
-    metric_card(c, M + card_w + gap, 518, card_w, "−35 %", "času na automat", "23,1 min nyní oproti 35,3 min dříve", HexColor("#15925C"))
-    metric_card(c, M + 2*(card_w + gap), 518, card_w, "+49 %", "kusů za trasový den", "402 nyní oproti 270 dříve", COFFEE)
-
-    para(c,
-         "Metodika: dokončené potravinové návštěvy v Moravskoslezském kraji. Veronika 20. 10.–24. 11. 2026 (16 dnů), Michal 25. 11.–4. 12. 2026 (5 dnů). Čas lokalit s více automaty je sloučen, aby se nezapočítával dvakrát. Jde o první provozní srovnání, které budeme dál ověřovat.",
-         style("method", 7.8, 9.8, MUTED), M + 8, 502, W - 2*M - 16, 43)
-
-    para(c, "Nové rozdělení odpovědnosti", S["h2"], M, 447, W - 2*M, 28)
-    band_gap = 13
-    band_w = (W - 2*M - band_gap) / 2
-    schedule_band(c, M, 350, band_w, RED, "Michal · potraviny", "PO · ST · PÁ", "Moravskoslezský kraj")
-    schedule_band(c, M + band_w + band_gap, 350, band_w, COFFEE, "Lukáš · káva", "PO · ČT", "Ostrava a Moravskoslezský kraj")
-
-    rounded(c, M, 215, W - 2*M, 112, INK, radius=15)
-    para(c, "KÁVOVÁ TRASA", style("coffee_data_e", 8.5, 10, RED, "Aptos-Bold"), M + 18, 306, 150, 14)
-    para(c, "10 automatů / 5 lokalit", style("coffee_data_h", 21, 23, WHITE, "Aptos-Bold"), M + 18, 282, 225, 28)
-    para(c, "Lukáš zvládl v prvním úplném sledovaném dni 10 kávových automatů. Na procentní srovnání je zatím pouze jeden celý den, proto ho zveřejníme až po delší řadě dat.",
-         S["white_body"], M + 268, 303, 243, 70)
-
-    rounded(c, M, 79, W - 2*M, 113, WHITE, LINE, 13)
-    para(c, "Jižní Morava zatím beze změny", S["h2"], M + 17, 169, 236, 28)
-    para(c,
-         "Nové rozdělení potraviny / káva se nyní týká Moravskoslezského kraje. Na jižní Moravě a Vysočině zatím ponecháváme současný způsob obsluhy a vyhodnotíme jej samostatně.",
-         S["body"], M + 17, 136, 236, 62)
-    c.setStrokeColor(LINE)
-    c.line(M + 273, 95, M + 273, 176)
-    para(c, "Proč změna funguje", S["h2"], M + 293, 169, 218, 28)
-    para(c,
-         "Specializace omezuje překládání zásob, zpřesňuje nakládku a dává každému operátorovi jasnou odpovědnost za jeden typ provozu.",
-         S["body"], M + 293, 136, 218, 62)
-    c.showPage()
-
-
-def wage_box(c, x, y, w, value, title, detail, color=RED):
-    rounded(c, x, y, w, 121, WHITE, LINE, 13)
-    para(c, value, style(f"wage_{x}_{y}", 27, 29, color, "Aptos-Bold"), x + 16, y + 100, w - 32, 34)
-    para(c, title, S["h3"], x + 16, y + 62, w - 32, 22)
-    para(c, detail, S["small"], x + 16, y + 38, w - 32, 35)
-
-
-def page_seven_wages(c):
-    page_base(c, 7)
-    para(c, "ODMĚŇOVÁNÍ 2027", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Vyšší základ a nový bonus za každou odpracovanou směnu.",
-         style("wage_title", 29, 30, INK, "Aptos-Bold"), M, H - 122, W - 2*M, 72)
-    para(c,
-         "Zvýšení základní mzdy jsme provedli s předstihem. Od 1. ledna 2027 k němu přidáváme stravenkový bonus 130 Kč za každou skutečně odpracovanou směnu.",
-         S["lead"], M, H - 190, W - 2*M, 48)
-
-    gap = 13
-    card_w = (W - 2*M - 2*gap) / 3
-    wage_box(c, M, 495, card_w, "30 000 Kč", "nová základní mzda", "Původní základ 27 500 Kč; navýšení o 2 500 Kč.")
-    wage_box(c, M + card_w + gap, 495, card_w, "+9,1 %", "růst základu", "Samotná základní mzda je vyšší téměř o desetinu.", HexColor("#15925C"))
-    wage_box(c, M + 2*(card_w + gap), 495, card_w, "130 Kč", "za odpracovanou směnu", "Nový stravenkový bonus platný od 1. 1. 2027.", COFFEE)
-
-    rounded(c, M, 300, W - 2*M, 165, INK, radius=16)
-    para(c, "PŘÍKLAD PŘI 20 ODPRACOVANÝCH SMĚNÁCH", style("wage_example_e", 8.5, 10, RED, "Aptos-Bold"), M + 20, 441, 300, 14)
-    para(c, "30 000 + 2 600 = 32 600 Kč", style("wage_example", 25, 28, WHITE, "Aptos-Bold"), M + 20, 413, 345, 34)
-    para(c, "Základní mzda", S["white_body"], M + 20, 369, 110, 18)
-    para(c, "+", style("plus", 15, 17, MUTED, "Aptos-Bold"), M + 126, 369, 20, 18)
-    para(c, "20 × 130 Kč", S["white_body"], M + 148, 369, 100, 18)
-    c.setStrokeColor(HexColor("#414856"))
-    c.line(M + 365, 321, M + 365, 443)
-    para(c, "+18,5 %", style("total_growth", 28, 30, WHITE, "Aptos-Bold"), M + 387, 408, 115, 36)
-    para(c, "celkové měsíční plnění oproti původnímu základu 27 500 Kč", S["white_body"], M + 387, 365, 112, 52)
-
-    para(c, "Co procento znamená", S["h2"], M, 272, W - 2*M, 28)
-    para(c,
-         "Při 20 směnách je celkové měsíční plnění vyšší o 5 100 Kč, tedy o 18,5 %. Při 21 směnách činí 32 730 Kč a růst dosahuje 19,0 %. Skutečná částka se proto každý měsíc mění podle počtu odpracovaných směn.",
-         S["body"], M, 239, W - 2*M, 65)
-
-    rounded(c, M, 85, W - 2*M, 108, RED_PALE, HexColor("#F6B8BE"), 13)
-    para(c, "Důležité upřesnění", S["h3"], M + 17, 169, W - 2*M - 34, 22)
-    para(c,
-         "Stravenkový bonus není součástí základní mzdy. Nárok vzniká za skutečně odpracovanou směnu; uvedené příklady proto slouží jako srozumitelný model, nikoli jako pevná měsíční částka.",
-         S["body"], M + 17, 141, W - 2*M - 34, 54)
-    c.showPage()
-
-
-def planning_step(c, x, y, w, number, title, detail, color=RED):
-    rounded(c, x, y, w, 91, WHITE, LINE, 12)
-    rounded(c, x + 13, y + 48, 30, 30, color, radius=9)
-    c.setFillColor(WHITE)
-    c.setFont("Aptos-Bold", 10)
-    c.drawCentredString(x + 28, y + 58, number)
-    para(c, title, S["h3"], x + 53, y + 76, w - 66, 22)
-    para(c, detail, S["small"], x + 13, y + 39, w - 26, 34)
-
-
-def page_eight_planning(c):
-    page_base(c, 8)
-    para(c, "NOVĚ V OLVENDU", S["eyebrow"], M, H - 104, W - 2*M, 14)
-    para(c, "Trasa se plánuje podle práce, ne podle fixních 20 minut.", S["title"], M, H - 122, W - 2*M, 75)
-    para(c,
-         "Každý večer se připravuje trasa pouze na následující den. OLVEND propojí aktuální stav automatu, očekávaný prodej do předpokládaného příjezdu a pořadí zastávek. Výsledkem je realističtější nakládka i časový plán.",
-         S["lead"], M, H - 202, W - 2*M, 58)
-
-    rounded(c, M, 500, W - 2*M, 92, INK, radius=16)
-    para(c, "POTRAVINOVÉ AUTOMATY", style("food_metric_e", 8.5, 10, RED, "Aptos-Bold"), M + 20, 571, 180, 14)
-    para(c, "17,5 sekundy za plánovaný kus", style("food_metric", 23, 26, WHITE, "Aptos-Bold"), M + 20, 552, 315, 32)
-    para(c, "Čas se počítá z celkového plánovaného doplnění bez zaokrouhlování každého automatu.", S["white_body"], M + 342, 564, 168, 48)
-
-    para(c, "Jak vznikne zítřejší plán", S["h2"], M, 472, W - 2*M, 28)
-    gap = 11
-    step_w = (W - 2*M - 2*gap) / 3
-    planning_step(c, M, 363, step_w, "1", "Stav večer", "OLVEND vezme poslední známý stav zásob a cílové naplnění automatu.")
-    planning_step(c, M + step_w + gap, 363, step_w, "2", "Prodej do příjezdu", "Dopočítá očekávaný prodej od večera do času, kdy má operátor přijet.")
-    planning_step(c, M + 2*(step_w + gap), 363, step_w, "3", "Kusy a čas", "Určí doporučené doplnění, pořadí zastávek a plánovaný čas obsluhy.")
-
-    left_w = 252
-    right_x = M + left_w + 17
-    right_w = W - M - right_x
-    rounded(c, M, 180, left_w, 155, WHITE, LINE, 13)
-    para(c, "Co operátor uvidí ráno", S["h2"], M + 16, 315, left_w - 32, 28)
-    para(c,
-         "• přidělenou trasu a pořadí zastávek<br/>• doporučenou nakládku podle plánu<br/>• realističtější čas návratu<br/>• společně vedené automaty na stejné lokalitě",
-         S["body"], M + 16, 280, left_w - 32, 90)
-
-    rounded(c, right_x, 180, right_w, 155, RED_PALE, HexColor("#F6B8BE"), 13)
-    para(c, "Důležité pro práci", S["h2"], right_x + 16, 315, right_w - 32, 28)
-    para(c,
-         "Plán je provozní odhad, ne důvod ke zkrácení kontroly nebo úklidu. Skutečný fyzický stav má vždy přednost. Pokud množství nebo pořadí zjevně nesedí, nahlaste to vedoucímu před odjezdem nebo přímo z trasy.",
-         S["body"], right_x + 16, 280, right_w - 32, 92)
-
-    rounded(c, M, 53, W - 2*M, 99, WHITE, LINE, 13)
-    c.setFillColor(COFFEE)
-    c.rect(M, 53, 7, 99, fill=1, stroke=0)
-    para(c, "Kávové automaty zatím beze změny", S["h3"], M + 21, 131, 238, 22)
-    para(c, "Pro plánování zůstává pevná norma 20 minut na automat. Přesnější model připravíme až z dostatečně spolehlivých dat.", S["small"], M + 21, 105, 238, 45)
-    c.setStrokeColor(LINE)
-    c.line(M + 279, 67, M + 279, 137)
-    para(c, "Kde plán najdete", S["h3"], M + 299, 131, 205, 22)
-    para(c, "Mobilní aplikace OLVEND  ›  Dnes  ›  Moje trasa", S["small"], M + 299, 105, 205, 35)
+def page_12(c):
+    page_base(c, 12, "JAK CHCEME PRACOVAT")
+    section_head(c, "MÉNĚ IMPROVIZACE. VÍCE DAT A ODPOVĚDNOSTI.", "OLVEND má lidem práci usnadnit, ale nenahradí zdravý úsudek ani odpovědnost za výsledek.", title_size=28)
+    steps = [
+        ("01", "Plánujeme večer na další den", "Trasa vychází z posledního známého stavu, očekávaného prodeje a skutečného pořadí zastávek."),
+        ("02", "Čas podle plánované práce", "U potravinových automatů počítáme plánovaný čas z množství doplňovaného zboží, ne z pevné dvacetiminutové normy."),
+        ("03", "Jedna lokalita jako jeden celek", "Pokud je na místě více automatů, společný čas se nerozděluje uměle a nepřičítá se dvakrát."),
+        ("04", "Skutečnost má přednost", "Doporučení systému se musí upravit, pokud fyzický stav, dostupnost zboží nebo situace na místě říká něco jiného."),
+    ]
+    y = 526
+    for i, (num, title, text) in enumerate(steps):
+        rounded(c, M, y, W - 2 * M, 83, WHITE, LINE, 12)
+        rounded(c, M + 14, y + 27, 34, 34, RED if i < 2 else INK, radius=10)
+        c.setFillColor(WHITE)
+        c.setFont("Aptos-Bold", 9.5)
+        c.drawCentredString(M + 31, y + 39, num)
+        para(c, title, STYLE["h3"], M + 61, y + 61, 188, 22)
+        para(c, text, STYLE["small"], M + 260, y + 61, W - M - (M + 274), 50)
+        y -= 96
+    rounded(c, M, 77, W - 2 * M, 156, INK, radius=16)
+    para(c, "HURÁ DO ROKU 2027", ps("closing_e", 9, 11, RED, "Aptos-Bold"), M + 20, 210, 220, 16)
+    para(c, "Máme větší síť, lepší data a konkrétní projekty. Teď musíme dokázat, že umíme každý den odvést stejně kvalitní práci.",
+         ps("closing", 22, 26, WHITE, "Aptos-Bold"), M + 20, 181, W - 2 * M - 40, 82)
+    para(c, "Děkujeme všem, kteří se na změně OLMIKA podílejí.", ps("thanks", 10.5, 14, HexColor("#C8CFD9")), M + 20, 91, W - 2 * M - 40, 24)
     c.showPage()
 
 
 def build():
     OUT.parent.mkdir(parents=True, exist_ok=True)
     c = canvas.Canvas(str(OUT), pagesize=A4, pageCompression=1)
-    c.setTitle("Bulletin OLMIKA - uzavření roku 2026 a plán pro rok 2027")
+    c.setTitle("OLMIKA - uzavření roku 2026 a plán pro rok 2027")
     c.setAuthor("OLMIKA s.r.o.")
-    c.setSubject("Výsledky roku 2026, projekty 2027, firemní identita, odměňování a plánování tras")
-    page_one(c)
-    page_two_review(c)
-    page_three_projects(c)
-    page_four_cups(c)
-    page_five_clothing(c)
-    page_six_msk(c)
-    page_seven_wages(c)
-    page_eight_planning(c)
+    c.setSubject("Roční firemní bulletin: výsledky, zkušenosti a plán 2027")
+    for page in [page_1, page_2, page_3, page_4, page_5, page_6, page_7, page_8, page_9, page_10, page_11, page_12]:
+        page(c)
     c.save()
     print(OUT)
 
