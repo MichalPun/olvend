@@ -5,6 +5,9 @@ assert.equal(deterministicDocumentKind({file_name:'Vypis_6544188002_EUR_2026_011
 assert.equal(deterministicDocumentKind({file_name:'ISDOC-123.isdoc'}),'invoice')
 assert.equal(deterministicDocumentKind({file_name:'728650001_20261129_CZK.pdf'}),'card_settlement')
 assert.equal(deterministicDocumentKind({file_name:'podklady.pdf',subject:'Mzdy a odvody za listopad'}),'payment_instruction')
+assert.equal(deterministicDocumentKind({file_name:'Nacene-ni-vy-me-ny-brzd-Kangoo.pdf',subject:'Nabídka brzdy Kangoo'}),'non_financial')
+assert.equal(deterministicDocumentKind({file_name:'quotation-418.pdf',subject:'Price quote'}),'non_financial')
+assert.equal(deterministicDocumentKind({file_name:'faktura-418.pdf',subject:'Faktura podle cenové nabídky'}),null)
 assert.equal(deterministicDocumentKind({file_name:'scan.pdf',subject:'Doklad'}),null)
 
 const cp1250=new Uint8Array([60,63,120,109,108,32,118,101,114,115,105,111,110,61,34,49,46,48,34,32,101,110,99,111,100,105,110,103,61,34,119,105,110,100,111,119,115,45,49,50,53,48,34,63,62,60,78,97,109,101,62,74,73,80,32,118,253,99,104,111,100,111,232,101,115,107,225,60,47,78,97,109,101,62])
