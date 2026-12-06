@@ -4,6 +4,7 @@ import {decodeXmlText,deterministicDocumentKind,inferDueDate,normalizeInstructio
 assert.equal(deterministicDocumentKind({file_name:'Vypis_6544188002_EUR_2026_011.gpc'}),'bank_statement')
 assert.equal(deterministicDocumentKind({file_name:'ISDOC-123.isdoc'}),'invoice')
 assert.equal(deterministicDocumentKind({file_name:'728650001_20261129_CZK.pdf'}),'card_settlement')
+assert.equal(deterministicDocumentKind({file_name:'001990216084.pdf',subject:'FW: [Global Payments] Faktury_dobropisy'}),'invoice')
 assert.equal(deterministicDocumentKind({file_name:'podklady.pdf',subject:'Mzdy a odvody za listopad'}),'payment_instruction')
 assert.equal(deterministicDocumentKind({file_name:'Nacene-ni-vy-me-ny-brzd-Kangoo.pdf',subject:'Nabídka brzdy Kangoo'}),'non_financial')
 assert.equal(deterministicDocumentKind({file_name:'quotation-418.pdf',subject:'Price quote'}),'non_financial')

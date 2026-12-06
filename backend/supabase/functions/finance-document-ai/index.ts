@@ -131,8 +131,22 @@ function mergeExactDocument(ai:any,exact:any) {
 
 async function authorize(req: Request) {
   const token = String(req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')
+  const apiKey = String(req.headers.get('apikey') || '')
   if (!token) throw Object.assign(new Error('Přihlášení je povinné.'), { status: 401 })
-  if (token === SERVICE_KEY) return { user:{ id:'service_role' }, employee:{ id:null,role:'service_role',active:true } }
+  // Supabase may expose the project service role either as the legacy JWT or as
+  // a rotated sb_secret_ key. The gateway validates the apikey header before the
+  // request reaches this function; requiring both headers to contain the same
+  // secret prevents a public user JWT from taking the internal processing path.
+  let tokenRole = ''
+  if (token.includes('.')) {
+    try {
+      const payloadPart = token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')
+      tokenRole = String(JSON.parse(atob(payloadPart.padEnd(Math.ceil(payloadPart.length / 4) * 4,'=')))?.role || '')
+    } catch { tokenRole = '' }
+  }
+  const internalServiceCall = token === SERVICE_KEY
+    || (token === apiKey && (token.startsWith('sb_secret_') || tokenRole === 'service_role'))
+  if (internalServiceCall) return { user:{ id:'service_role' }, employee:{ id:null,role:'service_role',active:true } }
   const { data: { user }, error } = await admin.auth.getUser(token)
   if (error || !user) throw Object.assign(new Error('Přihlášení není platné.'), { status: 401 })
   const { data: employee } = await admin.from('employees').select('id,role,active').eq('auth_user_id', user.id).maybeSingle()
@@ -952,7 +966,9 @@ Deno.serve(async req => {
     await admin.from('finance_ai_runs_v2').update({invoice_id:result.invoice_id||null,status:'completed',provider_request_id:providerRequestId,input_tokens:inputTokens,output_tokens:outputTokens,total_tokens:inputTokens+outputTokens,estimated_cost_usd:estimatedCost||null,latency_ms:Date.now()-startedAt,attempt_count:attempts,completed_at:new Date().toISOString()}).eq('id',runId)
     return json({ok:true,...result,usage:{input_tokens:inputTokens,output_tokens:outputTokens,estimated_cost_usd:estimatedCost||null}})
   } catch (error) {
-    const message=error instanceof Error?error.message:'Neznámá chyba.'
+    const message=error instanceof Error
+      ? error.message
+      : String((error as any)?.message || (error as any)?.error_description || (error as any)?.details || JSON.stringify(error) || 'Neznámá chyba.')
     const status=Number((error as any)?.status || 500)
     if(queueId)await admin.from('finance_document_intake_queue').update({status:'failed',error_message:message,processed_at:new Date().toISOString()}).eq('id',queueId)
     if(runId)await admin.from('finance_ai_runs_v2').update({status:'failed',error_message:message,latency_ms:Date.now()-startedAt,attempt_count:Number((error as any)?.attempts||1),completed_at:new Date().toISOString()}).eq('id',runId)
