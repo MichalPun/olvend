@@ -2984,6 +2984,26 @@
       return String(ownerId || '') === String(employeeId)
     }
 
+    function getTerritoryScopedLocationMachines(locationId, machines) {
+      if (!state.territoryAssignments.length || state.territoryView === 'all') return machines
+      const selectedEmployee = getSelectedEmployee()
+      if (!selectedEmployee) return machines
+      const assignment = state.territoryAssignments.find((item) => String(item.location_id) === String(locationId))
+      if (!assignment || assignment.assignment_scope !== 'machines') return machines
+
+      const visibleEmployeeIds = new Set([String(selectedEmployee.id)])
+      if (state.territoryView === 'secondary' && state.secondaryTerritoryEmployeeId) {
+        visibleEmployeeIds.add(String(state.secondaryTerritoryEmployeeId))
+      }
+      const primaryMachineIds = new Set((assignment.selected_machine_ids || []).map(String))
+      return machines.filter((machine) => {
+        const ownerId = primaryMachineIds.has(String(machine.id))
+          ? assignment.primary_employee_id
+          : assignment.backup_employee_id
+        return visibleEmployeeIds.has(String(ownerId || ''))
+      })
+    }
+
     function hasPrimaryTerritory(employeeId) {
       return Boolean(employeeId && state.territoryAssignments.some((item) =>
         String(item.primary_employee_id || '') === String(employeeId)
@@ -3815,8 +3835,15 @@
       }
       const locationId = stop?.locationId ?? stop?.location_id ?? stop?.id ?? null
       if (locationId == null) return []
+      const scopedMachineIds = new Set((stop?.machineServiceEntries || [])
+        .map((entry) => entry?.machineId ?? entry?.machine_id)
+        .filter((value) => value != null)
+        .map(String))
       return state.machines.filter((machine) => (
-        String(machine.location_id || '') === String(locationId) && isFoodMachine(machine) && isPlanningEligibleMachine(machine)
+        String(machine.location_id || '') === String(locationId)
+        && isFoodMachine(machine)
+        && isPlanningEligibleMachine(machine)
+        && (!scopedMachineIds.size || scopedMachineIds.has(String(machine.id)))
       ))
     }
 
@@ -5345,11 +5372,17 @@
         .filter((location) => location.latitude != null && location.longitude != null)
         .filter((location) => (machinesByLocation.get(String(location.id)) || []).length > 0)
         .map((location) => {
-          const relatedRequests = requestsByLocation.get(String(location.id)) || []
+          const locationMachines = getTerritoryScopedLocationMachines(
+            location.id,
+            machinesByLocation.get(String(location.id)) || []
+          )
+          const scopedMachineIds = new Set(locationMachines.map((machine) => String(machine.id)))
+          const relatedRequests = (requestsByLocation.get(String(location.id)) || []).filter((request) => (
+            request.machine_id == null || scopedMachineIds.has(String(request.machine_id))
+          ))
           const maxRequestPriority = relatedRequests.reduce((best, request) => {
             return priorityRank(request.priority) > priorityRank(best) ? request.priority : best
           }, null)
-          const locationMachines = machinesByLocation.get(String(location.id)) || []
           const operationalRecommendations = locationMachines
             .map((machine) => ({ machine, recommendation: buildOperationalRecommendation(machine) }))
             .filter((item) => item.recommendation)
