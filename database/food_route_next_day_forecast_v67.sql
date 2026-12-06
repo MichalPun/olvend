@@ -72,7 +72,7 @@ slots as (
       0,
       least(
         greatest(0, coalesce(slot.capacity_units, 0)),
-        coalesce(slot.desired_units, slot.target_units, slot.capacity_units, 0)
+        coalesce(slot.target_units, slot.capacity_units, slot.desired_units, 0)
       )
     )::numeric as target_units,
     slot.updated_at
@@ -151,10 +151,11 @@ slot_forecast as (
   select
     slot.*,
     greatest(0, coalesce(expected.expected_sales, 0))::numeric as expected_sales,
-    ceil(greatest(
-      0,
-      slot.target_units - greatest(0, slot.current_units - greatest(0, coalesce(expected.expected_sales, 0)))
-    ))::integer as planned_add_units
+    least(
+      slot.target_units,
+      greatest(0, slot.target_units - slot.current_units)
+        + greatest(0, coalesce(expected.expected_sales, 0))
+    )::numeric as planned_add_units
   from slots slot
   left join slot_expected_sales expected
     on expected.machine_id = slot.machine_id
@@ -166,7 +167,7 @@ machine_forecast as (
     max(slot.arrival_at) as arrival_at,
     ceil(sum(greatest(0, slot.target_units - slot.current_units)))::integer as current_missing_units,
     round(sum(slot.expected_sales), 2) as forecast_sales_units,
-    sum(slot.planned_add_units)::integer as planned_add_units,
+    ceil(sum(slot.planned_add_units))::integer as planned_add_units,
     max(history.history_weeks)::integer as history_weeks,
     max(slot.updated_at) as state_updated_at,
     max(history.latest_sale_at) as latest_sale_at
