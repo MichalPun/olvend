@@ -417,20 +417,46 @@ function triggerFinanceProcessing() {
   return financeProcessingPromise
 }
 
+async function invokeFinanceDocumentAi(queueId) {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 3 * 60 * 1000)
+  try {
+    const response = await fetch(`${SUPABASE_URL}/functions/v1/finance-document-ai`, {
+      method:'POST',
+      headers:{
+        Authorization:`Bearer ${SERVICE_KEY}`,
+        apikey:SERVICE_KEY,
+        'Content-Type':'application/json'
+      },
+      body:JSON.stringify({queue_id:queueId}),
+      signal:controller.signal
+    })
+    const payload = await response.json().catch(()=>({}))
+    if (!response.ok || payload?.error) {
+      throw new Error(payload?.error || `Finance AI returned HTTP ${response.status}.`)
+    }
+    return payload
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 async function processFinanceDocuments({limit=8}={}) {
   const queued=await admin.from('finance_document_intake_queue').select('id,file_name').eq('status','queued').order('discovered_at',{ascending:true}).limit(limit)
   if (queued.error) throw queued.error
   const result={processed:0,failed:0,engine:'openai_finance_document',items:[]}
   for (const item of queued.data || []) {
-    const invoked=await admin.functions.invoke('finance-document-ai',{body:{queue_id:item.id}})
-    if (invoked.error || invoked.data?.error) {
-      result.failed+=1
-      result.items.push({queue_id:item.id,file_name:item.file_name,error:invoked.data?.error || invoked.error?.message || 'AI processing failed'})
-    } else {
+    try {
+      const data=await invokeFinanceDocumentAi(item.id)
       result.processed+=1
-      result.items.push({queue_id:item.id,file_name:item.file_name,document_kind:invoked.data?.document_kind,
-        invoice_id:invoked.data?.invoice_id,payment_instruction_id:invoked.data?.payment_instruction_id,
-        bank_import_sha256:invoked.data?.bank_import_sha256,card_settlement_id:invoked.data?.card_settlement_id,state:invoked.data?.state})
+      result.items.push({queue_id:item.id,file_name:item.file_name,document_kind:data?.document_kind,
+        invoice_id:data?.invoice_id,payment_instruction_id:data?.payment_instruction_id,
+        bank_import_sha256:data?.bank_import_sha256,card_settlement_id:data?.card_settlement_id,state:data?.state})
+    } catch (error) {
+      result.failed+=1
+      const message=String(error?.message || error || 'AI processing failed')
+      console.warn(`Finance queue ${item.id} (${item.file_name}) failed:`,message)
+      result.items.push({queue_id:item.id,file_name:item.file_name,error:message})
     }
   }
   return result
