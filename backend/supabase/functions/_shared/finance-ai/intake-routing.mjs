@@ -38,11 +38,12 @@ export function inferDueDate(issueDate, defaultDueDays, previousInvoices = []) {
 
 export function deterministicDocumentKind(queue = {}) {
   const name=compact(queue.file_name),subject=compact(queue.subject),mime=compact(queue.mime_type)
-  if (/\.gpc$/.test(name) || /gpc/.test(mime)) return 'bank_statement'
-  if (/^\d{7,12}_\d{8}_(czk|eur)\.pdf$/.test(name)
-    || /(global payments|gpnmerchant|vypis plateb|výpis plateb)/.test(`${name} ${subject}`)) return 'card_settlement'
-  if (/\.(isdoc|isdocx)$/.test(name) || /isdoc/.test(mime)) return 'invoice'
   const signal=`${name} ${subject}`
+  if (/\.gpc$/.test(name) || /gpc/.test(mime)) return 'bank_statement'
+  if (/global payments/.test(signal) && /(faktur|dobropis|credit note)/.test(signal)) return 'invoice'
+  if (/^\d{7,12}_\d{8}_(czk|eur)\.pdf$/.test(name)
+    || /(gpnmerchant|vypis plateb|výpis plateb)/.test(signal)) return 'card_settlement'
+  if (/\.(isdoc|isdocx)$/.test(name) || /isdoc/.test(mime)) return 'invoice'
   const invoiceSignal=/(faktura|invoice|danovy doklad|vyuctovani)/.test(signal)
   if (!invoiceSignal && /(cenov.{0,3}nabid|nabidka|quotation|price quote|quote|odhad ceny|naceneni)/.test(signal)) return 'non_financial'
   if (/(prikaz|podklad|rekapitulace|vyuctovani).*(mz|odvod|social|zdravot|dph|dan)/.test(signal)
