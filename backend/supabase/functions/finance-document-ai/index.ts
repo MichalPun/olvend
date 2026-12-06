@@ -260,6 +260,25 @@ const paymentInstructionSchema = {
   required:['instruction_type','title','period_from','period_to','currency','is_historical','confidence','warnings','items']
 }
 
+const offsetNoticeItemSchema={
+  type:'object',additionalProperties:false,
+  properties:{
+    document_number:{type:'string'},variable_symbol:{type:['string','null']},document_date:{type:['string','null']},
+    amount:{type:'number'},currency:{type:'string'},description:{type:['string','null']}
+  },
+  required:['document_number','variable_symbol','document_date','amount','currency','description']
+}
+const offsetNoticeSchema={
+  type:'object',additionalProperties:false,
+  properties:{
+    counterparty_name:{type:'string'},counterparty_company_id:{type:['string','null']},agreement_number:{type:['string','null']},
+    document_date:{type:['string','null']},currency:{type:'string'},total_offset_amount:{type:'number'},remaining_balance:{type:'number'},
+    claims_of_olmika:{type:'array',items:offsetNoticeItemSchema},liabilities_of_olmika:{type:'array',items:offsetNoticeItemSchema},
+    summary:{type:'string'},confidence:{type:'number',minimum:0,maximum:100},warnings:{type:'array',items:{type:'string'}}
+  },
+  required:['counterparty_name','counterparty_company_id','agreement_number','document_date','currency','total_offset_amount','remaining_balance','claims_of_olmika','liabilities_of_olmika','summary','confidence','warnings']
+}
+
 const cardSettlementTerminalSchema={
   type:'object',additionalProperties:false,
   properties:{terminal_id:{type:'string'},transaction_count:{type:'integer'},gross_amount:{type:'number'},fee_amount:{type:'number'},dcc_income:{type:'number'},gratuity_amount:{type:'number'},net_amount:{type:'number'}},
@@ -301,6 +320,41 @@ async function openAiStructured(content:any[],schema:any,name:string,instruction
   }
   const value=outputText(payload);if(!value)throw new Error('AI nevrátila strukturovaný výsledek.')
   return {value:JSON.parse(value),providerRequestId:payload.id||null,usage:payload.usage||{},attempts}
+}
+
+function isOffsetNotice(queue:any){
+  const text=normalizeText(`${queue?.subject||''} ${queue?.file_name||''}`)
+  return /(^| )(zapocet|vzajemny zapocet|dohoda o zapoctu)( |$)/.test(text)
+}
+
+async function extractOffsetNotice(file:Blob,queue:any){
+  const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/octet-stream'
+  const prompt='Vytěž přesně doklad o vzájemném zápočtu firmy OLMIKA. claims_of_olmika jsou pohledávky OLMIKA vůči protistraně (typicky naše vystavené faktury). liabilities_of_olmika jsou závazky OLMIKA vůči protistraně (typicky přijaté faktury). Čísla dokladů a částky opisuj doslova. Znaménko částek vrať kladné; směr určuje seznam. Pokud dokument uvádí zůstatek po zápočtu, vrať jej v remaining_balance, jinak 0. Nic si nevymýšlej.'
+  return openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),offsetNoticeSchema,'olvend_offset_notice','Jsi přesný pracovník české firmy. Rozliš pohledávky OLMIKA od jejích závazků a zachovej přesná čísla dokladů i částky.')
+}
+
+async function storeOffsetReview(queue:any,extracted:any){
+  const notice=extracted.value
+  const received=await admin.from('finance_received_invoices').select('id,internal_number,document_number,supplier_name,total_amount,currency,payment_status,operational_remaining_amount').order('id',{ascending:false}).limit(2500)
+  if(received.error)throw received.error
+  const normalized=(value:any)=>normalizeText(value).replace(/[^a-z0-9]/g,'')
+  const matchReceived=(item:any)=>{
+    const wanted=normalized(item.document_number||item.variable_symbol)
+    const candidates=(received.data||[]).filter((invoice:any)=>wanted && [invoice.document_number,invoice.internal_number].some(value=>normalized(value)===wanted))
+    return {...item,matches:candidates}
+  }
+  const matchedReceived=(notice.liabilities_of_olmika||[]).map(matchReceived)
+  const matchedClaims=(notice.claims_of_olmika||[]).map(matchReceived)
+  const payload={disposition:'offset_notice',...notice,claims_of_olmika:matchedClaims,liabilities_of_olmika:matchedReceived}
+  const matchedCount=matchedReceived.filter((item:any)=>item.matches.length===1).length
+  const matchedClaimCount=matchedClaims.filter((item:any)=>item.matches.length===1).length
+  const warning=`Zápočet dočten: ${notice.summary} Přesně spárováno ${matchedCount} z ${matchedReceived.length} závazků a ${matchedClaimCount} z ${matchedClaims.length} protidokladů. Před změnou úhrad je nutné potvrdit shodu obou stran zápočtu.`
+  const updated=await admin.from('finance_document_intake_queue').update({
+    document_kind:'offset_notice',status:'needs_review',extraction_confidence:notice.confidence,
+    extracted_payload:payload,warnings:[warning,...(notice.warnings||[])],processed_at:new Date().toISOString(),error_message:null
+  }).eq('id',queue.id)
+  if(updated.error)throw updated.error
+  return {state:'offset_review',document_kind:'offset_notice',matched_received:matchedCount,total_received:matchedReceived.length,matched_claims:matchedClaimCount,total_claims:matchedClaims.length,offset_notice:payload}
 }
 
 async function classifyDocumentKind(file:Blob,queue:any) {
@@ -952,9 +1006,16 @@ Deno.serve(async req => {
     const run=await admin.from('finance_ai_runs_v2').insert({queue_id:queue.id,model:MODEL,status:'running'}).select('id').single()
     if(run.error)throw run.error
     runId=run.data.id
-    const classified=await classifyDocumentKind(download.data,queue)
+    const offsetNotice=isOffsetNotice(queue)
+    const classified=offsetNotice
+      ? {document_kind:'offset_notice',reason:'Předmět nebo název souboru označuje vzájemný zápočet.',confidence:100,usage:{}}
+      : await classifyDocumentKind(download.data,queue)
     let result:any,usage:any=classified.usage||{},providerRequestId=classified.providerRequestId||null,attempts=classified.attempts||1
-    if(classified.document_kind==='bank_statement'){
+    if(classified.document_kind==='offset_notice'){
+      const extracted=await extractOffsetNotice(download.data,queue)
+      result=await storeOffsetReview(queue,extracted)
+      usage=extracted.usage||{};providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
+    }else if(classified.document_kind==='bank_statement'){
       result=await importGpcStatement(download.data,queue)
     }else if(classified.document_kind==='non_financial'){
       result=await ignoreNonFinancialDocument(queue,classified)
