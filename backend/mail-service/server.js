@@ -15,6 +15,7 @@ const ALLOWED_ORIGIN = process.env.MAIL_ALLOWED_ORIGIN || 'https://olvend.onrend
 const BODY_LIMIT = 28 * 1024 * 1024
 const FINANCE_MAILBOX = 'fakturace@olmika.cz'
 const FINANCE_SYNC_INTERVAL_MS = 5 * 60 * 1000
+const FINANCE_PROCESS_INTERVAL_MS = 2 * 60 * 1000
 const FINANCE_SYNC_COOLDOWN_MS = 90 * 1000
 const FINANCE_ATTACHMENT_LIMIT = 25 * 1024 * 1024
 const messageCache = new Map()
@@ -395,10 +396,10 @@ function triggerFinanceSync(source = 'timer') {
   lastFinanceSyncTriggerAt = now
   financeSyncPromise = (async () => {
     const account = await financeAccount(true)
-    if (!account) return null
-    const sync = await syncFinanceIntake(account)
+    let sync = null
+    if (account) sync = await syncFinanceIntake(account)
     const extraction = await triggerFinanceProcessing()
-    return { ...sync, extraction }
+    return { ...(sync || {}), extraction }
   })().catch(async error => {
     console.error('Finance mailbox sync failed:', error)
     const account = await financeAccount(true).catch(() => null)
@@ -612,5 +613,7 @@ http.createServer((req, res) => route(req, res).catch(error => {
 })).listen(PORT, () => {
   console.log(`OLVEND mail service listening on ${PORT}`)
   setTimeout(() => triggerFinanceSync('startup'), 15000).unref()
+  setTimeout(() => triggerFinanceProcessing(), 30000).unref()
   setInterval(() => triggerFinanceSync('timer'), FINANCE_SYNC_INTERVAL_MS).unref()
+  setInterval(() => triggerFinanceProcessing(), FINANCE_PROCESS_INTERVAL_MS).unref()
 })

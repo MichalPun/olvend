@@ -43,6 +43,8 @@ export function deterministicDocumentKind(queue = {}) {
     || /(global payments|gpnmerchant|vypis plateb|výpis plateb)/.test(`${name} ${subject}`)) return 'card_settlement'
   if (/\.(isdoc|isdocx)$/.test(name) || /isdoc/.test(mime)) return 'invoice'
   const signal=`${name} ${subject}`
+  const invoiceSignal=/(faktura|invoice|danovy doklad|vyuctovani)/.test(signal)
+  if (!invoiceSignal && /(cenov.{0,3}nabid|nabidka|quotation|price quote|quote|odhad ceny|naceneni)/.test(signal)) return 'non_financial'
   if (/(prikaz|podklad|rekapitulace|vyuctovani).*(mz|odvod|social|zdravot|dph|dan)/.test(signal)
     || /(mzdy|odvody|socialni pojisteni|zdravotni pojisteni|dph k uhrade)/.test(signal)) return 'payment_instruction'
   return null

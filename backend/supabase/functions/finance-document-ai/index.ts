@@ -201,7 +201,7 @@ const bankClassificationSchema = {
 
 const documentKindSchema = {
   type:'object',additionalProperties:false,
-  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','card_settlement','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
+  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','card_settlement','non_financial','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
   required:['document_kind','reason','confidence']
 }
 
@@ -274,9 +274,22 @@ async function classifyDocumentKind(file:Blob,queue:any) {
   const deterministic=deterministicDocumentKind(queue)
   if(deterministic)return {document_kind:deterministic,reason:'Jednoznačný typ podle názvu, formátu nebo předmětu.',confidence:100,usage:{}}
   const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/octet-stream'
-  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který není dodavatelskou fakturou. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. unknown = ostatní. Nic neúčtuj ani nevytvářej platbu.'
+  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který není dodavatelskou fakturou. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. non_financial = cenová nabídka, kalkulace, rozpočet nebo pouhá nabídka bez daňového dokladu. unknown = ostatní. Cenovou nabídku nikdy neoznač jako invoice, ani když obsahuje dodavatele, položky, DPH a konečnou cenu. Nic neúčtuj ani nevytvářej platbu.'
   const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),documentKindSchema,'olvend_document_kind','Jsi bezpečný třídič českých finančních dokumentů. Rozlišuj fakturu od pouhého podkladu k úhradě.')
   return {...result.value,usage:result.usage,providerRequestId:result.providerRequestId,attempts:result.attempts}
+}
+
+async function ignoreNonFinancialDocument(queue:any,classified:any) {
+  const reason=classified.reason || 'Dokument není faktura ani jiný samostatný finanční doklad.'
+  const warning=`Dokument nebyl zařazen jako přijatá faktura: ${reason}`
+  const updated=await admin.from('finance_document_intake_queue').update({
+    document_kind:'non_financial',status:'ignored',invoice_id:null,
+    extraction_confidence:classified.confidence,warnings:[warning],
+    processed_at:new Date().toISOString(),error_message:null,
+    extracted_payload:{disposition:'automatic_ignore',classification_reason:reason}
+  }).eq('id',queue.id)
+  if(updated.error)throw updated.error
+  return {state:'ignored',document_kind:'non_financial',reason}
 }
 
 async function resolveUnknownDocument(queue:any,classified:any) {
@@ -911,6 +924,8 @@ Deno.serve(async req => {
     let result:any,usage:any=classified.usage||{},providerRequestId=classified.providerRequestId||null,attempts=classified.attempts||1
     if(classified.document_kind==='bank_statement'){
       result=await importGpcStatement(download.data,queue)
+    }else if(classified.document_kind==='non_financial'){
+      result=await ignoreNonFinancialDocument(queue,classified)
     }else if(classified.document_kind==='payment_instruction'){
       const extracted=await extractPaymentInstruction(download.data,queue)
       result=await storePaymentInstruction(queue,extracted)
