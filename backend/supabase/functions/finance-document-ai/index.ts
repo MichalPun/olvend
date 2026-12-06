@@ -61,6 +61,25 @@ function isStockLine(line: any) {
     && !/(zaokrouhlen|rounding|halerove vyrovnani)/.test(description)
 }
 
+function productQuestionCandidates(description: unknown, products: any[]) {
+  const wanted=normalizeText(description)
+  const semanticGroups=[
+    {test:/(poharek|kelimek)/,product:/(poharek|kelimek)/},
+    {test:/\bvicko\b/,product:/\bvicko\b/},
+    {test:/\bmatcha\b/,product:/\bmatcha\b/},
+    {test:/\b(cappuccino|kapucino)\b/,product:/\b(cappuccino|kapucino)\b/}
+  ]
+  const group=semanticGroups.find(item=>item.test.test(wanted))
+  const pool=group ? products.filter((product:any)=>group.product.test(normalizeText(product.name))) : products
+  const words=wanted.split(' ').filter((word:string)=>word.length>3 && !/\d/.test(word) && !['prichuti','papirovy','vending','logo'].includes(word))
+  const scored=pool.map((product:any)=>{
+    const name=normalizeText(product.name)
+    return {product,score:words.reduce((sum:number,word:string)=>sum+(name.includes(word)?1:0),0)}
+  }).filter((item:any)=>item.score>0).sort((a:any,b:any)=>b.score-a.score || String(a.product.name).localeCompare(String(b.product.name),'cs'))
+  if (scored.length) return scored.slice(0,20).map((item:any)=>item.product)
+  return group ? pool.slice(0,20) : []
+}
+
 const xmlParser = new XMLParser({ ignoreAttributes:false, attributeNamePrefix:'', removeNSPrefix:true, trimValues:true, parseTagValue:false })
 const first = (value:any) => Array.isArray(value) ? value[0] : value
 const xmlValue = (value:any) => {
@@ -761,7 +780,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
       product_id:match.product?.id || null,supplier_mapping_id:match.mapping?.id || null,
       base_units_per_invoice_unit:Number(match.mapping?.base_units_per_invoice_unit || 1),lot_code:line.lot_code,
       best_before_date:safeDate(line.best_before_date),use_by_date:safeDate(line.use_by_date),confidence:Math.min(line.confidence,match.product ? match.confidence : line.confidence),
-      warnings:[...(line.warnings || []),...(!match.product && requiresPhysicalReceipt && !existingStockReceived ? ['Položka není spárovaná se skladovou kartou.'] : [])],raw_payload:line
+      warnings:[...(line.warnings || []),...(!match.product && requiresPhysicalReceipt && !existingStockReceived && isStockLine(line) ? ['Položka není spárovaná se skladovou kartou.'] : [])],raw_payload:line
     })
   }
   let savedLines:any[]=[]
@@ -786,8 +805,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     explanation:'Stejný dodavatel, číslo dokladu a částka už v OLVENDU existují.',answer_type:'boolean',options:[{value:true,label:'Ano, je to duplicita'},{value:false,label:'Ne, je to nový doklad'}],blocking:true
   })
   for (const line of savedLines) if (requiresPhysicalReceipt && !existingStockReceived && isStockLine(line) && !line.product_id) {
-    const words=normalizeText(line.description).split(' ').filter((word:string)=>word.length>3)
-    const candidates=context.products.filter((product:any)=>words.some((word:string)=>normalizeText(product.name).includes(word))).slice(0,20)
+    const candidates=productQuestionCandidates(line.description,context.products)
     questions.push({
       invoice_id:invoice.id,line_id:line.id,question_key:`line_product_${line.id}`,
       question:`Jaká skladová karta odpovídá položce „${line.description}“?`,
