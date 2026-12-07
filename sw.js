@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v318-ios-navigation';
+const CACHE_NAME = 'olvend-v319-route-map-times';
 const APP_SHELL = [
   './',
   './index.html',
