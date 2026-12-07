@@ -1,5 +1,29 @@
 const compact = value => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
 
+export function normalizeDocumentDate(value) {
+  const text=String(value||'').trim()
+  let year,month,day
+  let match=text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  if(match)[year,month,day]=match.slice(1).map(Number)
+  else {
+    match=text.match(/^(\d{1,2})\s*\.\s*(\d{1,2})\s*\.\s*(\d{4})$/)
+    if(!match)return null
+    ;[day,month,year]=match.slice(1).map(Number)
+  }
+  const date=new Date(Date.UTC(year,month-1,day))
+  if(date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day)return null
+  return `${year}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`
+}
+
+export function isPayrollSupportingAttachment(extracted = {}, queue = {}) {
+  const signal=compact(`${queue.file_name||''} ${queue.subject||''} ${extracted.title||''} ${(extracted.warnings||[]).join(' ')}`)
+  const collapsed=signal.replace(/[^a-z0-9]+/g,'')
+  const payslipSignal=/(vyplatni(pask|listek|listk|list)|vyplatnic|payslip)/.test(collapsed)
+  if(!payslipSignal)return false
+  const items=Array.isArray(extracted.items)?extracted.items:[]
+  return !items.length || items.every(item=>!String(item?.bank_account||'').trim()&&!String(item?.iban||'').trim())
+}
+
 export function decodeXmlText(bytes) {
   const raw=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes)
   const header=String.fromCharCode(...raw.subarray(0,Math.min(raw.length,512)))
@@ -40,6 +64,10 @@ export function deterministicDocumentKind(queue = {}) {
   const name=compact(queue.file_name),subject=compact(queue.subject),mime=compact(queue.mime_type)
   const signal=`${name} ${subject}`
   if (/\.gpc$/.test(name) || /gpc/.test(mime)) return 'bank_statement'
+  // Účetní posílá výplatní pásky ve stejném e-mailu jako hromadný příkaz.
+  // Pásky jsou auditní příloha, nikdy samostatný platební podklad.
+  const collapsedName=name.replace(/[^a-z0-9]+/g,'')
+  if (/(vyplatni(pask|listek|listk|list)|vyplatnic|payslip)/.test(collapsedName)) return 'supporting_attachment'
   if (/global payments/.test(signal) && /(faktur|dobropis|credit note)/.test(signal)) return 'invoice'
   if (/^\d{7,12}_\d{8}_(czk|eur)\.pdf$/.test(name)
     || /(gpnmerchant|vypis plateb|výpis plateb)/.test(signal)) return 'card_settlement'
@@ -64,7 +92,7 @@ export function normalizeInstruction(extracted = {}, queue = {}) {
     constant_symbol:item.constant_symbol ? String(item.constant_symbol).replace(/\D/g,'') : null,
     specific_symbol:item.specific_symbol ? String(item.specific_symbol).replace(/\D/g,'') : null,
     payment_message:item.payment_message ? String(item.payment_message).trim() : null,
-    due_date:/^\d{4}-\d{2}-\d{2}$/.test(String(item.due_date||'')) ? item.due_date : null,
+    due_date:normalizeDocumentDate(item.due_date),
     amount:Number(item.amount || 0),currency:String(item.currency || extracted.currency || 'CZK').toUpperCase(),
     confidence:Math.max(0,Math.min(100,Number(item.confidence || 0))),
     warnings:Array.isArray(item.warnings)?item.warnings.map(String):[]
@@ -78,7 +106,8 @@ export function normalizeInstruction(extracted = {}, queue = {}) {
   const confidence=Math.max(0,Math.min(100,Number(extracted.confidence || 0)))
   const historical=Boolean(extracted.is_historical)
     || /(test|zkouska|histor|jiz uhrazen|nehradit|nezadavat znovu)/.test(compact(`${queue.subject||''} ${extracted.title||''}`))
-  const needsReview=confidence<99 || !items.length || items.some(item=>item.confidence<99 || item.warnings.length)
+  const hasBlockingWarning=item=>item.warnings.some(warning=>!/(nazev prijemce.*zkracen)/.test(compact(warning)))
+  const needsReview=confidence<99 || !items.length || items.some(item=>item.confidence<99 || hasBlockingWarning(item))
   return {
     instruction_type:extracted.instruction_type || 'other',title:String(extracted.title || queue.subject || 'Podklad k úhradě').trim(),
     period_from:/^\d{4}-\d{2}-\d{2}$/.test(String(extracted.period_from||''))?extracted.period_from:null,

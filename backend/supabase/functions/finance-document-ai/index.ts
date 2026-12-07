@@ -5,7 +5,7 @@ import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
   normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, unknownDocumentDisposition, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
-import {decodeXmlText,deterministicDocumentKind,inferDueDate,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
+import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -234,7 +234,7 @@ const bankClassificationSchema = {
 
 const documentKindSchema = {
   type:'object',additionalProperties:false,
-  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','card_settlement','non_financial','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
+  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','card_settlement','supporting_attachment','non_financial','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
   required:['document_kind','reason','confidence']
 }
 
@@ -361,7 +361,7 @@ async function classifyDocumentKind(file:Blob,queue:any) {
   const deterministic=deterministicDocumentKind(queue)
   if(deterministic)return {document_kind:deterministic,reason:'Jednoznačný typ podle názvu, formátu nebo předmětu.',confidence:100,usage:{}}
   const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/octet-stream'
-  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který není dodavatelskou fakturou. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. non_financial = cenová nabídka, kalkulace, rozpočet nebo pouhá nabídka bez daňového dokladu. unknown = ostatní. Cenovou nabídku nikdy neoznač jako invoice, ani když obsahuje dodavatele, položky, DPH a konečnou cenu. Nic neúčtuj ani nevytvářej platbu.'
+  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = skutečný podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který obsahuje příjemce a platební údaje. supporting_attachment = výplatní pásky, mzdové listy a jiné přílohy, které pouze vysvětlují částky, ale samy nejsou příkazem k úhradě. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. non_financial = cenová nabídka, kalkulace, rozpočet nebo pouhá nabídka bez daňového dokladu. unknown = ostatní. Výplatní pásku nikdy neoznač jako payment_instruction, ani když obsahuje doplatek na účet. Cenovou nabídku nikdy neoznač jako invoice, ani když obsahuje dodavatele, položky, DPH a konečnou cenu. Nic neúčtuj ani nevytvářej platbu.'
   const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),documentKindSchema,'olvend_document_kind','Jsi bezpečný třídič českých finančních dokumentů. Rozlišuj fakturu od pouhého podkladu k úhradě.')
   return {...result.value,usage:result.usage,providerRequestId:result.providerRequestId,attempts:result.attempts}
 }
@@ -377,6 +377,19 @@ async function ignoreNonFinancialDocument(queue:any,classified:any) {
   }).eq('id',queue.id)
   if(updated.error)throw updated.error
   return {state:'ignored',document_kind:'non_financial',reason}
+}
+
+async function ignoreSupportingAttachment(queue:any,classified:any) {
+  const reason=classified.reason || 'Dokument je podpůrná příloha a není samostatným pokynem k úhradě.'
+  const warning=`Dokument byl ponechán jako podpůrná příloha bez vytvoření závazku: ${reason}`
+  const updated=await admin.from('finance_document_intake_queue').update({
+    document_kind:'supporting_attachment',status:'ignored',invoice_id:null,payment_instruction_id:null,
+    extraction_confidence:classified.confidence,warnings:[warning],
+    processed_at:new Date().toISOString(),error_message:null,
+    extracted_payload:{disposition:'supporting_attachment',classification_reason:reason}
+  }).eq('id',queue.id)
+  if(updated.error)throw updated.error
+  return {state:'ignored',document_kind:'supporting_attachment',reason}
 }
 
 async function resolveUnknownDocument(queue:any,classified:any) {
@@ -1017,11 +1030,18 @@ Deno.serve(async req => {
       usage=extracted.usage||{};providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
     }else if(classified.document_kind==='bank_statement'){
       result=await importGpcStatement(download.data,queue)
+    }else if(classified.document_kind==='supporting_attachment'){
+      result=await ignoreSupportingAttachment(queue,classified)
     }else if(classified.document_kind==='non_financial'){
       result=await ignoreNonFinancialDocument(queue,classified)
     }else if(classified.document_kind==='payment_instruction'){
       const extracted=await extractPaymentInstruction(download.data,queue)
-      result=await storePaymentInstruction(queue,extracted)
+      result=isPayrollSupportingAttachment(extracted.value,queue)
+        ? await ignoreSupportingAttachment(queue,{
+            reason:'Soubor obsahuje výplatní pásky bez účtů příjemců; částky slouží pouze ke kontrole hromadného příkazu.',
+            confidence:extracted.value?.confidence || classified.confidence
+          })
+        : await storePaymentInstruction(queue,extracted)
       usage={input_tokens:Number(usage.input_tokens||0)+Number(extracted.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(extracted.usage?.output_tokens||0)}
       providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
     }else if(classified.document_kind==='card_settlement'){

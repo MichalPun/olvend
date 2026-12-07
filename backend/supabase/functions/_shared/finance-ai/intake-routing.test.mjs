@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import {decodeXmlText,deterministicDocumentKind,inferDueDate,normalizeInstruction,parseGpc} from './intake-routing.mjs'
+import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeDocumentDate,normalizeInstruction,parseGpc} from './intake-routing.mjs'
 
 assert.equal(deterministicDocumentKind({file_name:'Vypis_6544188002_EUR_2026_011.gpc'}),'bank_statement')
 assert.equal(deterministicDocumentKind({file_name:'ISDOC-123.isdoc'}),'invoice')
 assert.equal(deterministicDocumentKind({file_name:'728650001_20261129_CZK.pdf'}),'card_settlement')
 assert.equal(deterministicDocumentKind({file_name:'001990216084.pdf',subject:'FW: [Global Payments] Faktury_dobropisy'}),'invoice')
 assert.equal(deterministicDocumentKind({file_name:'podklady.pdf',subject:'Mzdy a odvody za listopad'}),'payment_instruction')
+assert.equal(deterministicDocumentKind({file_name:'vy-platni-li-stky-112026.pdf',subject:'Mzdy 112026'}),'supporting_attachment')
+assert.equal(deterministicDocumentKind({file_name:'Výplatní pásky listopad.pdf',subject:'Mzdy 112026'}),'supporting_attachment')
 assert.equal(deterministicDocumentKind({file_name:'Nacene-ni-vy-me-ny-brzd-Kangoo.pdf',subject:'Nabídka brzdy Kangoo'}),'non_financial')
 assert.equal(deterministicDocumentKind({file_name:'quotation-418.pdf',subject:'Price quote'}),'non_financial')
 assert.equal(deterministicDocumentKind({file_name:'faktura-418.pdf',subject:'Faktura podle cenové nabídky'}),null)
@@ -28,6 +30,24 @@ const normalized=normalizeInstruction({
 assert.equal(normalized.status,'ready')
 assert.equal(normalized.total_amount,32000)
 assert.equal(normalized.items[0].bank_account,'123456789')
+
+const czechDate=normalizeInstruction({
+  instruction_type:'payroll',title:'Mzdy listopad',currency:'CZK',confidence:99,is_historical:false,warnings:[],
+  items:[{liability_type:'wage_net',payee_name:'Zdravotní pojišťovna ministerstva vnitra České rep',employee_name:null,bank_account:'2115106031',bank_code:'0710',iban:null,
+    variable_symbol:'0457996800',constant_symbol:null,specific_symbol:null,payment_message:null,due_date:'20.12.2026',amount:4859,currency:'CZK',confidence:99,warnings:['Název příjemce je v podkladu zkrácen na „České rep“.']}]
+},{subject:'Mzdy 112026'})
+assert.equal(czechDate.items[0].due_date,'2026-12-20')
+assert.equal(czechDate.status,'ready')
+assert.equal(normalizeDocumentDate('31.02.2026'),null)
+
+assert.equal(isPayrollSupportingAttachment({
+  title:'Mzdy za listopad',warnings:['Podklad obsahuje výplatní pásky, nikoli platební příkaz.'],
+  items:[{employee_name:'Jan Novák',amount:32000,bank_account:null,iban:null}]
+},{file_name:'scan.pdf',subject:'Mzdy 112026'}),true)
+assert.equal(isPayrollSupportingAttachment({
+  title:'Hromadný příkaz k úhradě',warnings:[],
+  items:[{employee_name:'Jan Novák',amount:32000,bank_account:'123456789',iban:null}]
+},{file_name:'prikaz.pdf',subject:'Mzdy 112026'}),false)
 
 const historical=normalizeInstruction({...normalized,is_historical:false,confidence:100,items:normalized.items},{subject:'TEST – již uhrazeno, nezadávat znovu'})
 assert.equal(historical.status,'historical')
