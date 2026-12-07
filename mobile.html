@@ -3371,6 +3371,13 @@
     .route-stop-time-compact { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; margin-left:48px; padding-top:9px; border-top:1px solid #edf0f3; color:#475467; font-size:11px; font-weight:850; }
     .route-stop-time-compact strong { color:#17212b; }
     .route-stop-time-compact .live { color:#b54708; }
+    .route-stop-duration-comparison { display:grid; grid-template-columns:1fr 1fr auto; gap:7px; align-items:center; flex-basis:100%; margin-top:2px; padding:8px 9px; border-radius:11px; background:#f4f6f8; }
+    .route-stop-duration-comparison span { display:block; min-width:0; color:#667085; font-size:9px; font-weight:900; text-transform:uppercase; }
+    .route-stop-duration-comparison b { display:block; margin-top:2px; color:#17212b; font-size:12px; text-transform:none; }
+    .route-stop-duration-delta { min-width:52px; padding:6px 8px; border-radius:999px; text-align:center; font-size:11px; font-weight:950; white-space:nowrap; }
+    .route-stop-duration-delta.longer { color:#b42318; background:#fee4e2; }
+    .route-stop-duration-delta.shorter { color:#067647; background:#dcfae6; }
+    .route-stop-duration-delta.same { color:#475467; background:#e4e7ec; }
     .route-stop-actions { display:grid; grid-template-columns:1fr; gap:8px; margin-left:48px; }
 
     .route-stop-actions .secondary-btn,
@@ -3455,10 +3462,17 @@
     .route-next-machine strong,.route-next-machine small { display:block; overflow-wrap:anywhere; }
     .route-next-machine strong { font-size:12px; line-height:1.2; }
     .route-next-machine small { margin-top:3px; color:#667085; font-size:9px; font-weight:850; line-height:1.25; }
-    .route-next-map { position:relative; min-height:128px; overflow:hidden; border-radius:17px; background:linear-gradient(135deg,#e8eef4,#d7e1eb); }
-    .route-next-map img { display:block; width:100%; height:128px; object-fit:cover; }
-    .route-next-map.loading { display:grid; place-items:center; color:#475467; font-size:12px; font-weight:900; }
-    .route-next-map-note { position:absolute; right:10px; bottom:10px; padding:6px 9px; border-radius:10px; color:#344054; background:rgba(255,255,255,.92); font-size:9px; font-weight:900; }
+    .route-next-map { position:relative; height:168px; overflow:hidden; border:1px solid #d0d5dd; border-radius:17px; background:#e8eef4; isolation:isolate; }
+    .route-next-map img,.route-next-map-canvas { display:block; width:100%; height:100%; object-fit:cover; }
+    .route-next-map .leaflet-container { font-family:inherit; background:#dfe8ee; }
+    .route-next-map .leaflet-control-attribution { padding:2px 4px; color:#667085; background:rgba(255,255,255,.86); font-size:7px !important; }
+    .route-next-map .leaflet-control-attribution a { color:#475467; }
+    .route-next-map.loading { display:grid; place-items:center; padding:18px; color:#475467; background:linear-gradient(135deg,#eef2f6,#e4e9ef); text-align:center; font-size:12px; font-weight:900; }
+    .route-next-map.loading::before { content:'⌖'; display:grid; place-items:center; width:38px; height:38px; margin:0 auto 8px; border-radius:12px; color:#e30613; background:#fff; font-size:21px; box-shadow:0 6px 18px rgba(23,36,50,.12); }
+    .route-next-map-note { position:absolute; z-index:500; left:10px; top:10px; padding:7px 10px; border-radius:11px; color:#17212b; background:rgba(255,255,255,.94); box-shadow:0 5px 16px rgba(23,36,50,.16); font-size:9px; font-weight:950; pointer-events:none; }
+    .route-map-marker { display:grid; place-items:center; width:25px; height:25px; border:4px solid #fff; border-radius:50%; box-shadow:0 3px 9px rgba(23,36,50,.34); }
+    .route-map-marker.start { background:#172331; }
+    .route-map-marker.destination { background:#e30613; }
     .route-next-facts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid #e4e7ec; border-radius:16px; }
     .route-next-facts div { min-width:0; padding:11px; border-right:1px solid #e4e7ec; }
     .route-next-facts div:last-child { border-right:0; }
@@ -7066,7 +7080,7 @@
     </nav>
   </div>
 
-  <script src="./pwa.js?v=20261207-ios-navigation-v1" defer></script>
+  <script src="./pwa.js?v=20261207-route-map-times-v1" defer></script>
   <script type="module">
     import { supabase, syncOfflineRequests, getOfflineRequestCount } from './supabase.js?v=20260815-offline-auth-refresh-v4'
     import { calculateCanonicalRouteTiming, sameOrder } from './route-time-core.mjs?v=20261127-route-time-v2'
@@ -7388,6 +7402,7 @@
     let coffeeMachineRenderAnchor = null
     let activeNavigationStopId = null
     let activeNavigationTarget = null
+    let routeHeroLeafletMap = null
     let routeMachineLiveRefreshTimer = null
     let routeMachineLiveRefreshBusy = false
     const foodActionLocks = new Set()
@@ -12130,7 +12145,13 @@
       const actualLabel = row.actualArrival
         ? `${formatRouteClock(row.actualArrival)}${row.completed ? `–${formatRouteClock(row.actualDeparture)}` : ' · probíhá'}`
         : 'čeká'
-      return `<div class="route-stop-time-compact"><span>${recalculatedStop && !row.actualArrival ? 'Nový plán' : 'Plán'} <strong>${escapeHtml(formatRouteClock(plannedArrival))}–${escapeHtml(formatRouteClock(plannedDeparture))}</strong></span><span class="${row.actualArrival && !row.completed ? 'live' : ''}">${row.actualArrival ? 'Skutečnost' : 'Stav'} <strong>${escapeHtml(actualLabel)}</strong></span></div>`
+      const plannedMinutes = getRouteMinutesBetween(plannedArrival, plannedDeparture) ?? Number(row.serviceMinutes || 0)
+      const actualMinutes = row.completed ? row.actualMinutes : null
+      const difference = actualMinutes == null ? null : actualMinutes - plannedMinutes
+      const differenceClass = difference == null || difference === 0 ? 'same' : difference > 0 ? 'longer' : 'shorter'
+      const differenceLabel = difference == null ? '' : difference > 0 ? `+${difference} min` : difference < 0 ? `−${Math.abs(difference)} min` : '0 min'
+      const durationComparison = actualMinutes == null ? '' : `<span class="route-stop-duration-comparison"><span>Plán<b>${escapeHtml(String(plannedMinutes))} min</b></span><span>Skutečnost<b>${escapeHtml(String(actualMinutes))} min</b></span><strong class="route-stop-duration-delta ${differenceClass}" title="Rozdíl skutečnosti proti plánu">${escapeHtml(differenceLabel)}</strong></span>`
+      return `<div class="route-stop-time-compact"><span>${recalculatedStop && !row.actualArrival ? 'Nový plán' : 'Plán'} <strong>${escapeHtml(formatRouteClock(plannedArrival))}–${escapeHtml(formatRouteClock(plannedDeparture))}</strong></span><span class="${row.actualArrival && !row.completed ? 'live' : ''}">${row.actualArrival ? 'Skutečnost' : 'Stav'} <strong>${escapeHtml(actualLabel)}</strong></span>${durationComparison}</div>`
     }
 
     function renderMobileActiveStopTimePlan(stop) {
@@ -12823,6 +12844,7 @@
           originLabel:origin.label || 'Výchozí bod',
           distanceMeters:Number(routeData.route?.distanceMeters || 0),
           durationSeconds:Number(routeData.route?.durationSeconds || 0),
+          encodedPolyline:String(routeData.route?.encodedPolyline || ''),
           mapDataUrl:routeData.mapDataUrl || '',
           mapProvider:routeData.mapProvider || '',
           mapError:routeData.mapError || (routeResponse?.error ? 'Náhled mapy není nyní dostupný.' : ''),
@@ -12835,7 +12857,89 @@
       renderAssignedRoute()
     }
 
+    function decodeRouteHeroPolyline(encoded) {
+      const points = []
+      let index = 0
+      let latitude = 0
+      let longitude = 0
+      while (index < String(encoded || '').length) {
+        let result = 0
+        let shift = 0
+        let byte = 0
+        do {
+          byte = encoded.charCodeAt(index++) - 63
+          result |= (byte & 0x1f) << shift
+          shift += 5
+        } while (byte >= 0x20 && index < encoded.length)
+        latitude += result & 1 ? ~(result >> 1) : result >> 1
+        result = 0
+        shift = 0
+        do {
+          byte = encoded.charCodeAt(index++) - 63
+          result |= (byte & 0x1f) << shift
+          shift += 5
+        } while (byte >= 0x20 && index < encoded.length)
+        longitude += result & 1 ? ~(result >> 1) : result >> 1
+        points.push([latitude / 1e5, longitude / 1e5])
+      }
+      return points
+    }
+
+    function destroyRouteHeroMap() {
+      if (!routeHeroLeafletMap) return
+      routeHeroLeafletMap.remove()
+      routeHeroLeafletMap = null
+    }
+
+    function mountRouteHeroMap() {
+      destroyRouteHeroMap()
+      const canvas = els.assignedRoutePanel?.querySelector('[data-route-hero-map]')
+      const encodedPolyline = String(canvas?.dataset?.polyline || '')
+      if (!canvas || !encodedPolyline || !globalThis.L) return
+      const points = decodeRouteHeroPolyline(encodedPolyline)
+      if (points.length < 2) return
+      const map = globalThis.L.map(canvas, {
+        attributionControl:true,
+        zoomControl:false,
+        dragging:false,
+        touchZoom:false,
+        doubleClickZoom:false,
+        scrollWheelZoom:false,
+        boxZoom:false,
+        keyboard:false,
+        tap:false
+      })
+      routeHeroLeafletMap = map
+      globalThis.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom:19,
+        attribution:'© OpenStreetMap'
+      }).addTo(map)
+      const routeLine = globalThis.L.polyline(points, {
+        color:'#ffffff',
+        weight:9,
+        opacity:.95,
+        lineCap:'round',
+        lineJoin:'round'
+      }).addTo(map)
+      globalThis.L.polyline(points, {
+        color:'#e30613',
+        weight:5,
+        opacity:1,
+        lineCap:'round',
+        lineJoin:'round'
+      }).addTo(map)
+      const startIcon = globalThis.L.divIcon({ className:'', html:'<span class="route-map-marker start" aria-label="Aktuální poloha"></span>', iconSize:[25,25], iconAnchor:[12,12] })
+      const destinationIcon = globalThis.L.divIcon({ className:'', html:'<span class="route-map-marker destination" aria-label="Další zastávka"></span>', iconSize:[25,25], iconAnchor:[12,12] })
+      globalThis.L.marker(points[0], { icon:startIcon, interactive:false }).addTo(map)
+      globalThis.L.marker(points.at(-1), { icon:destinationIcon, interactive:false }).addTo(map)
+      map.fitBounds(routeLine.getBounds(), { padding:[24,24], maxZoom:15 })
+      window.requestAnimationFrame(() => map.invalidateSize(false))
+    }
+
     function renderRouteHeroMap(preview) {
+      if (preview?.encodedPolyline) {
+        return `<div class="route-next-map"><div class="route-next-map-canvas" data-route-hero-map data-polyline="${escapeHtml(preview.encodedPolyline)}" role="img" aria-label="Skutečný mapový podklad a cesta k další zastávce"></div><span class="route-next-map-note">Trasa Google · mapa OSM</span></div>`
+      }
       if (preview?.mapDataUrl) {
         const providerLabel = preview?.mapProvider === 'google_static_maps' ? 'Google Maps' : 'Google Routes'
         return `<div class="route-next-map"><img src="${escapeHtml(preview.mapDataUrl)}" alt="Mapa cesty k další zastávce"><span class="route-next-map-note">${providerLabel} · aktuální doprava</span></div>`
@@ -15577,6 +15681,7 @@
 
     function renderAssignedRoute() {
       if (!els.assignedRoutePanel) return
+      destroyRouteHeroMap()
       const plan = getAssignedRoutePlan()
       if (!plan) {
         const diagnostics = state.routePlanDiagnostics
@@ -15700,6 +15805,7 @@
         </section>
       `
       syncRouteSkipApprovalPolling(plan)
+      window.requestAnimationFrame(mountRouteHeroMap)
     }
 
     function getVehicleOverviewCurrentVehicle() {

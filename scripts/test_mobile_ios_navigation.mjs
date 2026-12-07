@@ -42,8 +42,8 @@ assert.match(desktop.system, /^https:\/\/www\.google\.com\/maps\/dir\//, 'other 
 
 assert.match(html, /\(app === 'google' \|\| app === 'system'\) && platform === 'ios'/, 'the primary iOS action must use Google Maps')
 assert.match(html, /launchNavigationWithFallback\(targets\.googleApp, targets\.google\)/, 'iOS Google Maps must fall back to the web instead of an app store')
-assert.match(html, /pwa\.js\?v=20261207-ios-navigation-v1/, 'mobile must request the refreshed PWA bootstrap')
-assert.match(pwa, /20261207-ios-navigation-v1/, 'PWA bootstrap must refresh installed phones')
-assert.match(serviceWorker, /olvend-v318-ios-navigation/, 'service worker cache must be bumped')
+assert.match(html, /pwa\.js\?v=20261207-route-map-times-v1/, 'mobile must request the refreshed PWA bootstrap')
+assert.match(pwa, /20261207-route-map-times-v1/, 'PWA bootstrap must refresh installed phones')
+assert.match(serviceWorker, /olvend-v319-route-map-times/, 'service worker cache must be bumped')
 
 console.log('PASS: iPhone, iPad and Android navigation targets are platform-safe with Google Maps fallback')
