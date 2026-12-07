@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v319-route-map-times';
+const CACHE_NAME = 'olvend-v320-route-map-visible';
 const APP_SHELL = [
   './',
   './index.html',

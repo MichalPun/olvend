@@ -18,6 +18,38 @@ vm.runInContext(html.slice(decodeStart, decodeEnd), decodeContext)
 const decoded = decodeContext.decodeRouteHeroPolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@')
 assert.deepEqual(JSON.parse(JSON.stringify(decoded)), [[38.5,-120.2],[40.7,-120.95],[43.252,-126.453]], 'Google route polyline must decode to map points')
 
+const mapHelpersEnd = html.indexOf('    function renderRouteHeroMap(', decodeStart)
+let canvasWidth = 0
+let observerCallback = null
+let mapCreateCount = 0
+const canvas = {
+  dataset:{ polyline:'_p~iF~ps|U_ulLnnqC_mqNvxq`@' },
+  getBoundingClientRect:() => ({ width:canvasWidth, height:canvasWidth ? 168 : 0 })
+}
+const chain = { addTo:() => chain, getBounds:() => ({}) }
+const mapContext = vm.createContext({
+  els:{ assignedRoutePanel:{ querySelector:() => canvas } },
+  ResizeObserver:class {
+    constructor(callback) { observerCallback = callback }
+    observe() {}
+    disconnect() {}
+  },
+  L:{
+    map:() => { mapCreateCount += 1; return { remove() {}, fitBounds() {}, invalidateSize() {} } },
+    tileLayer:() => chain,
+    polyline:() => chain,
+    divIcon:() => ({}),
+    marker:() => chain
+  },
+  window:{ requestAnimationFrame:(callback) => callback() }
+})
+vm.runInContext(`let routeHeroLeafletMap = null; let routeHeroMapVisibilityObserver = null;\n${html.slice(decodeStart, mapHelpersEnd)}`, mapContext)
+mapContext.mountRouteHeroMap()
+assert.equal(mapCreateCount, 0, 'Leaflet must not initialize while the route tab is hidden at zero width')
+canvasWidth = 360
+observerCallback([{ contentRect:{ width:360, height:168 } }])
+assert.equal(mapCreateCount, 1, 'Leaflet must initialize as soon as the route tab becomes visible')
+
 const timeStart = html.indexOf('    function renderMobileStopTime(')
 const timeEnd = html.indexOf('    function renderMobileActiveStopTimePlan(', timeStart)
 assert.ok(timeStart >= 0 && timeEnd > timeStart, 'compact stop timing renderer must exist')
@@ -47,8 +79,11 @@ assert.match(timing, />\+9 min<\/strong>/, 'completed stop must show the signed 
 assert.match(html, /tile\.openstreetmap\.org/, 'next-stop preview must use a real map tile background')
 assert.match(html, /encodedPolyline:String\(routeData\.route\?\.encodedPolyline/, 'Google route geometry must be retained for the live map')
 assert.match(html, /Trasa Google · mapa OSM/, 'route and map sources must be clear')
-assert.match(html, /pwa\.js\?v=20261207-route-map-times-v1/, 'mobile must request the refreshed PWA bootstrap')
-assert.match(pwa, /20261207-route-map-times-v1/, 'PWA bootstrap must refresh installed phones')
-assert.match(serviceWorker, /olvend-v319-route-map-times/, 'service worker cache must be bumped')
+assert.match(html, /if \(screen === 'vehicle'\) window\.requestAnimationFrame\(mountRouteHeroMap\)/, 'route map must be remounted after the route screen becomes visible')
+assert.match(html, /new ResizeObserver/, 'a hidden route screen must wait for a real map canvas size')
+assert.match(html, /bounds\.width < 40 \|\| bounds\.height < 40/, 'zero-size hidden canvases must not initialize Leaflet prematurely')
+assert.match(html, /pwa\.js\?v=20261207-route-map-visible-v2/, 'mobile must request the refreshed PWA bootstrap')
+assert.match(pwa, /20261207-route-map-visible-v2/, 'PWA bootstrap must refresh installed phones')
+assert.match(serviceWorker, /olvend-v320-route-map-visible/, 'service worker cache must be bumped')
 
 console.log('PASS: next stop uses a real route map and completed stops show planned, actual and delta minutes')

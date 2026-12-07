@@ -7080,7 +7080,7 @@
     </nav>
   </div>
 
-  <script src="./pwa.js?v=20261207-route-map-times-v1" defer></script>
+  <script src="./pwa.js?v=20261207-route-map-visible-v2" defer></script>
   <script type="module">
     import { supabase, syncOfflineRequests, getOfflineRequestCount } from './supabase.js?v=20260815-offline-auth-refresh-v4'
     import { calculateCanonicalRouteTiming, sameOrder } from './route-time-core.mjs?v=20261127-route-time-v2'
@@ -7403,6 +7403,7 @@
     let activeNavigationStopId = null
     let activeNavigationTarget = null
     let routeHeroLeafletMap = null
+    let routeHeroMapVisibilityObserver = null
     let routeMachineLiveRefreshTimer = null
     let routeMachineLiveRefreshBusy = false
     const foodActionLocks = new Set()
@@ -8783,6 +8784,7 @@
       }
       if (screen === 'stock') renderStockRequests()
       if (screen === 'vehicle-overview') renderVehicleOverview()
+      if (screen === 'vehicle') window.requestAnimationFrame(mountRouteHeroMap)
       if (screen === 'shift') renderShiftVehicleEditor()
       if (screen === 'inventory') {
         renderInventoryWorkspace()
@@ -12886,6 +12888,8 @@
     }
 
     function destroyRouteHeroMap() {
+      routeHeroMapVisibilityObserver?.disconnect()
+      routeHeroMapVisibilityObserver = null
       if (!routeHeroLeafletMap) return
       routeHeroLeafletMap.remove()
       routeHeroLeafletMap = null
@@ -12896,6 +12900,17 @@
       const canvas = els.assignedRoutePanel?.querySelector('[data-route-hero-map]')
       const encodedPolyline = String(canvas?.dataset?.polyline || '')
       if (!canvas || !encodedPolyline || !globalThis.L) return
+      const bounds = canvas.getBoundingClientRect()
+      if (bounds.width < 40 || bounds.height < 40) {
+        if (typeof ResizeObserver === 'function') {
+          routeHeroMapVisibilityObserver = new ResizeObserver((entries) => {
+            const visible = entries.some((entry) => entry.contentRect.width >= 40 && entry.contentRect.height >= 40)
+            if (visible) mountRouteHeroMap()
+          })
+          routeHeroMapVisibilityObserver.observe(canvas)
+        }
+        return
+      }
       const points = decodeRouteHeroPolyline(encodedPolyline)
       if (points.length < 2) return
       const map = globalThis.L.map(canvas, {
