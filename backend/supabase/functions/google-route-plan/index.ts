@@ -390,6 +390,7 @@ Deno.serve(async (req) => {
           distanceMeters: Number(route?.distanceMeters || 0),
           durationSeconds: parseDurationSeconds(route?.duration),
           staticDurationSeconds: parseDurationSeconds(route?.staticDuration),
+          encodedPolyline,
         },
         mapDataUrl,
         mapProvider,

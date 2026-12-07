@@ -5,6 +5,7 @@ import vm from 'node:vm'
 const html = fs.readFileSync(new URL('../mobile.html', import.meta.url), 'utf8')
 const pwa = fs.readFileSync(new URL('../pwa.js', import.meta.url), 'utf8')
 const serviceWorker = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8')
+const routeEdge = fs.readFileSync(new URL('../backend/supabase/functions/google-route-plan/index.ts', import.meta.url), 'utf8')
 const moduleScript = [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)].at(-1)?.[1]
 
 assert.ok(moduleScript, 'mobile.html must contain its module script')
@@ -78,12 +79,14 @@ assert.match(timing, />\+9 min<\/strong>/, 'completed stop must show the signed 
 
 assert.match(html, /tile\.openstreetmap\.org/, 'next-stop preview must use a real map tile background')
 assert.match(html, /encodedPolyline:String\(routeData\.route\?\.encodedPolyline/, 'Google route geometry must be retained for the live map')
+assert.match(routeEdge, /staticDurationSeconds: parseDurationSeconds\(route\?\.staticDuration\),\s+encodedPolyline,/, 'preview response must expose the Google route geometry to the mobile map')
 assert.match(html, /Trasa Google · mapa OSM/, 'route and map sources must be clear')
 assert.match(html, /if \(screen === 'vehicle'\) window\.requestAnimationFrame\(mountRouteHeroMap\)/, 'route map must be remounted after the route screen becomes visible')
 assert.match(html, /new ResizeObserver/, 'a hidden route screen must wait for a real map canvas size')
 assert.match(html, /bounds\.width < 40 \|\| bounds\.height < 40/, 'zero-size hidden canvases must not initialize Leaflet prematurely')
-assert.match(html, /pwa\.js\?v=20261207-route-map-visible-v2/, 'mobile must request the refreshed PWA bootstrap')
-assert.match(pwa, /20261207-route-map-visible-v2/, 'PWA bootstrap must refresh installed phones')
-assert.match(serviceWorker, /olvend-v320-route-map-visible/, 'service worker cache must be bumped')
+assert.doesNotMatch(html, /preview\?\.mapDataUrl\) \{/, 'schematic SVG fallback must not be rendered as if it were a real map')
+assert.match(html, /pwa\.js\?v=20261207-route-map-geometry-v3/, 'mobile must request the refreshed PWA bootstrap')
+assert.match(pwa, /20261207-route-map-geometry-v3/, 'PWA bootstrap must refresh installed phones')
+assert.match(serviceWorker, /olvend-v321-route-map-geometry/, 'service worker cache must be bumped')
 
 console.log('PASS: next stop uses a real route map and completed stops show planned, actual and delta minutes')
