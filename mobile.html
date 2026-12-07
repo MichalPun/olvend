@@ -6950,7 +6950,7 @@
         <h2 id="navigationSheetTitle">Čím navigovat?</h2>
         <span id="navigationSheetDestination">Vyber aplikaci pro cestu k zastávce.</span>
         <div class="navigation-app-grid">
-          <button type="button" data-navigation-app="system">Vybrat v telefonu</button>
+          <button type="button" data-navigation-app="system">Výchozí navigace</button>
           <button type="button" data-navigation-app="google">Google Maps</button>
           <button type="button" data-navigation-app="apple">Apple Mapy</button>
           <button type="button" data-navigation-app="waze">Waze</button>
@@ -7066,7 +7066,7 @@
     </nav>
   </div>
 
-  <script src="./pwa.js?v=20261202-unrouted-vehicle-choice-v1" defer></script>
+  <script src="./pwa.js?v=20261207-ios-navigation-v1" defer></script>
   <script type="module">
     import { supabase, syncOfflineRequests, getOfflineRequestCount } from './supabase.js?v=20260815-offline-auth-refresh-v4'
     import { calculateCanonicalRouteTiming, sameOrder } from './route-time-core.mjs?v=20261127-route-time-v2'
@@ -12699,6 +12699,30 @@
       els.routeMachineSubtitle.textContent = [getRouteStopAddress(stop), getMachineRouteLabel(machine, 'automat'), timingLabel].filter(Boolean).join(' · ')
     }
 
+    function getNavigationPlatform(device = navigator) {
+      const userAgent = String(device?.userAgent || '')
+      const platform = String(device?.platform || '')
+      const maxTouchPoints = Number(device?.maxTouchPoints || 0)
+      if (/iPad|iPhone|iPod/i.test(userAgent) || (platform === 'MacIntel' && maxTouchPoints > 1)) return 'ios'
+      if (/Android/i.test(userAgent)) return 'android'
+      return 'other'
+    }
+
+    function configureNavigationChooserForPlatform() {
+      if (!els.navigationSheet) return
+      const platform = getNavigationPlatform()
+      const systemButton = els.navigationSheet.querySelector('[data-navigation-app="system"]')
+      const googleButton = els.navigationSheet.querySelector('[data-navigation-app="google"]')
+      if (systemButton) {
+        systemButton.textContent = platform === 'ios'
+          ? 'Google Maps · doporučeno'
+          : platform === 'android'
+            ? 'Výchozí navigace · Android'
+            : 'Mapy v prohlížeči'
+      }
+      if (googleButton) googleButton.hidden = platform === 'ios'
+    }
+
     function getNavigationDestination(stop) {
       const lat = Number(stop?.latitude)
       const lng = Number(stop?.longitude)
@@ -12715,15 +12739,19 @@
       }
     }
 
-    function buildNavigationTargets(stop) {
+    function buildNavigationTargets(stop, platform = getNavigationPlatform()) {
       const destination = getNavigationDestination(stop)
       const encodedQuery = encodeURIComponent(destination.query)
+      const google = `https://www.google.com/maps/dir/?api=1&destination=${encodedQuery}&travelmode=driving&dir_action=navigate`
+      const apple = `https://maps.apple.com/?daddr=${encodedQuery}&dirflg=d`
+      const androidSystem = destination.hasCoordinates
+        ? `geo:${destination.lat},${destination.lng}?q=${encodeURIComponent(`${destination.lat},${destination.lng}(${destination.title})`)}`
+        : `geo:0,0?q=${encodeURIComponent(`${destination.title} ${destination.address}`)}`
       return {
-        system: destination.hasCoordinates
-          ? `geo:${destination.lat},${destination.lng}?q=${encodeURIComponent(`${destination.lat},${destination.lng}(${destination.title})`)}`
-          : `geo:0,0?q=${encodeURIComponent(`${destination.title} ${destination.address}`)}`,
-        google: `https://www.google.com/maps/dir/?api=1&destination=${encodedQuery}&travelmode=driving&dir_action=navigate`,
-        apple: `https://maps.apple.com/?daddr=${encodedQuery}&dirflg=d`,
+        system: platform === 'ios' ? google : platform === 'android' ? androidSystem : google,
+        google,
+        googleApp: `comgooglemaps://?daddr=${encodedQuery}&directionsmode=driving`,
+        apple,
         waze: destination.hasCoordinates
           ? `https://waze.com/ul?ll=${encodeURIComponent(`${destination.lat},${destination.lng}`)}&navigate=yes`
           : `https://waze.com/ul?q=${encodedQuery}&navigate=yes`,
@@ -12856,6 +12884,7 @@
       activeNavigationStopId = String(stopId)
       activeNavigationTarget = stop
       els.navigationSheetDestination.textContent = `${getRouteStopTitle(stop)} · ${getRouteStopAddress(stop)}`
+      configureNavigationChooserForPlatform()
       els.navigationSheet.hidden = false
       els.navigationSheet.querySelector('[data-navigation-app="system"]')?.focus({ preventScroll: true })
     }
@@ -12873,6 +12902,7 @@
         longitude: start.valid ? start.longitude : null
       }
       els.navigationSheetDestination.textContent = [start.label || 'Sklad', start.address].filter(Boolean).join(' · ')
+      configureNavigationChooserForPlatform()
       els.navigationSheet.hidden = false
       els.navigationSheet.querySelector('[data-navigation-app="system"]')?.focus({ preventScroll: true })
     }
@@ -12928,11 +12958,36 @@
       if (els.addRouteMachineSheet) els.addRouteMachineSheet.hidden = true
     }
 
+    function launchNavigationWithFallback(appUrl, fallbackUrl) {
+      let fallbackTimer = null
+      const cleanup = () => {
+        if (fallbackTimer !== null) window.clearTimeout(fallbackTimer)
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+        window.removeEventListener('pagehide', cleanup)
+      }
+      const handleVisibilityChange = () => {
+        if (document.hidden) cleanup()
+      }
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+      window.addEventListener('pagehide', cleanup)
+      fallbackTimer = window.setTimeout(() => {
+        cleanup()
+        if (!document.hidden) window.location.href = fallbackUrl
+      }, 1200)
+      window.location.href = appUrl
+    }
+
     function launchNavigationApp(app) {
       if (!activeNavigationTarget) return closeNavigationChooser()
-      const target = buildNavigationTargets(activeNavigationTarget)[app]
+      const platform = getNavigationPlatform()
+      const targets = buildNavigationTargets(activeNavigationTarget, platform)
+      const target = targets[app]
       if (!target) return
       closeNavigationChooser()
+      if ((app === 'google' || app === 'system') && platform === 'ios') {
+        launchNavigationWithFallback(targets.googleApp, targets.google)
+        return
+      }
       window.location.href = target
     }
 

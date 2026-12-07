@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v317-food-route-norm';
+const CACHE_NAME = 'olvend-v318-ios-navigation';
 const APP_SHELL = [
   './',
   './index.html',
