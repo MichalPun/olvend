@@ -58,6 +58,9 @@ function context(extra = {}) {
     getFoodDuplicateEmergencyState: () => ({ conflict: null, safeAlternatives: [], emergency: false }),
     ...extra
   })
+  if (!sandbox.getFoodManualAlternativeOptions) {
+    sandbox.getFoodManualAlternativeOptions = (_detail, slot) => sandbox.getFoodSlotProductOptions(slot)
+  }
   return sandbox
 }
 

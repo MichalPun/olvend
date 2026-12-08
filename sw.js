@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v321-route-map-geometry';
+const CACHE_NAME = 'olvend-v322-stock-return-substitute';
 const APP_SHELL = [
   './',
   './index.html',

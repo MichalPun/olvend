@@ -7080,7 +7080,7 @@
     </nav>
   </div>
 
-  <script src="./pwa.js?v=20261207-route-map-geometry-v3" defer></script>
+  <script src="./pwa.js?v=20261208-stock-return-substitute-v1" defer></script>
   <script type="module">
     import { supabase, syncOfflineRequests, getOfflineRequestCount } from './supabase.js?v=20260815-offline-auth-refresh-v4'
     import { calculateCanonicalRouteTiming, sameOrder } from './route-time-core.mjs?v=20261127-route-time-v2'
@@ -9793,7 +9793,9 @@
       const vehicleId = getCurrentVehicleId()
       const hasVehicle = Boolean(vehicleId)
       const missingInstructions = getMissingRequiredInstructions()
-      const blocked = !running || !hasVehicle
+      // Vratky se fyzicky dělají po návratu z trasy a někdy až po uzavření
+      // směny. Uzavřená směna se známým vozidlem proto nesmí sklad zamknout.
+      const blocked = (!running && !closed) || !hasVehicle
       stockScreen.classList.toggle('stock-prerequisite-blocked', blocked)
       els.stockPrerequisite.hidden = !blocked
       if (!blocked) return false
@@ -10356,6 +10358,26 @@
         : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14l-1-7-2-3H8l-2 3z"></path><path d="M6 12h12"></path><circle cx="8" cy="17" r="2"></circle><circle cx="16" cy="17" r="2"></circle></svg>'
       els.stockHomeProgressLabel.textContent = `${completeCount} ze 2 hotovo`
       els.stockHomeProgressBar.style.width = `${progress}%`
+
+      if (isShiftClosed()) {
+        els.stockHomeTitle.textContent = 'Trasa skončila · vylož vozidlo'
+        els.stockHomeCopy.textContent = 'Vyber skutečné zboží, které vracíš do skladu. Vratka zůstává dostupná i po ukončení směny.'
+        els.stockHomePreparedDetail.textContent = 'Novou nakládku už po směně nelze převzít'
+        els.stockHomePreparedState.textContent = 'uzavřeno'
+        els.stockHomePreparedState.classList.remove('wait')
+        els.stockHomePreparedButton.dataset.stockHomeAction = ''
+        els.stockHomePreparedButton.disabled = true
+        els.stockHomeFreshDetail.textContent = 'Dnešní nakládka je uzavřená'
+        els.stockHomeFreshState.textContent = '✓ hotovo'
+        els.stockHomeFreshState.classList.remove('wait')
+        els.stockHomeFreshButton.dataset.stockHomeAction = ''
+        els.stockHomeFreshButton.disabled = true
+        els.stockHomePrimaryAction.classList.remove('complete')
+        els.stockHomePrimaryAction.disabled = false
+        els.stockHomePrimaryAction.textContent = 'Vrátit zboží z vozidla'
+        els.stockHomePrimaryAction.dataset.stockHomeAction = 'return'
+        return
+      }
 
       if (readyRequests.length) {
         els.stockHomePreparedButton.dataset.stockHomeAction = 'prepared'
@@ -13835,6 +13857,20 @@
         .filter(Boolean)
     }
 
+    function getFoodManualAlternativeOptions(detail, slot) {
+      const standard = getFoodSlotProductOptions(slot)
+      const availableIds = new Set(Object.entries(detail?.vehicleStock || {})
+        .filter(([, quantity]) => Number(quantity || 0) > 0)
+        .map(([productId]) => String(productId)))
+      const vehicleProducts = state.products.filter((product) => {
+        if (product.active === false || !availableIds.has(String(product.id))) return false
+        if (String(product.base_unit || 'ks').toLowerCase() !== 'ks') return false
+        const group = getVehicleStockGroup({ products: product }).key
+        return !['ingredients', 'supplies'].includes(group)
+      })
+      return [...new Map([...standard, ...vehicleProducts].map((product) => [String(product.id), product])).values()]
+    }
+
     function getBasicFreshDisplaySlots(detail) {
       const freshSlots = (detail?.slots || []).filter((candidate) => {
         const product = state.products.find((item) => String(item.sku || '') === String(candidate?.primary_product_sku || candidate?.product_sku || ''))
@@ -14368,8 +14404,8 @@
       const detail = getFoodDetail(stopId)
       if (!detail || !slot?.id || !productId) return 0
       const draft = getFoodSlotDraft(stopId, slot)
-      const product = getFoodSlotProductOptions(slot).find((item) => String(item.id) === String(productId))
-      if (!product) throw new Error(`Pozice ${slot.slot_code}: vybraný produkt není pro tuto pozici schválený.`)
+      const product = getFoodManualAlternativeOptions(detail, slot).find((item) => String(item.id) === String(productId))
+      if (!product) throw new Error(`Pozice ${slot.slot_code}: vybraný produkt není v zásobě vozidla ani mezi schválenými variantami.`)
       const currentQuantity = draft.fillItems.reduce((sum, fill) => sum + Math.max(0, Number(fill.quantity || 0)), 0)
       const wanted = Math.max(0, Math.round(Number(requestedQuantity ?? currentQuantity ?? draft.preparedQuantity ?? 0)))
       const available = getFoodAvailableVehicleQuantity(detail, stopId, slot.id, product.id)
@@ -14398,32 +14434,31 @@
 
     async function refreshFoodVehicleBalances(detail) {
       if (!detail) return
-      const productIds = [...new Set((detail.slots || [])
+      const configuredProductIds = [...new Set((detail.slots || [])
         .flatMap((slot) => getFoodSlotProductOptions(slot).map((product) => product.id))
         .filter(Boolean))]
       const vehicleStock = {}
       const vehicleBatches = {}
-      if (productIds.length) {
-        const vehicleLocationId = await getRouteStockLocation(detail)
-        const { data: balances, error } = await supabase
-          .from('stock_location_balances')
-          .select('product_id, batch_id, quantity_on_hand, inventory_batches(lot_code, best_before_date, use_by_date)')
-          .eq('stock_location_id', vehicleLocationId)
-          .in('product_id', productIds)
-        if (error) throw error
-        for (const productId of productIds) {
-          const rows = (balances || []).filter((row) => String(row.product_id) === String(productId))
-          vehicleStock[String(productId)] = rows.reduce((sum, row) => sum + Number(row.quantity_on_hand || 0), 0)
-          vehicleBatches[String(productId)] = rows
-            .filter((row) => Number(row.quantity_on_hand || 0) > 0)
-            .map((row) => ({
-              batch_id: row.batch_id || null,
-              quantity_on_hand: Number(row.quantity_on_hand || 0),
-              lot_code: row.inventory_batches?.lot_code || null,
-              expiry_date: row.inventory_batches?.use_by_date || row.inventory_batches?.best_before_date || null
-            }))
-            .sort((a, b) => String(a.expiry_date || '9999-12-31').localeCompare(String(b.expiry_date || '9999-12-31')) || Number(a.batch_id || Number.MAX_SAFE_INTEGER) - Number(b.batch_id || Number.MAX_SAFE_INTEGER))
-        }
+      const vehicleLocationId = await getRouteStockLocation(detail)
+      const { data: balances, error } = await supabase
+        .from('stock_location_balances')
+        .select('product_id, batch_id, quantity_on_hand, inventory_batches(lot_code, best_before_date, use_by_date)')
+        .eq('stock_location_id', vehicleLocationId)
+        .gt('quantity_on_hand', 0)
+      if (error) throw error
+      const productIds = [...new Set([...configuredProductIds, ...(balances || []).map((row) => row.product_id)].filter(Boolean))]
+      for (const productId of productIds) {
+        const rows = (balances || []).filter((row) => String(row.product_id) === String(productId))
+        vehicleStock[String(productId)] = rows.reduce((sum, row) => sum + Number(row.quantity_on_hand || 0), 0)
+        vehicleBatches[String(productId)] = rows
+          .filter((row) => Number(row.quantity_on_hand || 0) > 0)
+          .map((row) => ({
+            batch_id: row.batch_id || null,
+            quantity_on_hand: Number(row.quantity_on_hand || 0),
+            lot_code: row.inventory_batches?.lot_code || null,
+            expiry_date: row.inventory_batches?.use_by_date || row.inventory_batches?.best_before_date || null
+          }))
+          .sort((a, b) => String(a.expiry_date || '9999-12-31').localeCompare(String(b.expiry_date || '9999-12-31')) || Number(a.batch_id || Number.MAX_SAFE_INTEGER) - Number(b.batch_id || Number.MAX_SAFE_INTEGER))
       }
       detail.vehicleStock = vehicleStock
       detail.vehicleBatches = vehicleBatches
@@ -14575,6 +14610,7 @@
       const localDesired = getFoodRequiredFillQuantity(slot, detail)
       const draft = getFoodSlotDraft(stopId, slot)
       const options = getFoodSlotProductOptions(slot)
+      const manualOptions = getFoodManualAlternativeOptions(detail, slot)
       const planogramChange = getFoodPlanogramChange(slot)
       const currentProduct = options.find((product) => String(product.sku || '') === String(slot.primary_product_sku || slot.product_sku || '')) || options[0] || null
       const replacementProduct = planogramChange?.productChanged
@@ -14584,7 +14620,7 @@
       // Na novy sortiment prejde az kdyz stary produkt v aute neni. Full-swap
       // je jedina vyjimka, kdy je novy produkt povinny okamzite.
       const primary = planogramChange?.fullSwap ? replacementProduct : currentProduct
-      const selected = options.find((product) => String(product.id) === String(draft.fillItems[0]?.productId || draft.selectedProductId || '')) || primary
+      const selected = manualOptions.find((product) => String(product.id) === String(draft.fillItems[0]?.productId || draft.selectedProductId || '')) || primary
       const selectedExplicitly = Boolean(draft.manualProductChoice || draft.pickedQuantity > 0)
       const availability = (product) => product ? getFoodAvailableVehicleQuantity(detail, stopId, slot.id, product.id) : 0
       let product = selectedExplicitly && (!planogramChange?.fullSwap || isFoodProductFamilyAlternative(selected, replacementProduct)) ? selected : primary
@@ -14831,6 +14867,7 @@
         const draft = getFoodSlotDraft(stop.id, slot)
         const desired = getFoodRequiredFillQuantity(slot, detail)
         const options = getFoodSlotProductOptions(slot)
+        const manualOptions = getFoodManualAlternativeOptions(detail, slot)
         const suggestion = optionalMode ? null : getFoodPickSuggestion(detail, stop.id, slot)
         const planogramChange = suggestion?.change || getFoodPlanogramChange(slot)
         const fullSwapRemovalQuantity = planogramChange?.fullSwap
@@ -14838,7 +14875,7 @@
           : 0
         const selectableOptions = planogramChange?.fullSwap
           ? options.filter((option) => String(option.sku || '') === String(planogramChange.nextSku || '') || isFoodProductFamilyAlternative(option, planogramChange.nextProduct))
-          : options
+          : manualOptions
         const product = suggestion?.product || state.products.find((item) => String(item.id) === String(draft.fillItems[0]?.productId || draft.selectedProductId))
         const selectedProductId = product?.id || draft.fillItems[0]?.productId || draft.selectedProductId
         const selectableBatches = selectedProductId ? getFoodSelectableVehicleBatches(detail, stop.id, slot.id, selectedProductId) : []
@@ -14916,7 +14953,7 @@
             <span class="coffee-pick-actions">${canConfirm ? `<button class="coffee-pick-confirm ${draft.pickConfirmed ? 'confirmed' : ''}" type="button" data-food-action="confirm-pick" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${draft.pickConfirmed ? `✓ ${escapeHtml(confirmQuantity)} ks` : duplicateEmergency ? `Potvrdit nouzovou duplicitu · ${escapeHtml(confirmQuantity)} ks` : `Potvrdit ${escapeHtml(confirmQuantity)} ks`}</button><button class="coffee-pick-open" type="button" data-food-action="skip-pick-now" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">Nedoplňuji</button>` : canConfirmNoStock ? `<button class="coffee-pick-confirm" type="button" data-food-action="confirm-no-stock" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${suggestion?.routeReserved ? 'Ponechat pro další zastávky' : '✓ Není v zásobě'}</button>` : noStockResolved ? `<span class="coffee-pick-confirm confirmed">${draft.skipReason === 'reserved_for_route' ? '✓ Pro další zastávky' : '✓ 0 ks'}</span>` : ''}${duplicateBlocked && duplicateState.safeAlternatives[0] ? `<button class="coffee-pick-confirm" type="button" data-food-action="use-safe-alternative" data-product-id="${escapeHtml(duplicateState.safeAlternatives[0].id)}" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">Změnit na ${escapeHtml(duplicateState.safeAlternatives[0].name)}</button>` : ''}${routeOverrideButton}<button class="coffee-pick-open" type="button" data-food-action="guided-food-expand-pick" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${open ? 'Zavřít' : optionalMode ? 'Přidat' : emptySkipNeedsReason ? 'Vybrat důvod' : 'Upravit'}</button></span>
           </div>
           ${open ? `<div class="coffee-pick-edit">
-            ${selectableOptions.length > 1 ? `<label class="coffee-correction-row"><span><strong>Produkt nebo schválená záměna</strong><small>Dostupnost je přímo ze zdrojové zásoby</small></span><select class="coffee-correction-input" style="width:190px" data-food-fill-field="productId" data-fill-index="0" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${selectableOptions.map((option) => { const optionAvailable=getFoodAvailableVehicleQuantity(detail,stop.id,slot.id,option.id); return `<option value="${escapeHtml(option.id)}" ${String(option.id) === String(selectedProductId) ? 'selected' : ''}>${escapeHtml(option.name)} · v zásobě ${escapeHtml(optionAvailable)} ks</option>` }).join('')}</select></label>` : ''}
+            ${selectableOptions.length > 1 ? `<label class="coffee-correction-row"><span><strong>Produkt nebo náhrada z vozidla</strong><small>Ruční náhrada se uloží do skutečného složení pozice</small></span><select class="coffee-correction-input" style="width:190px" data-food-fill-field="productId" data-fill-index="0" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${selectableOptions.map((option) => { const optionAvailable=getFoodAvailableVehicleQuantity(detail,stop.id,slot.id,option.id); return `<option value="${escapeHtml(option.id)}" ${String(option.id) === String(selectedProductId) ? 'selected' : ''}>${escapeHtml(option.name)} · v zásobě ${escapeHtml(optionAvailable)} ks</option>` }).join('')}</select></label>` : ''}
             ${selectableBatches.length > 1 ? `<label class="coffee-correction-row"><span><strong>Kterou expiraci beru?</strong><small>Šarže rezervované pro pozdější přesun se zde nenabízejí</small></span><select class="coffee-correction-input" style="width:190px" data-food-batch-choice data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">${selectableBatches.map((batch) => `<option value="${escapeHtml(batch.batch_id || '')}" ${String(batch.batch_id || '') === String(selectedBatchId || '') ? 'selected' : ''}>${escapeHtml(batch.expiry_date ? formatFoodExpiryDateInput(batch.expiry_date) : 'bez expirace')} · volné ${escapeHtml(batch.available_quantity)} ks</option>`).join('')}</select></label>` : ''}
             ${shortage ? `<div class="coffee-rule-box"><strong>V zásobě chybí ${escapeHtml(shortage)} ks</strong>Pro tuto pozici lze připravit nejvýše ${escapeHtml(availableInVehicle)} ks vybraného produktu.${!planogramChange?.fullSwap && selectableOptions.length > 1 ? ' Zkontroluj dostupnou schválenou záměnu výše.' : ''}</div>` : ''}
             ${optionalMode ? '<div class="coffee-info-strip"><span>+</span><span><b>Systém tuto položku nenavrhuje.</b> Pokud ji chceš dobrat ze zásoby, nastav počet níže. U automatu ještě potvrdíš, kolik se skutečně vešlo.</span></div>' : ''}
@@ -15064,7 +15101,7 @@
       const capacityChanged = capacity !== storedCapacity
       const wasteTotal = draft.wasteItems.reduce((sum,item) => sum + Math.max(0,Number(item.quantity || 0)),0)
       const planogramChange = getFoodPlanogramChange(slot)
-      const insertProductOptions = getFoodSlotProductOptions(slot).filter((option) => (
+      const insertProductOptions = getFoodManualAlternativeOptions(detail, slot).filter((option) => (
         !planogramChange?.fullSwap
         || String(option.sku || '') === String(planogramChange.nextSku || '')
         || isFoodProductFamilyAlternative(option, planogramChange.nextProduct)
@@ -15135,7 +15172,7 @@
           ${missingQuantity || extraVehicleQuantity ? '' : `<div class="coffee-soft-actions single"><button class="coffee-soft-btn" type="button" data-food-action="machine-take-from-vehicle" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">+ Další ze zásoby</button></div>`}
           <div class="food-special-actions">
             <details class="food-special-action" ${partialExpiredWasteNeedsDate ? 'open' : ''}><summary><span class="food-special-action-summary">Expirace</span><small>${escapeHtml(verifiedExpiry ? formatFoodExpiryDateInput(verifiedExpiry) : 'Zkontrolovat')}</small></summary><div class="food-special-action-body">${isFoodExpiryTracked(product) ? `<div class="food-capacity-row"><span><strong>${partialExpiredWasteNeedsDate ? `Expirace zbývajících ${escapeHtml(sellableAfterWaste)} ks` : 'Nejbližší expirace uvnitř'}</strong><small>${partialExpiredWasteNeedsDate ? 'Povinné po částečném odpisu.' : 'Uprav jen tehdy, když evidence nesedí.'}</small></span><input class="coffee-correction-input" type="text" inputmode="numeric" maxlength="10" placeholder="DD.MM.RRRR" value="${escapeHtml(partialExpiredWasteNeedsDate ? '' : formatFoodExpiryDateInput(draft.existingExpiryDate || ''))}" data-food-field="existing-expiry" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}"></div>` : '<p>U tohoto produktu se expirace nesleduje.</p>'}</div></details>
-            <details class="food-special-action" ${draft.assortmentMismatch ? 'open' : ''}><summary><span class="food-special-action-summary">Záměna produktu</span><small>${draft.assortmentMismatch ? 'Upravuje se' : 'Volitelné'}</small></summary><div class="food-special-action-body"><div class="food-machine-optional-body"><label>Skutečnost<select data-food-field="assortment-mismatch" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}"><option value="">Produkt sedí s plánem</option><option value="yes" ${draft.assortmentMismatch ? 'selected' : ''}>Je tam jiný prodejný produkt</option></select></label>${draft.assortmentMismatch ? `<label>Co je uvnitř?<select data-food-field="existing-product" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}"><option value="">Vyber skutečný produkt</option>${getFoodSlotProductOptions(slot).map((option) => `<option value="${escapeHtml(option.id)}" ${String(option.id) === String(draft.existingProductId || '') ? 'selected' : ''}>${escapeHtml(option.name)}</option>`).join('')}</select></label><div class="attention-box"><strong>Zůstane jako řízený doprodej</strong><span>Plánovaný produkt se aktivuje po doprodání původních kusů.</span></div>` : ''}</div></div></details>
+            <details class="food-special-action" ${draft.assortmentMismatch ? 'open' : ''}><summary><span class="food-special-action-summary">Záměna produktu</span><small>${draft.assortmentMismatch ? 'Upravuje se' : 'Volitelné'}</small></summary><div class="food-special-action-body"><div class="food-machine-optional-body"><label>Skutečnost<select data-food-field="assortment-mismatch" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}"><option value="">Produkt sedí s plánem</option><option value="yes" ${draft.assortmentMismatch ? 'selected' : ''}>Je tam jiný prodejný produkt</option></select></label>${draft.assortmentMismatch ? `<label>Co je uvnitř?<select data-food-field="existing-product" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}"><option value="">Vyber skutečný produkt</option>${getFoodManualAlternativeOptions(detail, slot).map((option) => `<option value="${escapeHtml(option.id)}" ${String(option.id) === String(draft.existingProductId || '') ? 'selected' : ''}>${escapeHtml(option.name)}</option>`).join('')}</select></label><div class="attention-box"><strong>Zůstane jako řízený doprodej</strong><span>Plánovaný produkt se aktivuje po doprodání původních kusů.</span></div>` : ''}</div></div></details>
             <details class="food-special-action" ${draft.wasteItems.length ? 'open' : ''}><summary><span class="food-special-action-summary">Odpis / poškození</span><small>${draft.wasteItems.length ? `${escapeHtml(wasteTotal)} ks` : 'Volitelné'}</small></summary><div class="food-special-action-body"><button class="coffee-soft-btn" type="button" data-food-action="add-waste" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}">+ Přidat odpis</button>${draft.wasteItems.map((item,index) => `<div class="coffee-correction-row"><span><strong>${item.autoSuggested ? 'Navržený odpis' : `Odpis ${index + 1}`}</strong><small>${item.autoSuggested ? 'Předvyplněno z evidence · uprav jen pokud nesedí' : 'Vyber množství a důvod'}</small></span><span><input class="coffee-correction-input" style="width:62px" type="number" min="0" max="${escapeHtml(draft.actualBefore)}" value="${escapeHtml(item.quantity)}" data-food-waste-field="quantity" data-waste-index="${index}" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}"><select class="coffee-correction-input" style="width:130px" data-food-waste-field="reason" data-waste-index="${index}" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}"><option value="">Důvod</option><option value="expired" ${item.reason === 'expired' ? 'selected' : ''}>Prošlá expirace</option><option value="damaged" ${item.reason === 'damaged' ? 'selected' : ''}>Poškozené</option><option value="opened" ${item.reason === 'opened' ? 'selected' : ''}>Otevřené</option><option value="other" ${item.reason === 'other' ? 'selected' : ''}>Jiné</option></select></span></div>`).join('')}</div></details>
             <details class="food-special-action" ${capacityChanged ? 'open' : ''}><summary><span class="food-special-action-summary">Kapacita pozice</span><small>${escapeHtml(capacity)} ks</small></summary><div class="food-special-action-body"><div class="food-capacity-row"><span><strong>Kolik kusů se skutečně vejde?</strong><small>Změna se uloží do plánogramu a použije při dalších návštěvách.</small></span><span class="food-actual-stepper"><button type="button" data-food-action="adjust-capacity" data-delta="-1" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Snížit kapacitu pozice">−</button><input class="coffee-correction-input" type="number" inputmode="numeric" min="1" max="999" step="1" value="${escapeHtml(capacity)}" data-food-field="capacity" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Kapacita pozice"><button type="button" data-food-action="adjust-capacity" data-delta="1" data-stop-id="${escapeHtml(stop.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Zvýšit kapacitu pozice">+</button></span></div></div></details>
           </div>
@@ -17119,6 +17156,11 @@
     }
 
     function activateStockType(type, options = {}) {
+      if (isShiftClosed() && !['vehicle_unload', 'vehicle_writeoff'].includes(type)) {
+        openStockDetail('return')
+        showMessage('Směna je ukončená. Teď lze z vozidla vrátit prodejné zboží nebo odevzdat odpis.', 'info', { scroll: false })
+        return
+      }
       const nextManualLoad = Boolean(options.manualLoad)
       if (type === 'vehicle_load' && nextManualLoad && !state.allowAdditionalFreshLoad) {
         const completed = getTodayCompletedFreshLoad()
@@ -17981,32 +18023,34 @@
           }
         }
 
-        const productIds = [...new Set(slots.flatMap((slot) => getFoodSlotProductOptions(slot).map((product) => product.id)).filter(Boolean))]
+        const configuredProductIds = [...new Set(slots.flatMap((slot) => getFoodSlotProductOptions(slot).map((product) => product.id)).filter(Boolean))]
         const vehicleStock = {}
         const vehicleBatches = {}
-        if (productIds.length) {
-          const vehicleLocationId = await getRouteStockLocation({ stopId: stop.id })
-          const { data: balances, error: balancesError } = await supabase
-            .from('stock_location_balances')
-            .select('product_id, batch_id, quantity_on_hand, inventory_batches(lot_code, best_before_date, use_by_date)')
-            .eq('stock_location_id', vehicleLocationId)
-            .in('product_id', productIds)
-          if (balancesError) throw balancesError
-          for (const productId of productIds) {
-            const productBalances = (balances || [])
-              .filter((row) => String(row.product_id) === String(productId))
-            vehicleStock[String(productId)] = productBalances
-              .reduce((sum, row) => sum + Number(row.quantity_on_hand || 0), 0)
-            vehicleBatches[String(productId)] = productBalances
-              .filter((row) => Number(row.quantity_on_hand || 0) > 0)
-              .map((row) => ({
-                batch_id: row.batch_id || null,
-                quantity_on_hand: Number(row.quantity_on_hand || 0),
-                lot_code: row.inventory_batches?.lot_code || null,
-                expiry_date: row.inventory_batches?.use_by_date || row.inventory_batches?.best_before_date || null
-              }))
-              .sort((a, b) => String(a.expiry_date || '9999-12-31').localeCompare(String(b.expiry_date || '9999-12-31')) || Number(a.batch_id || Number.MAX_SAFE_INTEGER) - Number(b.batch_id || Number.MAX_SAFE_INTEGER))
-          }
+        const vehicleLocationId = await getRouteStockLocation({ stopId: stop.id })
+        const { data: balances, error: balancesError } = await supabase
+          .from('stock_location_balances')
+          .select('product_id, batch_id, quantity_on_hand, inventory_batches(lot_code, best_before_date, use_by_date)')
+          .eq('stock_location_id', vehicleLocationId)
+          .gt('quantity_on_hand', 0)
+        if (balancesError) throw balancesError
+        // Operátor musí umět zapsat skutečnou náhradu i tehdy, když ji vedení
+        // nepřidalo do allowed_substitutes. Proto při prvním otevření načítáme
+        // všechny reálně dostupné kusové produkty ve vozidle, ne jen plánogram.
+        const productIds = [...new Set([...configuredProductIds, ...(balances || []).map((row) => row.product_id)].filter(Boolean))]
+        for (const productId of productIds) {
+          const productBalances = (balances || [])
+            .filter((row) => String(row.product_id) === String(productId))
+          vehicleStock[String(productId)] = productBalances
+            .reduce((sum, row) => sum + Number(row.quantity_on_hand || 0), 0)
+          vehicleBatches[String(productId)] = productBalances
+            .filter((row) => Number(row.quantity_on_hand || 0) > 0)
+            .map((row) => ({
+              batch_id: row.batch_id || null,
+              quantity_on_hand: Number(row.quantity_on_hand || 0),
+              lot_code: row.inventory_batches?.lot_code || null,
+              expiry_date: row.inventory_batches?.use_by_date || row.inventory_batches?.best_before_date || null
+            }))
+            .sort((a, b) => String(a.expiry_date || '9999-12-31').localeCompare(String(b.expiry_date || '9999-12-31')) || Number(a.batch_id || Number.MAX_SAFE_INTEGER) - Number(b.batch_id || Number.MAX_SAFE_INTEGER))
         }
 
         state.routeFoodDetails[key] = {
@@ -24799,6 +24843,7 @@
         if (els.stockRequestDetails) els.stockRequestDetails.open = true
       }
       const handleStockHomeAction = (action) => {
+        if (action === 'return') return openStockDetail('return')
         if (action === 'prepared') return activateStockType('vehicle_load')
         if (action === 'fresh') return activateStockType('vehicle_load', { manualLoad: true })
         if (action === 'fresh-complete') {
@@ -25294,7 +25339,7 @@
         const suggestion = getFoodPickSuggestion(detail, stop.id, slot)
         const selectedProduct = productsById.get(String(draft.fillItems[0]?.productId || draft.selectedProductId || ''))
           || state.products.find((product) => String(product.sku || '') === String(slot.product_sku || ''))
-        const options = getFoodSlotProductOptions(slot).map((product) => ({
+        const options = getFoodManualAlternativeOptions(detail, slot).map((product) => ({
           id: product.id,
           sku: product.sku || '',
           name: product.name || product.sku || 'Produkt',
