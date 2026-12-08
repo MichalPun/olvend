@@ -5,7 +5,7 @@ import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
   normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, unknownDocumentDisposition, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
-import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
+import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeInstruction,normalizePdfBankStatement,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -234,8 +234,28 @@ const bankClassificationSchema = {
 
 const documentKindSchema = {
   type:'object',additionalProperties:false,
-  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','card_settlement','supporting_attachment','non_financial','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
+  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','bank_statement','card_settlement','supporting_attachment','non_financial','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
   required:['document_kind','reason','confidence']
+}
+
+const bankStatementTransactionSchema={
+  type:'object',additionalProperties:false,
+  properties:{
+    booked_on:{type:'string'},value_on:{type:['string','null']},amount:{type:'number'},currency:{type:'string'},
+    counterparty_name:{type:['string','null']},counterparty_account:{type:['string','null']},counterparty_bank_code:{type:['string','null']},
+    variable_symbol:{type:['string','null']},message:{type:['string','null']},booking_code:{type:['string','null']},
+    confidence:{type:'number',minimum:0,maximum:100}
+  },
+  required:['booked_on','value_on','amount','currency','counterparty_name','counterparty_account','counterparty_bank_code','variable_symbol','message','booking_code','confidence']
+}
+const bankStatementSchema={
+  type:'object',additionalProperties:false,
+  properties:{
+    statement_number:{type:['string','null']},account_id:{type:'string'},currency:{type:'string'},period_from:{type:'string'},period_to:{type:'string'},
+    opening_balance:{type:'number'},closing_balance:{type:'number'},transaction_count:{type:'integer'},confidence:{type:'number',minimum:0,maximum:100},
+    warnings:{type:'array',items:{type:'string'}},transactions:{type:'array',items:bankStatementTransactionSchema}
+  },
+  required:['statement_number','account_id','currency','period_from','period_to','opening_balance','closing_balance','transaction_count','confidence','warnings','transactions']
 }
 
 const paymentInstructionItemSchema = {
@@ -361,7 +381,7 @@ async function classifyDocumentKind(file:Blob,queue:any) {
   const deterministic=deterministicDocumentKind(queue)
   if(deterministic)return {document_kind:deterministic,reason:'Jednoznačný typ podle názvu, formátu nebo předmětu.',confidence:100,usage:{}}
   const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/octet-stream'
-  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = skutečný podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který obsahuje příjemce a platební údaje. supporting_attachment = výplatní pásky, mzdové listy a jiné přílohy, které pouze vysvětlují částky, ale samy nejsou příkazem k úhradě. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. non_financial = cenová nabídka, kalkulace, rozpočet nebo pouhá nabídka bez daňového dokladu. unknown = ostatní. Výplatní pásku nikdy neoznač jako payment_instruction, ani když obsahuje doplatek na účet. Cenovou nabídku nikdy neoznač jako invoice, ani když obsahuje dodavatele, položky, DPH a konečnou cenu. Nic neúčtuj ani nevytvářej platbu.'
+  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = skutečný podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který obsahuje příjemce a platební údaje. bank_statement = bankovní výpis z běžného účtu se zůstatky a jednotlivými příchozími a odchozími pohyby. supporting_attachment = výplatní pásky, mzdové listy a jiné přílohy, které pouze vysvětlují částky, ale samy nejsou příkazem k úhradě. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. non_financial = cenová nabídka, kalkulace, rozpočet nebo pouhá nabídka bez daňového dokladu. unknown = ostatní. Bankovní výpis z účtu nikdy nezaměň za card_settlement. Výplatní pásku nikdy neoznač jako payment_instruction, ani když obsahuje doplatek na účet. Cenovou nabídku nikdy neoznač jako invoice, ani když obsahuje dodavatele, položky, DPH a konečnou cenu. Nic neúčtuj ani nevytvářej platbu.'
   const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),documentKindSchema,'olvend_document_kind','Jsi bezpečný třídič českých finančních dokumentů. Rozlišuj fakturu od pouhého podkladu k úhradě.')
   return {...result.value,usage:result.usage,providerRequestId:result.providerRequestId,attempts:result.attempts}
 }
@@ -448,6 +468,13 @@ async function extractCardSettlement(file:Blob,queue:any){
   return {...result,settlement:value}
 }
 
+async function extractPdfBankStatement(file:Blob,queue:any){
+  const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/pdf'
+  const prompt='Vytěž bankovní výpis z běžného účtu. Vrať KAŽDÝ jednotlivý pohyb přesně jednou a ve stejném pořadí jako v PDF. Debetní/odchozí pohyb musí mít zápornou částku, kreditní/příchozí pohyb kladnou. Zůstatky nejsou transakce. booked_on je datum zaúčtování, value_on datum valuty. Číslo účtu, protistranu, kód banky, variabilní symbol, zprávu a kód operace opisuj doslova; chybějící údaje nech null. opening_balance a closing_balance opiš z rekapitulace a ověř, že opening_balance + součet všech podepsaných částek = closing_balance. transaction_count musí být počet vrácených pohybů. Pokud si nejsi jistý jediným řádkem nebo kontrola zůstatku nesouhlasí, přidej konkrétní warnings a sniž confidence. Nejde o karetní zúčtování Global Payments.'
+  const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),bankStatementSchema,'olvend_bank_statement','Jsi přesný pracovník importu bankovních výpisů. Nesmíš vynechat, sloučit ani domyslet jediný pohyb.')
+  return {...result,statement:await normalizePdfBankStatement(result.value,queue,bytes)}
+}
+
 async function storeCardSettlement(queue:any,extracted:any){
   const imported=await admin.rpc('finance_import_card_settlement_v1',{p_queue_id:queue.id,p_payload:extracted.settlement})
   if(imported.error)throw imported.error
@@ -493,8 +520,14 @@ async function storePaymentInstruction(queue:any,extracted:any) {
   return {document_kind:'payment_instruction',payment_instruction_id:instructionId,state:instruction.status,items:instruction.items.length,total_amount:instruction.total_amount,materialized}
 }
 
-async function importGpcStatement(file:Blob,queue:any) {
-  const parsed=await parseGpc(new Uint8Array(await file.arrayBuffer()),queue.file_name)
+async function importBankStatement(file:Blob,queue:any) {
+  let parsed:any,extracted:any=null
+  if(/\.gpc$/i.test(String(queue.file_name||'')) || /gpc/i.test(String(queue.mime_type||''))){
+    parsed=await parseGpc(new Uint8Array(await file.arrayBuffer()),queue.file_name)
+  }else{
+    extracted=await extractPdfBankStatement(file,queue)
+    parsed=extracted.statement
+  }
   for(let offset=0;offset<parsed.rows.length;offset+=125){
     const rpc=await admin.rpc('finance_import_gpc_transactions_v1',{p_rows:parsed.rows.slice(offset,offset+125),p_import_sha256:parsed.import_sha256,
       p_source_name:parsed.source_name,p_statement_count:parsed.statement_count,p_total_rows:parsed.rows.length,p_is_final:offset+125>=parsed.rows.length})
@@ -507,9 +540,13 @@ async function importGpcStatement(file:Blob,queue:any) {
   const cardMatched=await admin.rpc('finance_match_card_settlements_v1')
   if(cardMatched.error)throw cardMatched.error
   await admin.from('finance_document_intake_queue').update({document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,
-    status:'bank_imported',extraction_confidence:100,extracted_payload:{transaction_count:parsed.rows.length,statement_count:parsed.statement_count,reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data,card_settlements:cardMatched.data},
-    warnings:[],processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
-  return {document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,state:'bank_imported',transactions:parsed.rows.length,reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data}
+    status:'bank_imported',extraction_confidence:Number(parsed.confidence||100),extracted_payload:{transaction_count:parsed.rows.length,statement_count:parsed.statement_count,
+      statement_number:parsed.statement_number||null,account_id:parsed.account_id||null,currency:parsed.currency||null,opening_balance:parsed.opening_balance??null,
+      closing_balance:parsed.closing_balance??null,balance_difference:parsed.balance_difference??null,reconciliation:reconciled.data,
+      incoming_sales_reconciliation:incomingReconciled.data,card_settlements:cardMatched.data},
+    warnings:parsed.warnings||[],processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
+  return {result:{document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,state:'bank_imported',transactions:parsed.rows.length,
+    reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data},usage:extracted?.usage||{},providerRequestId:extracted?.providerRequestId||null,attempts:extracted?.attempts||0}
 }
 
 async function directoryContext() {
@@ -1029,7 +1066,10 @@ Deno.serve(async req => {
       result=await storeOffsetReview(queue,extracted)
       usage=extracted.usage||{};providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
     }else if(classified.document_kind==='bank_statement'){
-      result=await importGpcStatement(download.data,queue)
+      const imported=await importBankStatement(download.data,queue)
+      result=imported.result
+      usage={input_tokens:Number(usage.input_tokens||0)+Number(imported.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(imported.usage?.output_tokens||0)}
+      providerRequestId=imported.providerRequestId||providerRequestId;attempts+=Number(imported.attempts||0)
     }else if(classified.document_kind==='supporting_attachment'){
       result=await ignoreSupportingAttachment(queue,classified)
     }else if(classified.document_kind==='non_financial'){

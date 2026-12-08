@@ -313,6 +313,12 @@ function setWorkspace(view){
   document.querySelectorAll('[data-workspace]').forEach((item)=>item.classList.toggle('active',item.dataset.workspace===(inbox?'inbox':'invoices')))
   if(inbox)renderIntake();else renderTable()
 }
+function setInvoiceTab(tab){
+  activeTab=['all','open','new','approval','payment','paid','accounting'].includes(tab)?tab:'all'
+  selected.clear();setWorkspace('invoices')
+  document.querySelectorAll('[data-tab]').forEach((item)=>item.classList.toggle('active',item.dataset.tab===activeTab))
+  renderTable()
+}
 function missingSchema(error) { return /finance_received|schema cache|does not exist|could not find/i.test(String(error?.message || error || '')) }
 async function fetchAllInvoiceRows(){
   const pageSize=500,result=[]
@@ -348,7 +354,7 @@ async function updateInvoice(id,patch,successText){
   await load();setStatus(successText,'success')
 }
 
-document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => { activeTab = button.dataset.tab; document.querySelectorAll('[data-tab]').forEach((item) => item.classList.toggle('active',item === button)); selected.clear(); renderTable() }))
+document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => setInvoiceTab(button.dataset.tab)))
 document.querySelectorAll('[data-workspace]').forEach((button)=>button.addEventListener('click',()=>setWorkspace(button.dataset.workspace)))
 document.querySelectorAll('.sort-button').forEach((button)=>button.addEventListener('click',()=>{const key=button.dataset.sort;invoiceSort=invoiceSort.key===key?{key,direction:invoiceSort.direction==='asc'?'desc':'asc'}:{key,direction:'asc'};renderTable()}))
 document.querySelectorAll('[data-intake-tab]').forEach((button)=>button.addEventListener('click',()=>{activeIntakeTab=button.dataset.intakeTab;document.querySelectorAll('[data-intake-tab]').forEach((item)=>item.classList.toggle('active',item===button));renderIntake()}))
@@ -360,6 +366,7 @@ $('drawerClose').addEventListener('click',closeDrawer); $('drawerBackdrop').addE
 $('mappingProductClose').addEventListener('click',closeProductMappingModal);$('mappingProductCancel').addEventListener('click',closeProductMappingModal);$('mappingProductModal').addEventListener('click',(event)=>{if(event.target===$('mappingProductModal'))closeProductMappingModal()});$('mappingProductCreate').addEventListener('click',()=>createAndMapProduct().catch(error=>setStatus(error.message,'error')))
 $('intakeDrawerClose').addEventListener('click',closeIntakeDrawer);$('intakeDrawerBackdrop').addEventListener('click',(event)=>{if(event.target===$('intakeDrawerBackdrop'))closeIntakeDrawer()})
 $('openInboxBtn').addEventListener('click',()=>setWorkspace('inbox'))
+$('openApprovalInvoices').addEventListener('click',()=>setInvoiceTab('approval'))
 $('intakeIgnoreBtn').addEventListener('click',()=>reviewIntake('ignore').catch((error)=>setStatus(error.message,'error')));$('intakeReopenBtn').addEventListener('click',()=>reviewIntake('reopen').catch((error)=>setStatus(error.message,'error')));$('intakeAttachBtn').addEventListener('click',()=>reviewIntake('attach').catch((error)=>setStatus(error.message,'error')));$('intakeCreateBtn').addEventListener('click',()=>reviewIntake('create').catch((error)=>setStatus(error.message,'error')))
 $('drawerApprove').addEventListener('click',() => { if (!activeRow) return; const row=activeRow; closeDrawer(); updateInvoice(row.id,{status:'ready_for_payment',approved_at:new Date().toISOString()},`${row.internal_number} je připravena k platbě.`).catch((error)=>setStatus(error.message,'error')) })
 $('drawerReturn').addEventListener('click',() => { if (!activeRow) return; const row=activeRow; closeDrawer(); updateInvoice(row.id,{status:'rejected'},`${row.internal_number} byla vrácena k doplnění.`).catch((error)=>setStatus(error.message,'error')) })
@@ -368,7 +375,9 @@ $('moneyImportBtn').addEventListener('click',openMoneyImport);$('moneyImportClos
 $('approveBtn').addEventListener('click',async() => { const ids=[...selected];if(!ids.length)return;try{if(preview){rows.filter((row)=>selected.has(row.id)).forEach((row)=>{row.status='ready_for_payment'})}else{const {error}=await supabase.from('finance_received_invoices').update({status:'ready_for_payment',approved_at:new Date().toISOString(),updated_at:new Date().toISOString()}).in('id',ids);if(error)throw error;await load()}selected.clear();renderAll();setStatus(`${ids.length} doklady byly schváleny.`,'success')}catch(error){setStatus(error.message,'error')}})
 $('assignBtn').addEventListener('click',() => setStatus('Hromadné přiřazení bude navázané na seznam odpovědných osob.','success'))
 $('syncBtn').addEventListener('click',async()=>{const button=$('syncBtn'),original=button.innerHTML;button.disabled=true;button.innerHTML='<span class="agenda-tool-icon">…</span><span><b>Synchronizuji</b><small>Čekejte prosím</small></span>';setStatus('Načítám nové přílohy z fakturace@olmika.cz…');try{if(!preview)await mailApi('/finance/sync',{method:'POST',timeoutMs:120000});await load()}catch(error){setStatus(`Synchronizace se nezdařila: ${error.message}`,'error','Zkontrolujte napojení schránky')}finally{button.disabled=false;button.innerHTML=original}})
-const initialWorkspace=new URLSearchParams(location.search).get('view')==='inbox'?'inbox':'invoices'
+const query=new URLSearchParams(location.search),initialWorkspace=query.get('view')==='inbox'?'inbox':'invoices',initialInvoiceTab=query.get('tab')||'all'
+activeTab=['all','open','new','approval','payment','paid','accounting'].includes(initialInvoiceTab)?initialInvoiceTab:'all'
+document.querySelectorAll('[data-tab]').forEach((item)=>item.classList.toggle('active',item.dataset.tab===activeTab))
 setWorkspace(initialWorkspace)
 if (window.OlvendSidebar) { window.OlvendSidebar.initMobileNav($('mobileNavShell')); window.OlvendSidebar.setActive(initialWorkspace==='inbox'?'finance-inbox':'received-invoices') }
 if (preview) document.querySelectorAll('a[href="accountant-portal.html"]').forEach((link) => { link.href = 'accountant-portal.html?preview=1' })

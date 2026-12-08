@@ -90,18 +90,19 @@ function renderBank(){
   const q=$('bankSearchInput').value.trim().toLowerCase(),state=$('bankStateFilter').value
   const latestRow=bank[0],latestKey=latestRow?.source_file_sha256||latestRow?.statement_number||latestRow?.booked_on
   const isLatest=row=>(row.source_file_sha256||row.statement_number||row.booked_on)===latestKey
-  const allReviewRows=bank.filter(r=>['review','partial_review'].includes(r.workflow_state||r.match_state))
+  const unresolvedStates=['review','partial_review','waiting_document']
+  const allReviewRows=bank.filter(r=>unresolvedStates.includes(r.workflow_state||r.match_state))
   const reviewRows=allReviewRows.filter(isLatest)
   const missingInvoiceRows=bank.filter(r=>r.missing_document_candidate)
   const footerReviewRows=state==='review_all'?allReviewRows:reviewRows
   const rows=bank.filter(r=>{
     const workflow=r.workflow_state||r.match_state
-    const stateMatch=state==='all'||(state==='review_latest'&&['review','partial_review'].includes(workflow)&&isLatest(r))||(state==='review_all'&&['review','partial_review'].includes(workflow))||(state==='missing_invoice'&&r.missing_document_candidate)||(state==='matched'&&workflow==='matched')||(state==='income'&&workflow==='income')||state===workflow
+    const stateMatch=state==='all'||(state==='review_latest'&&unresolvedStates.includes(workflow)&&isLatest(r))||(state==='review_all'&&unresolvedStates.includes(workflow))||(state==='missing_invoice'&&r.missing_document_candidate)||(state==='matched'&&workflow==='matched')||(state==='income'&&workflow==='income')||state===workflow
     const text=`${r.counterparty_name||''} ${r.counterparty_account||''} ${r.variable_symbol||''} ${r.message||''}`.toLowerCase()
     return stateMatch&&(!q||text.includes(q))
   })
   $('bankRange').textContent=rows.length?`${date(rows[rows.length-1].booked_on)}–${date(rows[0].booked_on)}`:'—'
-  $('bankReviewCount').textContent=integer(reviewRows.length);$('bankReviewCount').hidden=!reviewRows.length
+  $('bankReviewCount').textContent=integer(allReviewRows.length);$('bankReviewCount').hidden=!allReviewRows.length
   $('bankVisibleCount').textContent=integer(rows.length)
   $('bankReviewFooterCount').textContent=integer(footerReviewRows.length)
   $('bankReviewAmount').textContent=currencySums(footerReviewRows,'remaining_to_match')
@@ -115,7 +116,7 @@ function renderBank(){
     const canMatch=['review','partial_review'].includes(workflow),canResolve=workflow==='review'
     const actions=canMatch?`<button class="btn small" type="button" data-match-bank="${Number(r.id)}">${workflow==='partial_review'?'Dopárovat':'Spárovat'}</button>${canResolve?`<button class="btn ghost small" type="button" data-resolve-bank="${Number(r.id)}">Jiné řešení</button>`:''}`:['resolved','waiting_document'].includes(workflow)?`<button class="btn ghost small" type="button" data-reopen-bank="${Number(r.id)}">Vrátit ke kontrole</button>`:''
     return `<tr class="${workflow==='review'?'bank-review-row':workflow==='partial_review'?'bank-review-row partial':''}"><td>${date(r.booked_on)}<span class="cell-sub">${integer(r.age_days||0)} dnů</span></td><td><span class="cell-main">${escapeHtml(r.counterparty_name||'—')}</span><span class="cell-sub">${escapeHtml([r.counterparty_account,r.counterparty_bank_code].filter(Boolean).join('/'))}</span></td><td><span class="cell-main">VS ${escapeHtml(r.variable_symbol||'—')}</span><span class="cell-sub">${escapeHtml(r.message||'Bez zprávy')}</span></td><td class="money" style="color:${Number(r.amount)<0?'#b42318':'#067647'}">${money(r.amount,r.currency)}${workflow==='partial_review'?`<span class="cell-sub">zbývá ${money(r.remaining_to_match,r.currency)}</span>`:''}</td><td>${targetMarkup}</td><td>${actions}</td></tr>`
-  }).join(''):`<tr><td colspan="6"><div class="empty">${state.startsWith('review')?'Žádné bankovní platby nyní nečekají na kontrolu.':'Pro zvolený filtr nejsou žádné pohyby.'}</div></td></tr>`
+  }).join(''):`<tr><td colspan="6"><div class="empty">${state.startsWith('review')?'Žádné nespárované platby ani platby čekající na doklad nejsou v tomto filtru.':'Pro zvolený filtr nejsou žádné pohyby.'}</div></td></tr>`
 }
 function renderCardSettlements(){
   const latest=cardSettlements[0],stateMap={ok:['Souhlasí','good'],warning:['Menší odchylka','warn'],critical:['Prověřit','bad'],unmapped:['Chybí vazba terminálu','warn'],pending:['Kontrola se dopočítává','info']}
@@ -300,7 +301,7 @@ async function load(){
       supabase.from('finance_liability_overview_v1').select('*').order('due_date',{ascending:false}),
       supabase.from('finance_payment_batches').select('*').order('requested_execution_date',{ascending:false}),
       supabase.from('finance_bank_transaction_overview_v2').select('*').eq('work_queue_scope','current').order('booked_on',{ascending:false}).order('id',{ascending:false}).limit(500),
-      supabase.from('finance_bank_transaction_overview_v2').select('*').eq('work_queue_scope','current').in('workflow_state',['review','partial_review']).order('booked_on',{ascending:false}).order('id',{ascending:false}),
+      supabase.from('finance_bank_transaction_overview_v2').select('*').eq('work_queue_scope','current').in('workflow_state',['review','partial_review','waiting_document']).order('booked_on',{ascending:false}).order('id',{ascending:false}),
       supabase.rpc('finance_paid_invoice_reconciliation_candidates_v4'),
       supabase.from('finance_received_invoice_overview_v1').select('id,internal_number,supplier_name,document_number,due_date,currency,total_amount,operational_remaining_amount,variable_symbol,bank_account,payment_status').gt('operational_remaining_amount',.009).order('due_date',{ascending:false}),
       supabase.from('finance_payment_instructions_v3').select('*').order('message_received_at',{ascending:false}).limit(250),
@@ -315,8 +316,9 @@ async function load(){
     const categories=[...new Set(liabilities.map(r=>r.category).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'cs'))
     $('categoryFilter').innerHTML='<option value="">Všechny kategorie</option>'+categories.map(x=>`<option>${escapeHtml(x)}</option>`).join('')
     const latestKey=bank[0]?.source_file_sha256||bank[0]?.statement_number||bank[0]?.booked_on
-    const latestReviewCount=bank.filter(row=>['review','partial_review'].includes(row.workflow_state||row.match_state)&&(row.source_file_sha256||row.statement_number||row.booked_on)===latestKey).length
-    renderAll();setStatus('Závazky a bankovní pohyby jsou aktuální.','success',`${integer(latestReviewCount)} plateb z posledního výpisu ke kontrole`)
+    const unresolved=bank.filter(row=>['review','partial_review','waiting_document'].includes(row.workflow_state||row.match_state))
+    const latestReviewCount=unresolved.filter(row=>(row.source_file_sha256||row.statement_number||row.booked_on)===latestKey).length
+    renderAll();setStatus('Závazky a bankovní pohyby jsou aktuální.','success',`${integer(unresolved.length)} nespárovaných nebo čekajících na doklad · ${integer(latestReviewCount)} z posledního výpisu`)
     const [settlementResult,terminalResult]=await Promise.allSettled([
       supabase.from('finance_card_settlement_overview_v1').select('*').order('settlement_date',{ascending:false}).limit(90),
       supabase.from('finance_card_terminal_control_v1').select('*').order('settlement_date',{ascending:false})
