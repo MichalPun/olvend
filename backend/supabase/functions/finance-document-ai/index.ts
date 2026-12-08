@@ -3,9 +3,9 @@ import { XMLParser } from 'https://esm.sh/fast-xml-parser@4.5.3'
 import * as XLSX from 'npm:xlsx@0.18.5'
 import {
   CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
-  normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, unknownDocumentDisposition, validateExtraction
+  normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, settlementPaymentState, unknownDocumentDisposition, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
-import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeInstruction,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
+import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeInstruction,normalizePdfBankStatement,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -129,7 +129,7 @@ function parseIsdoc(xml:string) {
     currency:xmlValue(invoice.ForeignCurrencyCode || invoice.DocumentCurrencyCode || invoice.CurrencyCode || invoice.LocalCurrencyCode) || 'CZK',
     exchange_rate:xmlNumber(invoice.CurrRate || invoice.ExchangeRate) ?? 1,
     net_amount:xmlNumber(monetary?.TaxExclusiveAmount),vat_amount:xmlNumber(taxTotal?.TaxAmount),
-    total_amount:xmlNumber(monetary?.PayableAmount || monetary?.TaxInclusiveAmount),
+    total_amount:xmlNumber(monetary?.TaxInclusiveAmount || monetary?.PayableAmount),amount_due:xmlNumber(monetary?.PayableAmount),
     bank_account:xmlValue(account?.ID),bank_code:xmlValue(account?.BankCode),iban:xmlValue(account?.IBAN),swift:xmlValue(account?.BIC || account?.SWIFT),
     variable_symbol:xmlValue(invoice.VariableSymbol || payment?.PaymentReference),payment_message:xmlValue(payment?.PaymentMessage),lines
   }
@@ -137,7 +137,7 @@ function parseIsdoc(xml:string) {
 
 function mergeExactDocument(ai:any,exact:any) {
   const merged={...ai}
-  for (const key of ['document_type','supplier_name','supplier_company_id','supplier_tax_id','document_number','issue_date','taxable_date','due_date','currency','exchange_rate','net_amount','vat_amount','total_amount','bank_account','bank_code','iban','swift','variable_symbol','payment_message']) {
+  for (const key of ['document_type','supplier_name','supplier_company_id','supplier_tax_id','document_number','issue_date','taxable_date','due_date','currency','exchange_rate','net_amount','vat_amount','total_amount','amount_due','bank_account','bank_code','iban','swift','variable_symbol','payment_message']) {
     if (exact[key] !== null && exact[key] !== undefined && exact[key] !== '') merged[key]=exact[key]
   }
   if (exact.lines?.length) merged.lines=exact.lines.map((line:any,index:number)=>({
@@ -196,7 +196,7 @@ const extractionSchema = {
     document_type: { type: 'string', enum: ['invoice','credit_note','advance_invoice','other'] },
     supplier_name: { type: 'string' }, supplier_company_id: { type: ['string','null'] }, supplier_tax_id: { type: ['string','null'] },
     document_number: { type: 'string' }, issue_date: { type: ['string','null'] }, taxable_date: { type: ['string','null'] }, due_date: { type: ['string','null'] },
-    currency: { type: 'string' }, exchange_rate: { type: 'number' }, net_amount: { type: 'number' }, vat_amount: { type: 'number' }, total_amount: { type: 'number' },
+    currency: { type: 'string' }, exchange_rate: { type: 'number' }, net_amount: { type: 'number' }, vat_amount: { type: 'number' }, total_amount: { type: 'number' }, amount_due:{type:'number'},
     bank_account: { type: ['string','null'] }, bank_code: { type: ['string','null'] }, iban: { type: ['string','null'] }, swift: { type: ['string','null'] },
     variable_symbol: { type: ['string','null'] }, payment_message: { type: ['string','null'] },
     category_key: { type: 'string', enum: CATEGORY_KEYS }, subcategory_key: { type: ['string','null'] },
@@ -206,7 +206,7 @@ const extractionSchema = {
     confidence: { type: 'number', minimum: 0, maximum: 100 }, warnings: { type: 'array', items: { type: 'string' } },
     lines: { type: 'array', items: lineSchema }
   },
-  required: ['document_type','supplier_name','supplier_company_id','supplier_tax_id','document_number','issue_date','taxable_date','due_date','currency','exchange_rate','net_amount','vat_amount','total_amount','bank_account','bank_code','iban','swift','variable_symbol','payment_message','category_key','subcategory_key','operational_summary','period_from','period_to','target_kind','target_hint','requires_physical_receipt','confidence','warnings','lines']
+  required: ['document_type','supplier_name','supplier_company_id','supplier_tax_id','document_number','issue_date','taxable_date','due_date','currency','exchange_rate','net_amount','vat_amount','total_amount','amount_due','bank_account','bank_code','iban','swift','variable_symbol','payment_message','category_key','subcategory_key','operational_summary','period_from','period_to','target_kind','target_hint','requires_physical_receipt','confidence','warnings','lines']
 }
 
 const bankClassificationSchema = {
@@ -234,8 +234,28 @@ const bankClassificationSchema = {
 
 const documentKindSchema = {
   type:'object',additionalProperties:false,
-  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','card_settlement','supporting_attachment','non_financial','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
+  properties:{document_kind:{type:'string',enum:['invoice','payment_instruction','bank_statement','card_settlement','supporting_attachment','non_financial','unknown']},reason:{type:'string'},confidence:{type:'number',minimum:0,maximum:100}},
   required:['document_kind','reason','confidence']
+}
+
+const bankStatementTransactionSchema={
+  type:'object',additionalProperties:false,
+  properties:{
+    booked_on:{type:'string'},value_on:{type:['string','null']},amount:{type:'number'},currency:{type:'string'},
+    counterparty_name:{type:['string','null']},counterparty_account:{type:['string','null']},counterparty_bank_code:{type:['string','null']},
+    variable_symbol:{type:['string','null']},message:{type:['string','null']},booking_code:{type:['string','null']},
+    confidence:{type:'number',minimum:0,maximum:100}
+  },
+  required:['booked_on','value_on','amount','currency','counterparty_name','counterparty_account','counterparty_bank_code','variable_symbol','message','booking_code','confidence']
+}
+const bankStatementSchema={
+  type:'object',additionalProperties:false,
+  properties:{
+    statement_number:{type:['string','null']},account_id:{type:'string'},currency:{type:'string'},period_from:{type:'string'},period_to:{type:'string'},
+    opening_balance:{type:'number'},closing_balance:{type:'number'},transaction_count:{type:'integer'},confidence:{type:'number',minimum:0,maximum:100},
+    warnings:{type:'array',items:{type:'string'}},transactions:{type:'array',items:bankStatementTransactionSchema}
+  },
+  required:['statement_number','account_id','currency','period_from','period_to','opening_balance','closing_balance','transaction_count','confidence','warnings','transactions']
 }
 
 const paymentInstructionItemSchema = {
@@ -361,7 +381,7 @@ async function classifyDocumentKind(file:Blob,queue:any) {
   const deterministic=deterministicDocumentKind(queue)
   if(deterministic)return {document_kind:deterministic,reason:'Jednoznačný typ podle názvu, formátu nebo předmětu.',confidence:100,usage:{}}
   const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/octet-stream'
-  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = skutečný podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který obsahuje příjemce a platební údaje. supporting_attachment = výplatní pásky, mzdové listy a jiné přílohy, které pouze vysvětlují částky, ale samy nejsou příkazem k úhradě. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. non_financial = cenová nabídka, kalkulace, rozpočet nebo pouhá nabídka bez daňového dokladu. unknown = ostatní. Výplatní pásku nikdy neoznač jako payment_instruction, ani když obsahuje doplatek na účet. Cenovou nabídku nikdy neoznač jako invoice, ani když obsahuje dodavatele, položky, DPH a konečnou cenu. Nic neúčtuj ani nevytvářej platbu.'
+  const prompt='Rozliš dokument. invoice = přijatá faktura/dobropis/zálohová faktura. payment_instruction = skutečný podklad k úhradě mezd, odvodů, sociálního či zdravotního pojištění, daně nebo DPH, který obsahuje příjemce a platební údaje. bank_statement = bankovní výpis z běžného účtu se zůstatky a jednotlivými příchozími a odchozími pohyby. supporting_attachment = výplatní pásky, mzdové listy a jiné přílohy, které pouze vysvětlují částky, ale samy nejsou příkazem k úhradě. card_settlement = denní výpis karetních transakcí/zúčtování poskytovatele jako Global Payments se souhrnem bruto, provizí a netto. non_financial = cenová nabídka, kalkulace, rozpočet nebo pouhá nabídka bez daňového dokladu. unknown = ostatní. Bankovní výpis z účtu nikdy nezaměň za card_settlement. Výplatní pásku nikdy neoznač jako payment_instruction, ani když obsahuje doplatek na účet. Cenovou nabídku nikdy neoznač jako invoice, ani když obsahuje dodavatele, položky, DPH a konečnou cenu. Nic neúčtuj ani nevytvářej platbu.'
   const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),documentKindSchema,'olvend_document_kind','Jsi bezpečný třídič českých finančních dokumentů. Rozlišuj fakturu od pouhého podkladu k úhradě.')
   return {...result.value,usage:result.usage,providerRequestId:result.providerRequestId,attempts:result.attempts}
 }
@@ -448,6 +468,13 @@ async function extractCardSettlement(file:Blob,queue:any){
   return {...result,settlement:value}
 }
 
+async function extractPdfBankStatement(file:Blob,queue:any){
+  const bytes=new Uint8Array(await file.arrayBuffer()),mime=queue.mime_type||file.type||'application/pdf'
+  const prompt='Vytěž bankovní výpis z běžného účtu. Vrať KAŽDÝ jednotlivý pohyb přesně jednou a ve stejném pořadí jako v PDF. Debetní/odchozí pohyb musí mít zápornou částku, kreditní/příchozí pohyb kladnou. Zůstatky nejsou transakce. booked_on je datum zaúčtování, value_on datum valuty. Číslo účtu, protistranu, kód banky, variabilní symbol, zprávu a kód operace opisuj doslova; chybějící údaje nech null. opening_balance a closing_balance opiš z rekapitulace a ověř, že opening_balance + součet všech podepsaných částek = closing_balance. transaction_count musí být počet vrácených pohybů. Pokud si nejsi jistý jediným řádkem nebo kontrola zůstatku nesouhlasí, přidej konkrétní warnings a sniž confidence. Nejde o karetní zúčtování Global Payments.'
+  const result=await openAiStructured(inputContent(bytes,mime,queue.file_name,prompt),bankStatementSchema,'olvend_bank_statement','Jsi přesný pracovník importu bankovních výpisů. Nesmíš vynechat, sloučit ani domyslet jediný pohyb.')
+  return {...result,statement:await normalizePdfBankStatement(result.value,queue,bytes)}
+}
+
 async function storeCardSettlement(queue:any,extracted:any){
   const imported=await admin.rpc('finance_import_card_settlement_v1',{p_queue_id:queue.id,p_payload:extracted.settlement})
   if(imported.error)throw imported.error
@@ -493,8 +520,14 @@ async function storePaymentInstruction(queue:any,extracted:any) {
   return {document_kind:'payment_instruction',payment_instruction_id:instructionId,state:instruction.status,items:instruction.items.length,total_amount:instruction.total_amount,materialized}
 }
 
-async function importGpcStatement(file:Blob,queue:any) {
-  const parsed=await parseGpc(new Uint8Array(await file.arrayBuffer()),queue.file_name)
+async function importBankStatement(file:Blob,queue:any) {
+  let parsed:any,extracted:any=null
+  if(/\.gpc$/i.test(String(queue.file_name||'')) || /gpc/i.test(String(queue.mime_type||''))){
+    parsed=await parseGpc(new Uint8Array(await file.arrayBuffer()),queue.file_name)
+  }else{
+    extracted=await extractPdfBankStatement(file,queue)
+    parsed=extracted.statement
+  }
   for(let offset=0;offset<parsed.rows.length;offset+=125){
     const rpc=await admin.rpc('finance_import_gpc_transactions_v1',{p_rows:parsed.rows.slice(offset,offset+125),p_import_sha256:parsed.import_sha256,
       p_source_name:parsed.source_name,p_statement_count:parsed.statement_count,p_total_rows:parsed.rows.length,p_is_final:offset+125>=parsed.rows.length})
@@ -507,9 +540,13 @@ async function importGpcStatement(file:Blob,queue:any) {
   const cardMatched=await admin.rpc('finance_match_card_settlements_v1')
   if(cardMatched.error)throw cardMatched.error
   await admin.from('finance_document_intake_queue').update({document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,
-    status:'bank_imported',extraction_confidence:100,extracted_payload:{transaction_count:parsed.rows.length,statement_count:parsed.statement_count,reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data,card_settlements:cardMatched.data},
-    warnings:[],processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
-  return {document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,state:'bank_imported',transactions:parsed.rows.length,reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data}
+    status:'bank_imported',extraction_confidence:Number(parsed.confidence||100),extracted_payload:{transaction_count:parsed.rows.length,statement_count:parsed.statement_count,
+      statement_number:parsed.statement_number||null,account_id:parsed.account_id||null,currency:parsed.currency||null,opening_balance:parsed.opening_balance??null,
+      closing_balance:parsed.closing_balance??null,balance_difference:parsed.balance_difference??null,reconciliation:reconciled.data,
+      incoming_sales_reconciliation:incomingReconciled.data,card_settlements:cardMatched.data},
+    warnings:parsed.warnings||[],processed_at:new Date().toISOString(),error_message:null}).eq('id',queue.id)
+  return {result:{document_kind:'bank_statement',bank_import_sha256:parsed.import_sha256,state:'bank_imported',transactions:parsed.rows.length,
+    reconciliation:reconciled.data,incoming_sales_reconciliation:incomingReconciled.data},usage:extracted?.usage||{},providerRequestId:extracted?.providerRequestId||null,attempts:extracted?.attempts||0}
 }
 
 async function directoryContext() {
@@ -552,7 +589,7 @@ async function extractDocument(file: Blob, queue: any, context: any) {
   let exactDocument:any=null
   const content: any[] = [{
     type:'input_text',
-    text:`Zpracuj přijatý provozní doklad firmy OLMIKA/OLVEND. Neprováděj účetní MD/D ani předkontace. Vrať pouze fakta z dokladu, provozní kategorii a návrh cíle. Nic si nevymýšlej; nečitelné nebo chybějící hodnoty nech null/prázdné a přidej varování. Kategorie a známý kontext: ${JSON.stringify(compactContext)}`
+    text:`Zpracuj přijatý provozní doklad firmy OLMIKA/OLVEND. Neprováděj účetní MD/D ani předkontace. Vrať pouze fakta z dokladu, provozní kategorii a návrh cíle. Nic si nevymýšlej; nečitelné nebo chybějící hodnoty nech null/prázdné a přidej varování. Rozliš zálohovou fakturu (advance_invoice) od konečného vyúčtování. total_amount je účetní celková částka dokladu před odečtením uhrazených záloh; amount_due je skutečná částka zbývající k úhradě po zálohách. U dokladu „JIŽ UHRAZENO / NEPLAŤTE“ vrať amount_due 0 a odečet zálohy zachovej jako zápornou položku. Kategorie a známý kontext: ${JSON.stringify(compactContext)}`
   }]
   if (/^image\//i.test(mime)) content.push({ type:'input_image', image_url:dataUrl(mime,bytes), detail:'high' })
   else if (/xml|isdoc|text/i.test(mime) || /\.(xml|isdoc)$/i.test(queue.file_name || '')) {
@@ -730,9 +767,13 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
   }
   const categoryDefinition=context.categories.find((row:any)=>row.category_key===applied.category_key)
   const documentType=applied.document_type || 'invoice'
+  const settlement=settlementPaymentState(applied)
   const isOrdinaryInvoice=documentType==='invoice'
   const requiresPhysicalReceipt=isOrdinaryInvoice && Boolean(applied.requires_physical_receipt || categoryDefinition?.requires_physical_receipt)
   const checks = validateExtraction(applied)
+  if(settlement.fully_settled)checks.warnings.push(settlement.settled_by_advance
+    ? 'Doklad je plně uhrazen použitou zálohou; do plateb se nezařadí.'
+    : 'Doklad uvádí nulovou částku k úhradě; do plateb se nezařadí.')
   if (checks.errors.some((message: string) => /nenulová částka/.test(message))) {
     throw new Error(checks.errors.join(' '))
   }
@@ -791,7 +832,8 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     extraction_confidence:applied.confidence, extraction_warnings:[...checks.errors,...checks.warnings],
     processing_state:'extracting', requires_physical_receipt:requiresPhysicalReceipt,
     duplicate_of_invoice_id:duplicates?.[0]?.id || null, ai_model:MODEL, ai_last_run_at:new Date().toISOString(), source_queue_id:queue.id,
-    status:'new', updated_at:new Date().toISOString()
+    status:'new', updated_at:new Date().toISOString(),
+    ...(settlement.fully_settled ? {payment_status:'paid',operational_remaining_amount:0,paid_at:safeDate(applied.issue_date),payment_evidence:settlement.settled_by_advance?'advance':'manual'} : {})
   }
   let { data: invoice, error } = await admin.from('finance_received_invoices').upsert(invoicePayload,{ onConflict:'source_provider,source_external_id' }).select('*').single()
   if (error) throw error
@@ -807,6 +849,36 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
       invoice_id:invoice.id,kind:'original',storage_bucket:'finance-private',storage_path:queue.storage_path,
       file_name:queue.file_name,mime_type:queue.mime_type,size_bytes:queue.size_bytes || 0,sha256:queue.sha256,immutable:true
     },{ onConflict:'invoice_id,sha256' })
+  }
+
+  if(settlement.settled_by_advance && settlement.advance_references.length){
+    let advanceQuery=admin.from('finance_received_invoices')
+      .select('id,internal_number,document_number,payment_status')
+      .eq('document_type','advance_invoice').in('document_number',settlement.advance_references)
+      .neq('payment_status','cancelled')
+    if(applied.supplier_company_id)advanceQuery=advanceQuery.eq('supplier_company_id',applied.supplier_company_id)
+    else advanceQuery=advanceQuery.ilike('supplier_name',applied.supplier_name)
+    const advanceResult=await advanceQuery
+    if(advanceResult.error)throw advanceResult.error
+    for(const advance of advanceResult.data || []){
+      const updatedAdvance=await admin.from('finance_received_invoices').update({
+        payment_status:'paid',operational_remaining_amount:0,paid_at:safeDate(applied.issue_date),payment_evidence:'advance',updated_at:new Date().toISOString()
+      }).eq('id',advance.id)
+      if(updatedAdvance.error)throw updatedAdvance.error
+      const linkId=`invoice:${advance.id}`
+      const existingLink=await admin.from('finance_document_links_v2').select('id').eq('invoice_id',invoice.id).eq('link_type','other').eq('link_id',linkId).maybeSingle()
+      if(existingLink.error)throw existingLink.error
+      if(!existingLink.data){
+        const insertedLink=await admin.from('finance_document_links_v2').insert({
+          invoice_id:invoice.id,link_type:'other',link_id:linkId,label:`Vyúčtováno zálohou ${advance.document_number}`,
+          source:'system',confidence:100,confirmed_at:new Date().toISOString(),
+          metadata:{relationship:'advance_settlement',advance_invoice_id:advance.id,advance_internal_number:advance.internal_number,advance_document_number:advance.document_number,amount:settlement.amount_due}
+        })
+        if(insertedLink.error)throw insertedLink.error
+        await admin.from('finance_invoice_events').insert({invoice_id:advance.id,event_type:'advance_settled_by_final_invoice',to_status:'paid',
+          note:`Záloha byla použita ve vyúčtování ${invoice.internal_number}.`,metadata:{settlement_invoice_id:invoice.id,settlement_internal_number:invoice.internal_number}})
+      }
+    }
   }
 
   const normalizedCompanyId=String(applied.supplier_company_id || '').replace(/\D/g,'')
@@ -1029,7 +1101,10 @@ Deno.serve(async req => {
       result=await storeOffsetReview(queue,extracted)
       usage=extracted.usage||{};providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
     }else if(classified.document_kind==='bank_statement'){
-      result=await importGpcStatement(download.data,queue)
+      const imported=await importBankStatement(download.data,queue)
+      result=imported.result
+      usage={input_tokens:Number(usage.input_tokens||0)+Number(imported.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(imported.usage?.output_tokens||0)}
+      providerRequestId=imported.providerRequestId||providerRequestId;attempts+=Number(imported.attempts||0)
     }else if(classified.document_kind==='supporting_attachment'){
       result=await ignoreSupportingAttachment(queue,classified)
     }else if(classified.document_kind==='non_financial'){

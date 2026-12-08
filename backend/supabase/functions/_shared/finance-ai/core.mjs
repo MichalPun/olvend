@@ -96,6 +96,7 @@ export function normalizeExtraction(input = {}) {
     net_amount: roundMoney(input.net_amount),
     vat_amount: roundMoney(input.vat_amount),
     total_amount: roundMoney(input.total_amount),
+    amount_due: input.amount_due == null ? null : Math.max(0, roundMoney(input.amount_due)),
     bank_account: input.bank_account || null,
     bank_code: input.bank_code || null,
     iban: input.iban || null,
@@ -114,6 +115,29 @@ export function normalizeExtraction(input = {}) {
     warnings: Array.isArray(input.warnings) ? input.warnings.map(String) : [],
     lines
   }
+}
+
+export function settlementPaymentState(doc = {}) {
+  const documentType = String(doc.document_type || 'invoice')
+  const totalAmount = Math.abs(roundMoney(doc.total_amount))
+  const lines = Array.isArray(doc.lines) ? doc.lines : []
+  const advanceLines = lines.filter(line => Number(line?.total_amount || 0) < 0 && /zaloh/.test(normalizeText(line?.description)))
+  const lineBalance = roundMoney(lines.reduce((sum, line) => sum + number(line?.total_amount), 0))
+  const evidenceText = normalizeText([
+    doc.operational_summary,
+    ...(Array.isArray(doc.warnings) ? doc.warnings : []),
+    ...lines.map(line => line?.description)
+  ].filter(Boolean).join(' '))
+  const explicitlySettled = /(k uhrade[^0-9]{0,20}0([,.]00)?|jiz uhrazen|neplatte)/.test(evidenceText)
+  const explicitAmountDue = doc.amount_due == null ? null : Math.max(0, roundMoney(doc.amount_due))
+  const derivedAdvanceSettlement = advanceLines.length > 0 && Math.abs(lineBalance) <= .02 && explicitlySettled
+  const amountDue = explicitAmountDue == null ? (derivedAdvanceSettlement ? 0 : totalAmount) : explicitAmountDue
+  const fullySettled = documentType === 'invoice' && amountDue <= .01 && explicitlySettled
+  const advanceReferences = [...new Set(advanceLines.flatMap(line => {
+    const text = String(line?.description || '')
+    return [...text.matchAll(/\b([A-Z]\d{6,})\b/gi)].map(match => String(match[1]).toUpperCase())
+  }))]
+  return { amount_due:amountDue, fully_settled:fullySettled, settled_by_advance:fullySettled && advanceLines.length > 0, advance_references:advanceReferences, line_balance:lineBalance }
 }
 
 export function validateExtraction(doc) {

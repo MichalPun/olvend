@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, parseCnbDailyRate, sameDocumentNumber, stateForPlan, unknownDocumentDisposition, validateExtraction } from './core.mjs'
+import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, parseCnbDailyRate, sameDocumentNumber, settlementPaymentState, stateForPlan, unknownDocumentDisposition, validateExtraction } from './core.mjs'
 
 test('normalizes and validates a balanced invoice', () => {
   const doc = normalizeExtraction({
@@ -15,6 +15,24 @@ test('normalizes and validates a balanced invoice', () => {
 test('detects header total mismatch', () => {
   const doc = normalizeExtraction({supplier_name:'X',document_number:'1',net_amount:100,vat_amount:21,total_amount:150})
   assert.match(validateExtraction(doc).errors.join(' '),/Nesedí součet/)
+})
+
+test('marks a final invoice fully settled by an applied advance', () => {
+  const doc = normalizeExtraction({
+    document_type:'invoice',supplier_name:'Simply Office',document_number:'12611423',net_amount:100,vat_amount:21,total_amount:121,amount_due:0,
+    operational_summary:'Záloha je plně započtena. K úhradě zbývá 0,00 Kč. JIŽ UHRAZENO – NEPLAŤTE.',
+    lines:[
+      {description:'Poplatek',quantity:1,net_amount:100,vat_amount:21,total_amount:121,confidence:100},
+      {description:'Uhrazená záloha, č. P152602877',quantity:1,net_amount:-121,vat_amount:0,total_amount:-121,confidence:100}
+    ]
+  })
+  assert.deepEqual(settlementPaymentState(doc),{amount_due:0,fully_settled:true,settled_by_advance:true,advance_references:['P152602877'],line_balance:0})
+})
+
+test('keeps an advance invoice open until settlement evidence arrives', () => {
+  const doc = normalizeExtraction({document_type:'advance_invoice',total_amount:121,amount_due:121,operational_summary:'K úhradě 121 Kč.'})
+  assert.equal(settlementPaymentState(doc).fully_settled,false)
+  assert.equal(settlementPaymentState(doc).amount_due,121)
 })
 
 test('applies a verified supplier rule', () => {

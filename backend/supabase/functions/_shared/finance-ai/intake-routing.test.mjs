@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeDocumentDate,normalizeInstruction,parseGpc} from './intake-routing.mjs'
+import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeDocumentDate,normalizeInstruction,normalizePdfBankStatement,parseGpc} from './intake-routing.mjs'
 
 assert.equal(deterministicDocumentKind({file_name:'Vypis_6544188002_EUR_2026_011.gpc'}),'bank_statement')
+assert.equal(deterministicDocumentKind({file_name:'Vypis_D_6544188002_CZK_2026_049.pdf',subject:'Výpis z účtu'}),'bank_statement')
 assert.equal(deterministicDocumentKind({file_name:'ISDOC-123.isdoc'}),'invoice')
 assert.equal(deterministicDocumentKind({file_name:'728650001_20261129_CZK.pdf'}),'card_settlement')
 assert.equal(deterministicDocumentKind({file_name:'001990216084.pdf',subject:'FW: [Global Payments] Faktury_dobropisy'}),'invoice')
@@ -63,5 +64,17 @@ assert.equal(parsed.rows[0].currency,'EUR')
 assert.equal(parsed.rows[0].variable_symbol,'123456')
 assert.equal(parsed.rows[0].booked_on,'2026-11-29')
 assert.equal(parsed.rows[0].message,'Platba za sluzby')
+
+const pdfParsed=await normalizePdfBankStatement({
+  statement_number:'049',account_id:'6544188002',currency:'CZK',opening_balance:1000,closing_balance:850,transaction_count:2,confidence:100,warnings:[],
+  transactions:[
+    {booked_on:'2026-12-01',value_on:'2026-12-01',amount:-200,currency:'CZK',counterparty_name:'Dodavatel',counterparty_account:'123456789',counterparty_bank_code:'0100',variable_symbol:'00123',message:'Faktura',booking_code:'1',confidence:100},
+    {booked_on:'2026-12-02',value_on:null,amount:50,currency:'CZK',counterparty_name:'Odběratel',counterparty_account:'987654321',counterparty_bank_code:'0300',variable_symbol:null,message:'Úhrada',booking_code:'2',confidence:100}
+  ]
+},{file_name:'Vypis_D_6544188002_CZK_2026_049.pdf'},new TextEncoder().encode('test-pdf'))
+assert.equal(pdfParsed.rows.length,2)
+assert.equal(pdfParsed.rows[0].amount,-200)
+assert.equal(pdfParsed.rows[0].variable_symbol,'123')
+assert.equal(pdfParsed.balance_difference,0)
 
 console.log('finance intake routing tests passed')

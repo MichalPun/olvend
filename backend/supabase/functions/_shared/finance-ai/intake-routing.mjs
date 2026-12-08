@@ -64,6 +64,8 @@ export function deterministicDocumentKind(queue = {}) {
   const name=compact(queue.file_name),subject=compact(queue.subject),mime=compact(queue.mime_type)
   const signal=`${name} ${subject}`
   if (/\.gpc$/.test(name) || /gpc/.test(mime)) return 'bank_statement'
+  if (/^vypis_d_\d+_(czk|eur)_\d{4}_\d{3}\.pdf$/.test(name)
+    || (/vypis z uctu|bankovni vypis/.test(subject) && /\.pdf$/.test(name))) return 'bank_statement'
   // Účetní posílá výplatní pásky ve stejném e-mailu jako hromadný příkaz.
   // Pásky jsou auditní příloha, nikdy samostatný platební podklad.
   const collapsedName=name.replace(/[^a-z0-9]+/g,'')
@@ -131,6 +133,46 @@ function gpcDate(value) {
 async function sha256Hex(bytes) {
   const digest=await crypto.subtle.digest('SHA-256',bytes)
   return [...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('')
+}
+
+export async function normalizePdfBankStatement(extracted = {}, queue = {}, bytes = new Uint8Array()) {
+  const raw=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes)
+  const sourceSha=await sha256Hex(raw)
+  const currency=String(extracted.currency||queue.file_name?.match(/_(CZK|EUR)_/i)?.[1]||'CZK').toUpperCase()
+  const accountId=String(extracted.account_id||'').replace(/\s/g,'').replace(/^0+/,'')||'0'
+  const statementNumber=String(extracted.statement_number||queue.file_name?.match(/_(\d{3})\.pdf$/i)?.[1]||'').trim()||null
+  const inputRows=Array.isArray(extracted.transactions)?extracted.transactions:[]
+  const warnings=Array.isArray(extracted.warnings)?extracted.warnings.map(String):[]
+  const rows=[]
+  for(let index=0;index<inputRows.length;index+=1){
+    const item=inputRows[index]||{},bookedOn=normalizeDocumentDate(item.booked_on),valueOn=normalizeDocumentDate(item.value_on)
+    const amount=Number(item.amount),itemCurrency=String(item.currency||currency).toUpperCase()
+    if(!bookedOn||!Number.isFinite(amount)||Math.abs(amount)<0.00001){
+      warnings.push(`Řádek ${index+1} nemá platné datum nebo částku.`)
+      continue
+    }
+    if(itemCurrency!==currency)warnings.push(`Řádek ${index+1} má měnu ${itemCurrency}, ale výpis je v ${currency}.`)
+    const sequence=index+1
+    const fingerprint=new TextEncoder().encode(`${accountId}|${sourceSha}|${sequence}|${bookedOn}|${amount}|${item.counterparty_account||''}|${item.variable_symbol||''}`)
+    rows.push({
+      account_id:accountId,external_id:await sha256Hex(fingerprint),booked_on:bookedOn,value_on:valueOn,amount,currency:itemCurrency,
+      counterparty_name:String(item.counterparty_name||'').trim()||null,counterparty_account:String(item.counterparty_account||'').replace(/\s/g,'').replace(/^0+/,'')||null,
+      counterparty_bank_code:String(item.counterparty_bank_code||'').replace(/\D/g,'').slice(0,4)||null,
+      variable_symbol:String(item.variable_symbol||'').replace(/\D/g,'').replace(/^0+/,'')||null,message:String(item.message||'').trim()||null,
+      statement_number:statementNumber,booking_code:String(item.booking_code||'').trim()||null,source_file_name:queue.file_name||'bank-statement.pdf',
+      source_file_sha256:sourceSha,source_sequence:sequence,import_sha256:sourceSha
+    })
+    if(Number(item.confidence||0)<99)warnings.push(`Řádek ${index+1} má jistotu pouze ${Number(item.confidence||0)} %.`)
+  }
+  const expectedCount=Number(extracted.transaction_count||0)
+  if(expectedCount&&expectedCount!==rows.length)warnings.push(`Výpis uvádí ${expectedCount} pohybů, bezpečně vytěženo bylo ${rows.length}.`)
+  const opening=Number(extracted.opening_balance),closing=Number(extracted.closing_balance),sum=rows.reduce((total,row)=>total+row.amount,0)
+  const balanceDifference=Number.isFinite(opening)&&Number.isFinite(closing)?Math.round((opening+sum-closing)*100)/100:null
+  if(balanceDifference!==null&&Math.abs(balanceDifference)>.02)warnings.push(`Kontrola zůstatku nesouhlasí o ${balanceDifference.toFixed(2)} ${currency}.`)
+  if(!rows.length)throw new Error('PDF bankovní výpis neobsahuje žádný bezpečně vytěžený pohyb.')
+  if(warnings.length)throw new Error(`PDF bankovní výpis vyžaduje kontrolu: ${warnings.join(' ')}`)
+  return {rows,import_sha256:sourceSha,statement_count:1,source_name:queue.file_name||'bank-statement.pdf',statement_number:statementNumber,
+    account_id:accountId,currency,opening_balance:opening,closing_balance:closing,balance_difference:balanceDifference,confidence:Number(extracted.confidence||0),warnings}
 }
 
 export async function parseGpc(bytes,fileName='statement.gpc') {
