@@ -176,23 +176,21 @@ function emptyBlock(id,text){
 
 function renderLive(data){
   resultRows=[]
-  const revenue=Number(data.revenue_net||0),issued=Number(data.issued_revenue_net||0),costs=Number(data.operational_costs||0)
-  const managementResult=Number(data.management_result||0),bankFlow=Number(data.bank_net_flow||0)
+  const revenue=Number(data.revenue_net||0),issued=Number(data.issued_revenue_net||0),totalRevenue=Number(data.total_revenue??revenue+issued),costs=Number(data.operational_costs||0)
+  const managementResult=Number(data.management_result??totalRevenue-costs),bankFlow=Number(data.bank_net_flow||0)
   const monthLabel=(value)=>new Intl.DateTimeFormat('cs-CZ',{month:'short'}).format(new Date(`${String(value).slice(0,10)}T12:00:00`)).replace('.','')
   const performance=(data.performance||[]).map((row)=>[monthLabel(row[0]),Number(row[1]||0)/1000,Number(row[2]||0)/1000,Number(row[3]||0)/1000])
-  const previousRevenue=performance.length>1?performance[performance.length-2][1]*1000:0
-  const change=previousRevenue?((revenue-previousRevenue)/Math.abs(previousRevenue))*100:null
-  $('trendRevenue').textContent=change==null?'Telemetrie':`${change>=0?'+':''}${change.toLocaleString('cs-CZ',{maximumFractionDigits:1})} %`
-  $('trendRevenue').className=`trend ${change==null?'info':change>=0?'good':'warn'}`
-  $('trendGross').textContent='Vystavené';$('trendGross').className='trend info'
+  $('trendRevenue').textContent='Automaty';$('trendRevenue').className='trend info'
+  $('trendGross').textContent='Fakturace';$('trendGross').className='trend info'
   $('trendOpex').textContent='Money + faktury';$('trendOpex').className='trend warn'
   $('resultTrend').textContent='Orientační';$('resultTrend').className=`trend ${managementResult>=0?'good':'warn'}`
-  $('trendCash').textContent='Bankovní výpis';$('trendCash').className=`trend ${bankFlow>=0?'good':'warn'}`
+  const bankPeriodCount=Number(data.bank_period_transaction_count||0),lastBankDate=data.bank_last_booked_on||null
+  $('trendCash').textContent=bankPeriodCount?'Bankovní výpis':'Výpis chybí';$('trendCash').className=`trend ${bankPeriodCount?(bankFlow>=0?'good':'warn'):'bad'}`
   $('sheetFileName').textContent=`OLVEND_provozni_pohled_${$('periodSelect').value}.xlsx`;$('sheetStatus').innerHTML='<span class="status-dot"></span>Živá provozní data'
   $('metricRevenue').textContent=money(revenue);$('metricRevenueNote').textContent=`${integer(data.telemetry_event_count)} telemetrických záznamů · bez odhadovaných cen`
-  $('metricGrossProfit').textContent=money(issued);$('metricMarginNote').textContent=`${integer(data.issued_document_count)} dokladů · kontrolní údaj, nepřičítá se znovu`
-  $('metricOpex').textContent=money(costs);$('metricOperatingResult').textContent=money(managementResult);$('metricResultNote').textContent='Telemetrické tržby − přijaté faktury − ostatní závazky'
-  $('metricCash').textContent=money(bankFlow);$('resultVsPlan').textContent='Bez MD/D · provozní pohled'
+  $('metricGrossProfit').textContent=money(issued);$('metricMarginNote').textContent=`${integer(data.issued_document_count)} faktur · započteno do provozního salda`
+  $('metricOpex').textContent=money(costs);$('metricOperatingResult').textContent=money(managementResult);$('metricResultNote').textContent='Automaty + vystavené faktury − přijaté faktury − ostatní závazky'
+  $('metricCash').textContent=bankPeriodCount?money(bankFlow):'—';$('metricCashNote').textContent=bankPeriodCount?`${integer(bankPeriodCount)} pohybů ve zvoleném období`:`Poslední pohyb ${lastBankDate?new Intl.DateTimeFormat('cs-CZ').format(new Date(`${lastBankDate}T12:00:00`)):'není načten'} · nahraj aktuální výpis`;$('resultVsPlan').textContent='Bez MD/D · provozní pohled'
   $('costPeriodBadge').textContent=new Intl.DateTimeFormat('cs-CZ',{month:'long'}).format(new Date(`${$('periodSelect').value}-01T12:00:00`)).replace(/^./,c=>c.toUpperCase())
   $('metricOpen').textContent=money(data.open_amount);$('metricOpenNote').textContent=`${integer(data.open_count)} otevřených faktur a závazků`
   $('metricOverdue').textContent=money(data.overdue_amount);$('metricOverdueNote').textContent=`${integer(data.overdue_count)} dokladů po splatnosti`
@@ -202,11 +200,14 @@ function renderLive(data){
   if(performance.length)renderPerformanceChart(performance);else emptyBlock('performanceChart','Pro vybrané období nejsou dostupné telemetrické tržby.')
   renderBridge([
     ['Tržby z automatů',revenue,'total'],
+    ['Vystavené faktury',issued,'total'],
     ['Přijaté faktury',-Number(data.invoice_cost_net||0),'negative'],
     ['Ostatní závazky',-Number(data.liability_cost||0),'negative'],
-    ['Manažerské saldo',managementResult,'result'],
+    ['Provozní saldo',managementResult,'result'],
   ])
-  const bankRows=(data.bank_flow||[]).map((row)=>[monthLabel(row[0]),Number(row[1]||0)/1000])
+  const selectedPeriod=$('periodSelect').value
+  const bankRows=(data.bank_flow||[]).filter((row)=>bankPeriodCount||String(row[0]).slice(0,7)!==selectedPeriod).map((row)=>[monthLabel(row[0]),Number(row[1]||0)/1000])
+  $('cashflowPeriodBadge').textContent=`${integer(bankRows.length)} měsíců`
   if(bankRows.length)renderCashflow(bankRows);else emptyBlock('cashflowChart','Bankovní výpis zatím nemá data pro zvolené období.')
   const attention=[]
   if(Number(data.duplicate_order_warning_count||0))attention.push(['Možná duplicitní platba',`${integer(data.duplicate_order_warning_count)} faktury v příkazu`,'Na faktuře už je plná bankovní úhrada; příkaz je potřeba před odesláním prověřit.','bad'])
@@ -214,13 +215,14 @@ function renderLive(data){
   if(Number(data.ordered_count||0))attention.push(['Čeká na banku',`${integer(data.ordered_count)} dokladů`,'Příkaz existuje, ale úhrada zatím není potvrzená výpisem.','info'])
   attention.push(['Účetní stav','Oddělený','Tento pohled neobsahuje MD/D ani nenahrazuje zaúčtování v Money S3.','good'])
   renderAttention(attention)
-  const ytdCosts=Number(data.invoice_cost_ytd||0)+Number(data.liability_cost_ytd||0),ytdResult=Number(data.revenue_ytd||0)-ytdCosts
+  const ytdCosts=Number(data.invoice_cost_ytd||0)+Number(data.liability_cost_ytd||0),totalRevenueYtd=Number(data.total_revenue_ytd??(data.revenue_ytd||0)),ytdResult=totalRevenueYtd-ytdCosts
   const liveRows=[
-    ['Tržby z automatů','group',revenue,Number(data.revenue_ytd||0)],
-    ['Vystavené doklady (kontrola)','detail',issued,null],
+    ['Provozní výnosy celkem','group',totalRevenue,totalRevenueYtd],
+    ['Tržby z automatů','detail',revenue,Number(data.revenue_ytd||0)],
+    ['Vystavené faktury','detail',issued,Number(data.issued_revenue_ytd||0)],
     ['Přijaté faktury','detail',-Number(data.invoice_cost_net||0),-Number(data.invoice_cost_ytd||0)],
     ['Ostatní závazky','detail',-Number(data.liability_cost||0),-Number(data.liability_cost_ytd||0)],
-    ['Manažerské saldo','result',managementResult,ytdResult],
+    ['Provozní saldo','result',managementResult,ytdResult],
   ]
   $('resultTableBody').innerHTML=liveRows.map((row,index)=>`<tr class="${row[1]}"><td class="row-index">${index+1}</td><td class="sticky-label"><span class="sheet-row-label">${row[1]==='detail'?'<i></i>':''}${escapeHtml(row[0])}</span></td><td class="money">—</td><td class="money">${money(row[2])}</td><td class="money">—</td><td class="money">—</td><td class="money">${row[3]==null?'—':money(row[3])}</td><td class="money">—</td><td class="money">—</td></tr>`).join('')
   const liveCosts=[['Přijaté faktury bez DPH',Number(data.invoice_cost_net||0)],['Ostatní závazky',Number(data.liability_cost||0)]].filter((row)=>row[1]>.01)
@@ -261,13 +263,13 @@ async function load(){
   try{
     const period=$('periodSelect').value
     const [{data,error},mailbox,aiResult]=await Promise.all([
-      supabase.rpc('get_finance_dashboard_v2',{p_month:`${period}-01`}),
+      supabase.rpc('get_finance_dashboard_v3',{p_month:`${period}-01`}),
       financeMailboxStatus().catch((error)=>({account:null,stats:{statuses:{}},unavailable:true,api_error:error.message})),
       supabase.functions.invoke('finance-document-ai',{body:{action:'health'}}).catch(()=>({data:null,error:true}))
     ])
     if(error)throw error
     renderLive({ ...(data || {}), mailbox, ai:aiResult?.data || null })
-    setStatus('Finanční přehled je aktuální.','success','Závazky živě · výsledovka čeká na datové propojení')
+    setStatus('Finanční přehled je aktuální.','success','Automaty + fakturace + závazky · banka podle posledního výpisu')
   }catch(error){
     console.error(error);renderLive({})
     setStatus(missingSchema(error)?'Databázové závazkové jádro zatím není nasazené.':`Přehled se nepodařilo načíst: ${error.message}`,'error','Ukázková čísla se v ostrém provozu nezobrazují')
