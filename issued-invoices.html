@@ -1212,8 +1212,7 @@
       return data?.session?.access_token || null
     }
     function loadSalesSeries() {
-      if (salesSeriesSettingsCache) return salesSeriesSettingsCache
-      const saved = safeJson(localStorage.getItem(SALES_SERIES_KEY), {}) || {}
+      const saved = salesSeriesSettingsCache || safeJson(localStorage.getItem(SALES_SERIES_KEY), {}) || {}
       return Object.fromEntries(Object.entries(DEFAULT_SALES_SERIES).map(([type, defaults]) => {
         const custom = saved[type] || {}
         return [type, {
@@ -2595,8 +2594,8 @@
       const year = new Date(issuedValue).getFullYear().toString().slice(-2)
       const base = Number(config.nextNumber || 1)
       if (!row?.id) {
-        const count = documents.filter((item) => item.document_type === type && item.status !== 'cancelled' && new Date(item.issued_at || item.created_at || Date.now()).getFullYear().toString().slice(-2) === year).length
-        return `${config.prefix}${year}-${String(base + count).padStart(config.padding, '0')}`
+        const lastSequence = documents.filter((item) => item.document_type === type && new Date(item.issued_at || item.created_at || Date.now()).getFullYear().toString().slice(-2) === year).reduce((max, item) => Math.max(max, parseSeriesSequence(extractSeriesNumber(item.note), config, year) ?? (base - 1)), base - 1)
+        return `${config.prefix}${year}-${String(lastSequence + 1).padStart(config.padding, '0')}`
       }
       const before = documents.filter((item) => item.document_type === type && item.status !== 'cancelled' && Number(item.id || 0) < Number(row.id || 0) && new Date(item.issued_at || item.created_at || Date.now()).getFullYear().toString().slice(-2) === year).length
       return `${config.prefix}${year}-${String(base + before).padStart(config.padding, '0')}`
@@ -2618,7 +2617,6 @@
         .from('sales_documents')
         .select('id, note')
         .eq('document_type', type)
-        .neq('status', 'cancelled')
         .gte('issued_at', `${fullYear}-01-01T00:00:00`)
         .lt('issued_at', `${fullYear + 1}-01-01T00:00:00`)
       if (error) throw error
@@ -3251,6 +3249,14 @@
       updateLineTotals()
       setTimeout(() => invoiceLines.querySelector(`[data-invoice-line="${CSS.escape(key)}"] [data-line-product-search]`)?.focus(), 0)
     }
+    function syncTaxableSupplyDate() {
+      const advance = documentType.value === 'advance_invoice'
+      taxableSupplyDate.required = !advance
+      taxableSupplyDate.disabled = advance
+      taxableSupplyDate.closest('.field').hidden = advance
+      if (advance) taxableSupplyDate.value = ''
+      else if (!taxableSupplyDate.value) taxableSupplyDate.value = issuedDate.value
+    }
     function openInvoiceModal(row = null, options = {}) {
       const isCopy = options.mode === 'copy'
       currentDocumentId = isCopy ? null : (row?.id || null)
@@ -3266,6 +3272,7 @@
       const originalIssuedDate = row?.issued_at ? String(row.issued_at).slice(0, 10) : ''
       issuedDate.value = isCopy ? todayIso() : (originalIssuedDate || todayIso())
       taxableSupplyDate.value = isCopy ? issuedDate.value : (meta.taxableSupplyDate || issuedDate.value)
+      syncTaxableSupplyDate()
       const customer = customerByName(customerName.value)
       const defaultDueDays = Number(customer?.defaultDueDays ?? 14)
       const copiedDueDays = isCopy ? daysBetweenIso(originalIssuedDate, meta.dueDate) : null
@@ -3945,7 +3952,7 @@
                 <h1>${escapeHtml(documentTypeMeta(row.document_type).label)} ${escapeHtml(number)}</h1>
                 <div class="doc-meta">
                   <div>Datum vystavení: <strong>${escapeHtml(formatDate(row.issued_at))}</strong></div>
-                  <div>DUZP: <strong>${escapeHtml(formatDate(meta.taxableSupplyDate || row.issued_at))}</strong></div>
+                  ${row.document_type === 'advance_invoice' ? '' : `<div>DUZP: <strong>${escapeHtml(formatDate(meta.taxableSupplyDate || row.issued_at))}</strong></div>`}
                   <div>Splatnost: <strong>${escapeHtml(formatDate(meta.dueDate))}</strong></div>
                   <div>Měna: <strong>${escapeHtml(currency)}</strong></div>
                   <div>Variabilní symbol: <strong>${escapeHtml(meta.variableSymbol || '')}</strong></div>
@@ -4109,7 +4116,7 @@
         doc.text(line, pageWidth - margin, headerTop + 8 + (index * 3.4), { align: 'right' })
       })
       const metaRows = [
-        [`Datum vystavení: ${formatDate(row.issued_at)}`, `DUZP: ${formatDate(meta.taxableSupplyDate || row.issued_at)}`, `Splatnost: ${formatDate(meta.dueDate)}`],
+        [`Datum vystavení: ${formatDate(row.issued_at)}`, row.document_type === 'advance_invoice' ? '' : `DUZP: ${formatDate(meta.taxableSupplyDate || row.issued_at)}`, `Splatnost: ${formatDate(meta.dueDate)}`],
         [`Měna: ${currency}`, `Variabilní symbol: ${meta.variableSymbol || ''}`, `Účet: ${payment.account || ''}`]
       ]
       if (meta.customerOrderNumber) metaRows.push([`Objednávka: ${meta.customerOrderNumber}`])
@@ -4923,7 +4930,7 @@
       const meta = {
         customer,
         dueDate: dueDate.value || null,
-        taxableSupplyDate: taxableSupplyDate.value || issuedDate.value || todayIso(),
+        taxableSupplyDate: documentType.value === 'advance_invoice' ? null : (taxableSupplyDate.value || issuedDate.value || todayIso()),
         currency: invoiceCurrency.value || 'CZK',
         vatMode,
         vatModeLabel: vatModeMeta(vatMode).label,
@@ -5126,9 +5133,14 @@
     closeInvoiceModalBtn.addEventListener('click', closeInvoiceModal)
     cancelInvoiceBtn.addEventListener('click', closeInvoiceModal)
     addLineBtn.addEventListener('click', () => addInvoiceLine())
-    documentType.addEventListener('change', updateLineTotals)
+    documentType.addEventListener('change', () => {
+      const previousDefault = variableSymbolFromSeries(documentNumberPreview.textContent)
+      if (!currentDocumentId && variableSymbol.value.trim() === previousDefault) variableSymbol.value = ''
+      syncTaxableSupplyDate()
+      updateLineTotals()
+    })
     issuedDate.addEventListener('change', () => {
-      if (!taxableSupplyDate.value) taxableSupplyDate.value = issuedDate.value
+      syncTaxableSupplyDate()
       if (!dueDate.value) dueDate.value = addDaysIso(issuedDate.value, 14)
       updateLineTotals()
     })
