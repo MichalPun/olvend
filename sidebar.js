@@ -460,10 +460,12 @@
           children: [
             { key: "finance-overview", href: "finance.html", label: "Přehled" },
             { key: "received-invoices", href: "received-invoices.html", label: "Přijaté faktury" },
-            { key: "liabilities", href: "liabilities.html", label: "Platby a závazky" },
-            { key: "sales-invoices", href: "issued-invoices.html", label: "Vystavené" },
+            { key: "finance-inbox", href: "received-invoices.html?view=inbox", label: "Doklady z e-mailu" },
+            { key: "sales-invoices", href: "issued-invoices.html", label: "Vystavené faktury" },
+            { key: "bank-unmatched", href: "liabilities.html?tab=bank&state=review_all", label: "Nespárované platby" },
+            { key: "liabilities", href: "liabilities.html", label: "Závazky a příkazy" },
             { key: "budget", href: "budget.html", label: "Rozpočet" },
-            { key: "accountant-portal", href: "accountant-portal.html", label: "Účetní" }
+            { key: "accountant-portal", href: "accountant-portal.html", label: "Předání účetní" }
           ]
         },
         {

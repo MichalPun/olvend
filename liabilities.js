@@ -17,7 +17,8 @@ const instructionStateMap={needs_review:['Ke kontrole','warn'],ready:['Připrave
 const recurringStateMap={expected:['Očekáváno','info'],document_missing:['Chybí doklad','bad'],matched:['Spárováno s fakturou','good'],confirmed:['Založeno v závazcích','violet'],paid:['Uhrazeno','good'],skipped:['Přeskočeno',''],cancelled:['Zrušeno','']}
 const recurringTypeLabels={loan_installment:'Splátka úvěru',leasing:'Leasing',rent:'Nájem',insurance:'Pojištění',subscription:'Předplatné',energy_advance:'Záloha na energie',service_contract:'Servisní smlouva',tax:'Daň',other:'Ostatní'}
 const recurringFrequencyLabels={monthly:'Měsíčně',quarterly:'Čtvrtletně',semiannual:'Pololetně',annual:'Ročně',custom_months:'Vlastní interval'}
-let liabilities=[],orders=[],bank=[],bankCandidates=[],invoiceTargets=[],instructions=[],instructionItems=[],cardSettlements=[],cardTerminals=[],recurringCommitments=[],recurringOccurrences=[],financeCategories=[],activeTab='liabilities',activeBankRow=null,activeInstruction=null,activeRecurring=null,importState={file:null,parsed:null,sha:null}
+const query=new URLSearchParams(location.search),requestedTab=query.get('tab'),allowedTabs=['liabilities','instructions','orders','bank']
+let liabilities=[],orders=[],bank=[],bankCandidates=[],invoiceTargets=[],instructions=[],instructionItems=[],cardSettlements=[],cardTerminals=[],recurringCommitments=[],recurringOccurrences=[],financeCategories=[],activeTab=allowedTabs.includes(requestedTab)?requestedTab:'liabilities',activeBankRow=null,activeInstruction=null,activeRecurring=null,importState={file:null,parsed:null,sha:null}
 
 const normalizedDigits=value=>String(value||'').replace(/\D/g,'').replace(/^0+/,'')
 const accountKey=value=>{const parts=String(value||'').split('/');return `${normalizedDigits(parts[0].split('-').pop())}/${normalizedDigits(parts[1])}`}
@@ -349,5 +350,8 @@ $('recurringBody').addEventListener('click',event=>{const edit=event.target.clos
 $('recurringOccurrenceBody').addEventListener('click',event=>{const skip=event.target.closest('[data-skip-recurring]');if(skip)skipRecurring(Number(skip.dataset.skipRecurring))})
 $('importBtn').addEventListener('click',openImport);$('importClose').addEventListener('click',closeImport);$('importCancel').addEventListener('click',closeImport);$('xmlFile').addEventListener('change',previewFile);$('importRun').addEventListener('click',runImport);$('importModal').addEventListener('click',e=>{if(e.target===$('importModal'))closeImport()})
 $('financeUploadBtn').addEventListener('click',()=>$('financeUpload').click());$('financeUpload').addEventListener('change',event=>uploadFinanceFiles(event.target.files))
-if(window.OlvendSidebar){window.OlvendSidebar.initMobileNav($('mobileNavShell'));window.OlvendSidebar.setActive('liabilities')}
+if(activeTab==='bank'&&query.get('state'))$('bankStateFilter').value=query.get('state')
+document.querySelectorAll('[data-finance-section]').forEach((item)=>item.classList.toggle('active',item.dataset.financeSection===(activeTab==='bank'?'bank':'liabilities')))
+showActiveTab()
+if(window.OlvendSidebar){window.OlvendSidebar.initMobileNav($('mobileNavShell'));window.OlvendSidebar.setActive(activeTab==='bank'?'bank-unmatched':'liabilities')}
 load()
