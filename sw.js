@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v323-fresh-load-minimum';
+const CACHE_NAME = 'olvend-v324-food-stock-bagette-guard';
 const APP_SHELL = [
   './',
   './index.html',

@@ -13837,7 +13837,16 @@
       const listAllowed = familyAllowed || slot?.substitution_policy === 'approved_list'
       const skus = [slot?.primary_product_sku, slot?.product_sku, slot?.pending_product_sku, slot?.planned_product_sku, ...(familyAllowed ? slot?._familyAlternativeSkus || [] : [])]
       const allowed = String(slot?.allowed_substitutes || '')
-      if (listAllowed) for (const match of allowed.matchAll(/SKU\s*([A-Za-z0-9_-]+)/gi)) skus.push(match[1])
+      const approvedSkus = [...allowed.matchAll(/SKU\s*([A-Za-z0-9_-]+)/gi)].map((match) => match[1])
+      if (listAllowed) approvedSkus.forEach((sku) => skus.push(sku))
+      // U baget je centrální schválený seznam jediný zdroj pravdy. Starý
+      // fyzický nebo rozpracovaný produkt na pozici se nesmí vrátit mezi
+      // možnosti doplnění, pokud do skupiny baget nepatří.
+      if (normalizeText(slot?.product_family) === 'bagety' && approvedSkus.length) {
+        return [...new Set(approvedSkus)]
+          .map((sku) => state.products.find((product) => String(product.sku || '') === String(sku)))
+          .filter((product) => product && product.active !== false)
+      }
       const familyLabel = normalizeText([slot?.product_family, slot?.product_name, slot?.planned_product_name].filter(Boolean).join(' '))
       if (familyAllowed && familyLabel.includes('nestea')) {
         state.products
@@ -13865,6 +13874,9 @@
 
     function getFoodManualAlternativeOptions(detail, slot) {
       const standard = getFoodSlotProductOptions(slot)
+      // Bagetu lze nahradit pouze jinou schválenou bagetou. Obecná nouzová
+      // nabídka kusového zboží z auta je pro tuto rodinu záměrně vypnutá.
+      if (normalizeText(slot?.product_family) === 'bagety') return standard
       const availableIds = new Set(Object.entries(detail?.vehicleStock || {})
         .filter(([, quantity]) => Number(quantity || 0) > 0)
         .map(([productId]) => String(productId)))
@@ -19567,17 +19579,36 @@
         if (!(await stockReferenceAlreadyApplied(adjustmentReference))) {
           const operatorName = [state.employee?.name, state.employee?.surname].filter(Boolean).join(' ') || state.employee?.full_name || state.employee?.id || 'neurčen'
           const adjustmentNote = `Inventurní odchylka při návštěvě · pozice ${slot.slot_code} · evidence ${systemCurrentQuantity} ks · fyzicky ${actualBefore} ks · rozdíl ${stockDifference > 0 ? '+' : ''}${stockDifference} ks · operátor ${operatorName}`
+          const fillReferencePrefix = `route_visit_${detail.visitId}_food_slot_${slot.id}_fill_`
+          const { data: alreadyAppliedFills, error: appliedFillError } = stockDifference < 0
+            ? await supabase.from('stock_movements_v13').select('id').like('reference_id', `${fillReferencePrefix}%`).limit(1)
+            : { data: [], error: null }
+          if (appliedFillError) throw appliedFillError
+          const availableMachineQuantity = stockDifference < 0
+            ? (await getBalanceRecords(machineLocationId, adjustmentProduct.id))
+              .reduce((sum, record) => sum + Math.max(0, Number(record.quantity_on_hand || 0)), 0)
+            : 0
+          // Fyzický stav je autoritativní, ale korekce nesmí vyrábět záporný
+          // sklad automatu. Při opakování po částečně uloženém doplnění se
+          // nesmí znovu odečíst právě vložené kusy.
+          const negativeCorrectionQuantity = getNegativeStockCorrectionQuantity(
+            stockDifference,
+            availableMachineQuantity,
+            Boolean(alreadyAppliedFills?.length)
+          )
           const adjustmentMovements = stockDifference < 0
-            ? await moveStockPreservingBatches({
-                productId: adjustmentProduct.id,
-                quantity: Math.abs(stockDifference),
-                fromStockLocationId: machineLocationId,
-                toStockLocationId: null,
-                movementType: 'adjustment',
-                referenceId: adjustmentReference,
-                note: adjustmentNote,
-                allowNegative: true
-              })
+            ? negativeCorrectionQuantity > 0
+              ? await moveStockPreservingBatches({
+                  productId: adjustmentProduct.id,
+                  quantity: negativeCorrectionQuantity,
+                  fromStockLocationId: machineLocationId,
+                  toStockLocationId: null,
+                  movementType: 'adjustment',
+                  referenceId: adjustmentReference,
+                  note: adjustmentNote,
+                  allowNegative: false
+                })
+              : []
             : [{
                 product_id: adjustmentProduct.id,
                 batch_id: null,
@@ -19590,7 +19621,7 @@
                 created_by: state.employee?.id || null,
                 note: adjustmentNote
               }]
-          await applyStockMovementsAtomically(adjustmentMovements)
+          if (adjustmentMovements.length) await applyStockMovementsAtomically(adjustmentMovements)
         }
       }
 
@@ -23413,6 +23444,12 @@
         batch_code: record.inventory_batches?.lot_code || null,
         expiry_date: record.inventory_batches?.use_by_date || record.inventory_batches?.best_before_date || null
       })).sort((a, b) => String(a.expiry_date || '9999-12-31').localeCompare(String(b.expiry_date || '9999-12-31')) || Number(a.batch_id || Number.MAX_SAFE_INTEGER) - Number(b.batch_id || Number.MAX_SAFE_INTEGER))
+    }
+
+    function getNegativeStockCorrectionQuantity(stockDifference, availableQuantity, fillAlreadyApplied = false) {
+      const difference = Number(stockDifference || 0)
+      if (difference >= 0 || fillAlreadyApplied) return 0
+      return Math.max(0, Math.min(Math.abs(difference), Math.max(0, Number(availableQuantity || 0))))
     }
 
     async function moveStockPreservingBatches({ productId, quantity, fromStockLocationId, toStockLocationId, movementType, referenceId, note, allowNegative = false, selectedBatchId = null, selectedExpiryDate = null, selectedExpiryOnly = false }) {
