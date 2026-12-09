@@ -1,8 +1,9 @@
-const CACHE_NAME = 'olvend-v323-food-stock-bagette-guard';
+const CACHE_NAME = 'olvend-v324-food-stock-bagette-guard';
 const APP_SHELL = [
   './',
   './index.html',
   './mobile.html',
+  './fresh-load-recommendation-core.mjs?v=20261209-fresh-load-minimum-v1',
   './route-time-core.mjs?v=20261127-route-time-v1',
   './mobile-route-completion.js?v=20261130-completion-refill-v3',
   './mobile-coffee-visit.js?v=20261021-coffee-visit-v1',
