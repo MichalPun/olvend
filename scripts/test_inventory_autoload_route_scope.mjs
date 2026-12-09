@@ -103,6 +103,8 @@ assert.match(migration, /product_sku = v_matcha_product\.sku/)
 assert.match(migration, /where id = 213/)
 assert.match(migration, /delete from public\.mobile_stock_request_items/)
 assert.match(migration, /where id = 8365/)
+assert.match(migration, /3 kg potřeba trasy \+ 2 kg provozní rezerva − 4 kg v autě = 1 kg/)
+assert.match(migration, /request_id = 728[\s\S]*product_id = v_matcha_product\.id/)
 assert.match(migration, /Hotový nápoj % nelze uložit do surovinového zásobníku/)
 
 console.log('OK: nakládka blokuje hotové nápoje a kávové suroviny mimo kávovou trasu')
