@@ -13833,22 +13833,30 @@
     }
 
     function getFoodSlotProductOptions(slot) {
-      const familyAllowed = ['same_family', 'operator_choice'].includes(slot?.substitution_policy)
-      const listAllowed = familyAllowed || slot?.substitution_policy === 'approved_list'
-      const skus = [slot?.primary_product_sku, slot?.product_sku, slot?.pending_product_sku, slot?.planned_product_sku, ...(familyAllowed ? slot?._familyAlternativeSkus || [] : [])]
+      const policy = String(slot?.substitution_policy || 'exact')
+      const familyAllowed = ['same_family', 'operator_choice'].includes(policy)
+      const primarySku = slot?.primary_product_sku || slot?.product_sku
+      const configuredSkus = [primarySku, slot?.product_sku, slot?.pending_product_sku, slot?.planned_product_sku]
       const allowed = String(slot?.allowed_substitutes || '')
       const approvedSkus = [...allowed.matchAll(/SKU\s*([A-Za-z0-9_-]+)/gi)].map((match) => match[1])
-      if (listAllowed) approvedSkus.forEach((sku) => skus.push(sku))
-      // U baget je centrální schválený seznam jediný zdroj pravdy. Starý
-      // fyzický nebo rozpracovaný produkt na pozici se nesmí vrátit mezi
-      // možnosti doplnění, pokud do skupiny baget nepatří.
-      if (normalizeText(slot?.product_family) === 'bagety' && approvedSkus.length) {
-        return [...new Set(approvedSkus)]
-          .map((sku) => state.products.find((product) => String(product.sku || '') === String(sku)))
-          .filter((product) => product && product.active !== false)
+      const resolveProducts = (skus) => [...new Set(skus.filter(Boolean))]
+        .map((sku) => state.products.find((product) => String(product.sku || '') === String(sku)))
+        .filter((product) => product && product.active !== false)
+
+      // Schválený seznam je uzavřený pro každou rodinu, nejen pro bagety.
+      // Starý fyzický, pending ani planned produkt nesmí rozšířit nabídku,
+      // pokud není hlavním produktem nebo výslovně schválenou náhradou.
+      if (policy === 'approved_list') {
+        return resolveProducts([primarySku, ...approvedSkus])
       }
+
+      if (!familyAllowed) return resolveProducts(configuredSkus)
+
+      const skus = policy === 'same_family'
+        ? [primarySku, ...approvedSkus, ...(slot?._familyAlternativeSkus || [])]
+        : [...configuredSkus, ...approvedSkus, ...(slot?._familyAlternativeSkus || [])]
       const familyLabel = normalizeText([slot?.product_family, slot?.product_name, slot?.planned_product_name].filter(Boolean).join(' '))
-      if (familyAllowed && familyLabel.includes('nestea')) {
+      if (familyLabel.includes('nestea')) {
         state.products
           .filter((product) => product.active !== false && normalizeText(product.name).includes('nestea'))
           .forEach((product) => skus.push(product.sku))
@@ -13856,27 +13864,25 @@
       const primaryProduct = state.products.find((product) => String(product.sku || '') === String(slot?.primary_product_sku || slot?.product_sku || ''))
       const isAtmSlot = [slot?.product_name, slot?.planned_product_name, primaryProduct?.name]
         .some((name) => normalizeText(name).startsWith('atm'))
-      if (familyAllowed && isAtmSlot) {
+      if (isAtmSlot) {
         state.products
           .filter((product) => product.active !== false && normalizeText(product.name).startsWith('atm'))
           .forEach((product) => skus.push(product.sku))
       }
       const configuredFamily = String(slot?.product_family || getFoodProductFamily(primaryProduct) || '').trim()
-      if (familyAllowed && configuredFamily) {
+      if (configuredFamily) {
         state.products
           .filter((product) => product.active !== false && getFoodProductFamily(product) === configuredFamily)
           .forEach((product) => skus.push(product.sku))
       }
-      return [...new Set(skus.filter(Boolean))]
-        .map((sku) => state.products.find((product) => String(product.sku || '') === String(sku)))
-        .filter(Boolean)
+      return resolveProducts(skus)
     }
 
     function getFoodManualAlternativeOptions(detail, slot) {
       const standard = getFoodSlotProductOptions(slot)
-      // Bagetu lze nahradit pouze jinou schválenou bagetou. Obecná nouzová
-      // nabídka kusového zboží z auta je pro tuto rodinu záměrně vypnutá.
-      if (normalizeText(slot?.product_family) === 'bagety') return standard
+      // Zásoba auta nikdy nesmí obejít schválený seznam ani rodinu produktu.
+      // Volný výběr je možný pouze na pozici výslovně nastavené operator_choice.
+      if (String(slot?.substitution_policy || 'exact') !== 'operator_choice') return standard
       const availableIds = new Set(Object.entries(detail?.vehicleStock || {})
         .filter(([, quantity]) => Number(quantity || 0) > 0)
         .map(([productId]) => String(productId)))
