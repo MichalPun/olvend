@@ -11,6 +11,7 @@ const extract = name => {
 const context = vm.createContext({
   normalizeText: value => String(value).toLowerCase(),
   formatQuantityValue: (qty, unit) => `${qty} ${unit}`,
+  assertAutoLoadProductAllowedForSelectedRoute: () => {},
   autoLoadManualOverrides: new Map(),
   autoLoadRows: [],
 })

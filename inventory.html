@@ -5379,6 +5379,41 @@
         'hot_drink'
       ].includes(category) || ['water_product', 'hot_drink'].includes(kind))
     }
+    function isAutoLoadCoffeeSupplyProduct(product) {
+      const category = normalizeText(product?.product_category || '')
+      const usageType = normalizeText(product?.usage_type || '')
+      return ['ingredient', 'consumable', 'service_material'].includes(category)
+        || usageType === 'recipe_consumption'
+    }
+    function getSelectedAutoLoadMachineIds() {
+      const route = getSelectedAutoLoadRoute()
+      if (!route) return []
+      const routeStops = Array.isArray(route.route_plan_stops) ? route.route_plan_stops : []
+      const extraMachineIds = Array.isArray(route.route_payload?.picking_extra_machine_ids)
+        ? route.route_payload.picking_extra_machine_ids
+        : []
+      return [...new Set([
+        ...routeStops.map((stop) => stop.machine_id),
+        ...extraMachineIds
+      ].filter(Boolean).map(String))]
+    }
+    function selectedAutoLoadRouteHasCoffeeMachine() {
+      if (autoLoadCoffeeProductIds.size > 0) return true
+      return getSelectedAutoLoadMachineIds().some((machineId) => {
+        const machine = machines.find((item) => String(item.id) === String(machineId))
+        const machineType = normalizeText(machine?.machine_type || '')
+        return machineType === 'coffee' || machineType.includes('kav')
+      })
+    }
+    function assertAutoLoadProductAllowedForSelectedRoute(product, quantity = 1) {
+      if (Number(quantity || 0) <= 0.0001) return
+      if (!isAutoLoadProductCandidate(product)) {
+        throw new Error(`${product?.name || 'Produkt'} není skladová položka pro nakládku. Hotový nápoj z tlačítka automatu nelze vychystat jako surovinu.`)
+      }
+      if (isAutoLoadCoffeeSupplyProduct(product) && !selectedAutoLoadRouteHasCoffeeMachine()) {
+        throw new Error(`${product?.name || 'Kávovou surovinu'} nelze přidat: vybraná trasa neobsahuje žádný kávový automat.`)
+      }
+    }
     function getAutoLoadDefaultStaleDays(product) {
       const category = product?.product_category || ''
       const kind = getProductKind(product)
@@ -5390,7 +5425,13 @@
     }
     function getAutoLoadDefaultProfile(product) {
       const profile = getAutoLoadProfile(product.id)
-      return profile || {
+      if (profile) {
+        return {
+          ...profile,
+          active: isAutoLoadProductCandidate(product) && profile.active !== false
+        }
+      }
+      return {
         product_id: product.id,
         active: isAutoLoadProductCandidate(product),
         min_trip_usage_ratio: 0.667,
@@ -5593,7 +5634,7 @@
         .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))[0] || null
     }
     function shouldIncludeAutoLoadProduct(product) {
-      if (product?.active === false) return false
+      if (!isAutoLoadProductCandidate(product)) return false
       const name = normalizeText(product?.name || '')
       const category = normalizeText(product?.product_category || '')
       if (category === 'food_ready' || name.includes('baget') || name.includes('strips')) return false
@@ -5791,7 +5832,7 @@
         const name = normalizeText(sale.product_name || '')
         const directProduct = productsV13.find((candidate) => sku && normalizeText(candidate.sku || '') === sku)
           || productsV13.find((candidate) => normalizeText(candidate.name || '') === name)
-        if (directProduct) {
+        if (directProduct && isAutoLoadProductCandidate(directProduct)) {
           addConfirmedSale(sale.machine_id, directProduct.id, sale.source_event_at, confirmedVendQuantity)
         }
         ;(machineRecipeItems || [])
@@ -5942,6 +5983,9 @@
         const product = productsV13.find((candidate) => sku && normalizeText(candidate.sku || '') === sku)
           || productsV13.find((candidate) => normalizeText(candidate.name || '') === normalizeText(productName))
         if (!product) return
+        // Tlačítka kávovaru jsou v některých starších planogramech zrcadlená
+        // mezi sloty. Hotový nápoj ale není fyzická skladová položka ani surovina.
+        if (!isAutoLoadProductCandidate(product)) return
         if (item.capacity_quantity != null) autoLoadCoffeeProductIds.add(String(product.id))
         if ((productChanged || (item.capacity_quantity == null && getAutoLoadFlavorGroup(product))) && !isAutoLoadApprovedFlavorChange(item, product)) autoLoadExactProductIds.add(String(product.id))
         const sourceUnit = item.unit || product.base_unit
@@ -6513,6 +6557,7 @@
       if (!warehouseLocation) throw new Error('Sklad nemá skladovou lokaci.')
       return productsV13
         .filter(shouldIncludeAutoLoadProduct)
+        .filter((product) => !isAutoLoadCoffeeSupplyProduct(product) || selectedAutoLoadRouteHasCoffeeMachine())
         .filter(matchesAutoLoadScope)
         .filter(isAutoLoadGroupRepresentative)
         .map((groupProduct) => {
@@ -6832,6 +6877,7 @@
       const row = autoLoadRows.find((item) => String(item.product?.id) === String(productId))
       if (!row) throw new Error('Upravovanou položku už v návrhu nemám. Přepočítej vychystání.')
       const quantity = normalizeAutoLoadApprovedQuantity(row.product, input.value)
+      assertAutoLoadProductAllowedForSelectedRoute(row.product, quantity)
       const added = Boolean(row.manualAdded)
       autoLoadManualOverrides.set(String(productId), { quantity, added })
       applyAutoLoadManualQuantity(row, quantity, { added })
@@ -6855,6 +6901,7 @@
       return row
     }
     function buildManualAutoLoadRow(product, quantity) {
+      assertAutoLoadProductAllowedForSelectedRoute(product, quantity)
       const vehicleId = Number(autoLoadVehicle?.value || 0)
       const warehouseId = Number(autoLoadWarehouse?.value || 0)
       const vehicleLocation = getVehicleStockLocationByVehicleId(vehicleId)
@@ -6934,6 +6981,8 @@
       const currentValue = autoLoadManualProduct.value
       const products = productsV13
         .filter((product) => product.active !== false)
+        .filter(isAutoLoadProductCandidate)
+        .filter((product) => !isAutoLoadCoffeeSupplyProduct(product) || selectedAutoLoadRouteHasCoffeeMachine())
         .sort((a, b) => normalizeText(a.name || '').localeCompare(normalizeText(b.name || ''), 'cs'))
       autoLoadManualProduct.innerHTML = `<option value="">Vyber produkt</option>${products.map((product) => `<option value="${escapeHtml(product.id)}">${escapeHtml(product.name || 'Produkt')}${product.sku ? ` · SKU ${escapeHtml(product.sku)}` : ''} · ${escapeHtml(product.base_unit || 'ks')}</option>`).join('')}`
       if (products.some((product) => String(product.id) === String(currentValue))) autoLoadManualProduct.value = currentValue
@@ -7029,6 +7078,7 @@
       syncAutoLoadApprovedInputs()
       const rows = autoLoadRows.filter((row) => row.approvedQty > 0)
       if (!rows.length) throw new Error('Není tu žádná položka k vychystání.')
+      rows.forEach((row) => assertAutoLoadProductAllowedForSelectedRoute(row.product, row.approvedQty))
       const vehicleId = Number(autoLoadVehicle?.value || 0)
       const warehouseId = Number(autoLoadWarehouse?.value || 0)
       const employeeId = autoLoadEmployee?.value || ''
