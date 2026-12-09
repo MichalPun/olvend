@@ -97,8 +97,16 @@ begin
 
   select id into v_order_id
   from public.purchase_orders
-  where supplier_id = v_supplier_id and external_order_number = v_external_number
-  order by id desc
+  where supplier_id = v_supplier_id
+    and (
+      external_order_number = v_external_number
+      or (
+        external_order_number is null
+        and status <> 'cancelled'
+        and note ilike '%' || v_external_number || '%'
+      )
+    )
+  order by (external_order_number = v_external_number) desc, id desc
   limit 1
   for update;
 
