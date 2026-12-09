@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v322-stock-return-substitute';
+const CACHE_NAME = 'olvend-v323-food-stock-bagette-guard';
 const APP_SHELL = [
   './',
   './index.html',
