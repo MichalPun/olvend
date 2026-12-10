@@ -17,7 +17,8 @@ create table if not exists public.payroll_employee_self_service_submissions (
   reviewed_by uuid references public.employees(id) on delete set null,
   review_note text,
   created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  updated_by uuid references public.employees(id) on delete set null
 );
 
 create unique index if not exists payroll_employee_self_service_open_uidx

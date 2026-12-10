@@ -51,6 +51,7 @@ assert.match(v25, /bank_account_masked/)
 assert.match(v25, /status in \('draft','submitted','approved','rejected'\)/)
 assert.match(v26, /v_profile\.bank_code/)
 assert.match(v26, /\{"bank_code":"evidováno"\}/)
+assert.match(v26, /add column if not exists updated_by uuid/)
 
 for (const id of ['cardsBody', 'profileDialog', 'contractDialog', 'taxDialog', 'documentDialog', 'contractList', 'documentList', 'historyList']) {
   assert.match(html, new RegExp(`id="${id}"`))
