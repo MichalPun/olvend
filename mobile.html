@@ -10179,8 +10179,15 @@
       return state.approvalDocuments.find((item) => String(item.id) === String(step?.document_id))
     }
 
-    function approvalSignedBundleForCase(caseId) {
-      return state.approvalDocuments.find((item) => String(item.case_id) === String(caseId) && item.document_kind === 'signed_bundle')
+    function approvalSignedDocumentForCase(caseId) {
+      const candidates = state.approvalDocuments
+        .filter((item) => String(item.case_id) === String(caseId) && ['signed_bundle', 'signed_snapshot'].includes(item.document_kind))
+        .sort((a, b) => {
+          if (a.document_kind === 'signed_bundle' && b.document_kind !== 'signed_bundle') return -1
+          if (b.document_kind === 'signed_bundle' && a.document_kind !== 'signed_bundle') return 1
+          return new Date(b.created_at || 0) - new Date(a.created_at || 0)
+        })
+      return candidates[0]
     }
 
     function approvalTypeLabel(type) {
@@ -10209,9 +10216,8 @@
       const signedPayrollHtml = signed.map((document) => `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(document.title)}</h3><p>${escapeHtml(signingDocumentTypeLabel(document.document_type))} · podepsáno ${escapeHtml(new Date(document.signed_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status" style="color:#067647;background:#ecfdf3">Podepsáno</span></div><button class="secondary-btn" type="button" data-mobile-signed-document="${escapeHtml(String(document.id))}">Otevřít podepsané PDF</button></article>`).join('')
       const signedApprovalHtml = signedApprovals.map((step) => {
         const approvalCase = approvalCaseForStep(step)
-        const signedBundle = approvalSignedBundleForCase(step.case_id)
-        const documentId = signedBundle?.id || step.document_id
-        return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(approvalCase?.title || 'Schvalovaný dokument')}</h3><p>${escapeHtml(approvalTypeLabel(approvalCase?.case_type))} · podepsáno ${escapeHtml(new Date(step.acted_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status" style="color:#067647;background:#ecfdf3">Podepsáno</span></div><button class="secondary-btn" type="button" data-mobile-approval-document="${escapeHtml(String(documentId))}">${signedBundle ? 'Otevřít podepsané PDF s doložkou' : 'Otevřít podepsanou verzi'}</button></article>`
+        const signedDocument = approvalSignedDocumentForCase(step.case_id)
+        return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(approvalCase?.title || 'Schvalovaný dokument')}</h3><p>${escapeHtml(approvalTypeLabel(approvalCase?.case_type))} · podepsáno ${escapeHtml(new Date(step.acted_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status" style="color:#067647;background:#ecfdf3">Podepsáno</span></div><button class="secondary-btn" type="button" data-mobile-approval-case="${escapeHtml(String(step.case_id))}">${signedDocument ? 'Otevřít PDF s vloženým podpisem' : 'Vytvořit podepsané PDF'}</button></article>`
       }).join('')
       const pendingHtml = `${approvalPendingHtml}${payrollPendingHtml}`
       const signedHtml = `${signedApprovalHtml}${signedPayrollHtml}`
@@ -10389,6 +10395,22 @@
       window.open(data.signedUrl, '_blank', 'noopener')
     }
 
+    async function openApprovalSignedDocument(caseId) {
+      let signedDocument = approvalSignedDocumentForCase(caseId)
+      if (!signedDocument) {
+        const { data, error } = await supabase.functions.invoke('approval-document-signing', {
+          body: { action: 'ensure_signed_document', case_id: caseId },
+        })
+        if (error) throw error
+        await loadApprovalSigning()
+        renderSigningRequests()
+        signedDocument = approvalSignedDocumentForCase(caseId)
+        if (!signedDocument && data?.signed_document_id) signedDocument = state.approvalDocuments.find((item) => String(item.id) === String(data.signed_document_id))
+      }
+      if (!signedDocument) throw new Error('Podepsané PDF se nepodařilo vytvořit.')
+      await openApprovalDocument(signedDocument.id)
+    }
+
     async function signEmployeeDocument() {
       const request = activeSigningRequest()
       if (!request || els.mobileSigningConfirm.disabled) return
@@ -10422,7 +10444,11 @@
         await loadApprovalSigning()
         renderSigningRequests()
         renderImportant()
-        showMessage(data?.bundle_document_id ? 'Dokument byl podepsán a vzniklo finální PDF s podpisovou doložkou.' : 'Ruční podpis a digitální auditní stopa byly bezpečně uloženy.', 'success')
+        showMessage(data?.signed_document_id
+          ? data?.bundle_document_id
+            ? 'Dokument byl podepsán a vzniklo finální PDF se všemi podpisy.'
+            : 'Dokument byl podepsán a podpis je vložený v průběžném PDF.'
+          : 'Ruční podpis a digitální auditní stopa byly bezpečně uloženy.', 'success')
       } finally { restore() }
     }
 
@@ -25598,11 +25624,11 @@
         const requestButton = event.target.closest('[data-mobile-sign-request]')
         const documentButton = event.target.closest('[data-mobile-signed-document]')
         const approvalButton = event.target.closest('[data-mobile-approval-step]')
-        const approvalDocumentButton = event.target.closest('[data-mobile-approval-document]')
+        const approvalCaseButton = event.target.closest('[data-mobile-approval-case]')
         if (requestButton) openMobileSigning(requestButton.dataset.mobileSignRequest)
         if (documentButton) openEmployeeDocument(documentButton.dataset.mobileSignedDocument).catch(handleError)
         if (approvalButton) openMobileApprovalSigning(approvalButton.dataset.mobileApprovalStep)
-        if (approvalDocumentButton) openApprovalDocument(approvalDocumentButton.dataset.mobileApprovalDocument).catch(handleError)
+        if (approvalCaseButton) openApprovalSignedDocument(approvalCaseButton.dataset.mobileApprovalCase).catch(handleError)
       })
       document.querySelectorAll('[data-mobile-sign-close]').forEach((button) => button.addEventListener('click', closeMobileSigning))
       els.mobileSigningOpenPdf?.addEventListener('click', async () => {

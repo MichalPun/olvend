@@ -58,17 +58,26 @@ async function loadFonts() {
   }
 }
 
-async function finalizeSignedBundle(admin: Client, caseId: string) {
+async function createSignedVersion(admin: Client, caseId: string, forceSnapshot = false) {
   const { data: caseRow, error: caseError } = await admin.from('approval_cases_v71').select('*').eq('id', caseId).single()
   if (caseError || !caseRow) throw new Error(caseError?.message || 'Podpisový spis nebyl nalezen.')
-  if (caseRow.state !== 'completed') return { bundle_document_id: null, bundle_sha256: null }
+  const isFinal = caseRow.state === 'completed'
+  const documentKind = isFinal ? 'signed_bundle' : 'signed_snapshot'
 
-  const { data: existing } = await admin.from('approval_case_documents_v71')
+  const { data: existingRows } = await admin.from('approval_case_documents_v71')
     .select('id,sha256,storage_path')
     .eq('case_id', caseId)
-    .eq('document_kind', 'signed_bundle')
-    .maybeSingle()
-  if (existing) return { bundle_document_id: existing.id, bundle_sha256: existing.sha256 }
+    .eq('document_kind', documentKind)
+    .order('created_at', { ascending: false })
+    .limit(1)
+  const existing = existingRows?.[0]
+  if (existing && (isFinal || !forceSnapshot)) return {
+    signed_document_id: existing.id,
+    signed_document_sha256: existing.sha256,
+    signed_document_kind: documentKind,
+    bundle_document_id: isFinal ? existing.id : null,
+    bundle_sha256: isFinal ? existing.sha256 : null,
+  }
 
   const [{ data: source, error: sourceError }, { data: steps, error: stepsError }] = await Promise.all([
     admin.from('approval_case_documents_v71').select('*').eq('case_id', caseId).eq('document_kind', 'primary').single(),
@@ -101,7 +110,7 @@ async function finalizeSignedBundle(admin: Client, caseId: string) {
   let y = 755
   page.drawRectangle({ x: 0, y: 807, width: 595.28, height: 35, color: dark })
   page.drawText('OLVEND · PODPISOVÁ DOLOŽKA', { x: 45, y: 819, size: 11, font: bold, color: rgb(1, 1, 1) })
-  page.drawText('Elektronické podpisy přesné verze dokumentu', { x: 45, y: 778, size: 17, font: bold, color: dark })
+  page.drawText(isFinal ? 'Elektronické podpisy přesné verze dokumentu' : 'Průběžně podepsaná verze dokumentu', { x: 45, y: 778, size: 17, font: bold, color: dark })
   page.drawText(`Spis #${caseRow.case_number} · ${caseRow.title}`, { x: 45, y: y, size: 10, font: regular, color: muted, maxWidth: 505 })
   y -= 36
 
@@ -143,37 +152,46 @@ async function finalizeSignedBundle(admin: Client, caseId: string) {
   pdf.setSubject(`Podpisový spis #${caseRow.case_number}; zdroj SHA-256 ${source.sha256}`)
   const signedBytes = await pdf.save({ useObjectStreams: false })
   const signedSha = await digest(signedBytes)
-  const fileName = `${cleanName(source.file_name.replace(/\.pdf$/i, ''))}-podepsano.pdf`
-  const storagePath = `${caseId}/signed/${Date.now()}-${fileName}`
+  const fileName = `${cleanName(source.file_name.replace(/\.pdf$/i, ''))}-${isFinal ? 'podepsano' : `podepsano-${steps.length}z`}.pdf`
+  const storagePath = `${caseId}/${isFinal ? 'signed' : 'signed-snapshots'}/${Date.now()}-${fileName}`
   const { error: uploadError } = await admin.storage.from('approval-documents').upload(storagePath, signedBytes, { contentType: 'application/pdf', upsert: false })
   if (uploadError) throw new Error(uploadError.message)
   const { data: bundle, error: bundleError } = await admin.from('approval_case_documents_v71').insert({
     case_id: caseId,
-    document_kind: 'signed_bundle',
-    title: `${caseRow.title} – podepsané vyhotovení`,
+    document_kind: documentKind,
+    title: `${caseRow.title} – ${isFinal ? 'finální podepsané vyhotovení' : `podepsaná verze (${steps.length} podpis${steps.length === 1 ? '' : 'y'})`}`,
     file_name: fileName,
     mime_type: 'application/pdf',
     storage_path: storagePath,
     sha256: signedSha,
-    version: 1,
+    version: Math.max(1, steps.length),
     locked_at: new Date().toISOString(),
   }).select('id,sha256').single()
   if (bundleError) {
     await admin.storage.from('approval-documents').remove([storagePath])
     throw new Error(bundleError.message)
   }
+  const metadataKey = isFinal ? 'signed_bundle_document_id' : 'latest_signed_snapshot_document_id'
   await Promise.all([
-    admin.from('approval_cases_v71').update({ metadata: { ...(caseRow.metadata || {}), signed_bundle_document_id: bundle.id, source_document_sha256: source.sha256 } }).eq('id', caseId),
+    admin.from('approval_cases_v71').update({ metadata: { ...(caseRow.metadata || {}), [metadataKey]: bundle.id, source_document_sha256: source.sha256 } }).eq('id', caseId),
     admin.from('approval_events_v71').insert({
       case_id: caseId,
-      event_type: 'signed_bundle_created',
+      event_type: isFinal ? 'signed_bundle_created' : 'signed_snapshot_created',
       actor_employee_id: steps.at(-1)?.acted_by_employee_id || null,
       document_sha256: signedSha,
-      note: 'Bylo vytvořeno uzamčené podepsané PDF s podpisovou doložkou.',
-      metadata: { signed_bundle_document_id: bundle.id, source_document_sha256: source.sha256 },
+      note: isFinal
+        ? 'Bylo vytvořeno finální uzamčené PDF s podpisovou doložkou.'
+        : `Bylo vytvořeno průběžné PDF s ${steps.length} vloženým podpisem.`,
+      metadata: { [metadataKey]: bundle.id, source_document_sha256: source.sha256, signed_step_count: steps.length },
     }),
   ])
-  return { bundle_document_id: bundle.id, bundle_sha256: bundle.sha256 }
+  return {
+    signed_document_id: bundle.id,
+    signed_document_sha256: bundle.sha256,
+    signed_document_kind: documentKind,
+    bundle_document_id: isFinal ? bundle.id : null,
+    bundle_sha256: isFinal ? bundle.sha256 : null,
+  }
 }
 
 async function signApprovalDocument(req: Request, admin: Client, actor: any, body: any) {
@@ -235,24 +253,42 @@ async function signApprovalDocument(req: Request, admin: Client, actor: any, bod
     ])
     throw new Error(actionError.message)
   }
-  let bundle = { bundle_document_id: null as string | null, bundle_sha256: null as string | null }
+  let bundle = {
+    signed_document_id: null as string | null,
+    signed_document_sha256: null as string | null,
+    signed_document_kind: null as string | null,
+    bundle_document_id: null as string | null,
+    bundle_sha256: null as string | null,
+  }
   let bundleWarning: string | null = null
-  if (result?.state === 'completed') {
-    try {
-      bundle = await finalizeSignedBundle(admin, String(step.case_id))
-    } catch (error) {
-      bundleWarning = error instanceof Error ? error.message : String(error)
-      await admin.from('approval_events_v71').insert({
-        case_id: step.case_id,
-        event_type: 'signed_bundle_failed',
-        actor_employee_id: actor.employee.id,
-        document_sha256: document.sha256,
-        note: 'Podpisy jsou platně uložené, ale finální PDF se nepodařilo vytvořit.',
-        metadata: { error: bundleWarning },
-      })
-    }
+  try {
+    bundle = await createSignedVersion(admin, String(step.case_id), result?.state !== 'completed')
+  } catch (error) {
+    bundleWarning = error instanceof Error ? error.message : String(error)
+    await admin.from('approval_events_v71').insert({
+      case_id: step.case_id,
+      event_type: result?.state === 'completed' ? 'signed_bundle_failed' : 'signed_snapshot_failed',
+      actor_employee_id: actor.employee.id,
+      document_sha256: document.sha256,
+      note: result?.state === 'completed'
+        ? 'Podpisy jsou platně uložené, ale finální PDF se nepodařilo vytvořit.'
+        : 'Podpis je platně uložený, ale průběžné podepsané PDF se nepodařilo vytvořit.',
+      metadata: { error: bundleWarning },
+    })
   }
   return { ...result, ...bundle, bundle_warning: bundleWarning, signature_sha256: signatureSha }
+}
+
+async function ensureSignedDocument(admin: Client, actor: any, body: any) {
+  const caseId = String(body.case_id || '')
+  if (!caseId) throw new Error('Chybí podpisový spis.')
+  const { data: ownSteps, error } = await admin.from('approval_steps_v71')
+    .select('id,status')
+    .eq('case_id', caseId)
+    .eq('assigned_employee_id', actor.employee.id)
+  if (error) throw new Error(error.message)
+  if (!ownSteps?.some((step: any) => step.status === 'signed')) throw new Error('Podepsaná verze je dostupná až po vašem podpisu.')
+  return await createSignedVersion(admin, caseId, false)
 }
 
 Deno.serve(async (req) => {
@@ -263,8 +299,10 @@ Deno.serve(async (req) => {
     const actor = await actorFor(req, admin)
     if (!actor) return json({ error: 'Přístup odepřen.' }, 403)
     const body = await req.json()
-    if (body.action !== 'sign_document') return json({ error: 'Neznámá akce.' }, 400)
-    const result = await signApprovalDocument(req, admin, actor, body)
+    if (!['sign_document', 'ensure_signed_document'].includes(body.action)) return json({ error: 'Neznámá akce.' }, 400)
+    const result = body.action === 'sign_document'
+      ? await signApprovalDocument(req, admin, actor, body)
+      : await ensureSignedDocument(admin, actor, body)
     return json({ ok: true, ...result })
   } catch (error) {
     console.error(error)
