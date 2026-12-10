@@ -13,6 +13,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 })
 const APP_URL = Deno.env.get('APP_PUBLIC_URL') || 'https://olvend.onrender.com'
 const CONSENT_VERSION = 'approval-signature-v72'
+const SIGNED_RENDER_VERSION = 'v74-signature-on-document-line'
 
 type Client = ReturnType<typeof createClient>
 
@@ -20,6 +21,44 @@ const employeeName = (employee: any) => [employee?.name, employee?.surname].filt
 const normalizedName = (value: unknown) => String(value || '').toLocaleLowerCase('cs-CZ').replace(/\s+/g, ' ').trim()
 const cleanName = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
 const digest = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+
+type SignaturePlacement = { pageIndex: number; x: number; y: number; width: number; height: number }
+
+function signaturePlacementFor(caseRow: any, step: any, sourcePageCount: number): SignaturePlacement | null {
+  const metadata = caseRow?.metadata && typeof caseRow.metadata === 'object' ? caseRow.metadata : {}
+  const placements = metadata.signature_placements && typeof metadata.signature_placements === 'object'
+    ? metadata.signature_placements
+    : {}
+  const configured = placements[String(step.sequence_no)]
+    || placements[String(step.assigned_role || '')]
+    || placements[String(step.acted_by_employee_id || '')]
+  if (configured && typeof configured === 'object') {
+    const placement = {
+      pageIndex: Number(configured.page_index ?? configured.pageIndex),
+      x: Number(configured.x),
+      y: Number(configured.y),
+      width: Number(configured.width),
+      height: Number(configured.height),
+    }
+    if (
+      Number.isInteger(placement.pageIndex)
+      && placement.pageIndex >= 0
+      && placement.pageIndex < sourcePageCount
+      && [placement.x, placement.y, placement.width, placement.height].every(Number.isFinite)
+      && placement.width > 0
+      && placement.height > 0
+    ) return placement
+  }
+
+  const title = cleanName(String(caseRow?.title || '')).toLowerCase()
+  const policyCode = cleanName(String(caseRow?.policy_code || metadata.policy_code || '')).toLowerCase()
+  if (title.includes('podpisovy a schvalovaci rad olmika 2026') || policyCode.includes('psr-01/2026')) {
+    const xBySequence: Record<number, number> = { 1: 63, 2: 225, 3: 388 }
+    const x = xBySequence[Number(step.sequence_no)]
+    if (Number.isFinite(x)) return { pageIndex: sourcePageCount - 1, x, y: 100, width: 145, height: 48 }
+  }
+  return null
+}
 
 function parsePngDataUrl(value: unknown) {
   const raw = String(value || '')
@@ -63,6 +102,7 @@ async function createSignedVersion(admin: Client, caseId: string, forceSnapshot 
   if (caseError || !caseRow) throw new Error(caseError?.message || 'Podpisový spis nebyl nalezen.')
   const isFinal = caseRow.state === 'completed'
   const documentKind = isFinal ? 'signed_bundle' : 'signed_snapshot'
+  const caseMetadata = caseRow.metadata && typeof caseRow.metadata === 'object' ? caseRow.metadata : {}
 
   const { data: existingRows } = await admin.from('approval_case_documents_v71')
     .select('id,sha256,storage_path')
@@ -71,7 +111,8 @@ async function createSignedVersion(admin: Client, caseId: string, forceSnapshot 
     .order('created_at', { ascending: false })
     .limit(1)
   const existing = existingRows?.[0]
-  if (existing && (isFinal || !forceSnapshot)) return {
+  const hasCurrentRender = caseMetadata.signed_render_version === SIGNED_RENDER_VERSION
+  if (existing && hasCurrentRender && (isFinal || !forceSnapshot)) return {
     signed_document_id: existing.id,
     signed_document_sha256: existing.sha256,
     signed_document_kind: documentKind,
@@ -99,6 +140,7 @@ async function createSignedVersion(admin: Client, caseId: string, forceSnapshot 
   const { data: storedSource, error: downloadError } = await admin.storage.from('approval-documents').download(source.storage_path)
   if (downloadError || !storedSource) throw new Error(downloadError?.message || 'Zdrojové PDF se nepodařilo načíst.')
   const pdf = await PDFDocument.load(new Uint8Array(await storedSource.arrayBuffer()), { updateMetadata: false })
+  const sourcePageCount = pdf.getPageCount()
   pdf.registerFontkit(fontkit)
   const fonts = await loadFonts()
   const regular = await pdf.embedFont(fonts.regular, { subset: true })
@@ -130,6 +172,19 @@ async function createSignedVersion(admin: Client, caseId: string, forceSnapshot 
     const { data: signatureFile, error: signatureError } = await admin.storage.from('approval-signatures').download(evidence.signature_storage_path)
     if (!signatureError && signatureFile) {
       const signatureImage = await pdf.embedPng(new Uint8Array(await signatureFile.arrayBuffer()))
+      const placement = signaturePlacementFor(caseRow, step, sourcePageCount)
+      if (placement) {
+        const sourcePage = pdf.getPage(placement.pageIndex)
+        const lineScale = Math.min(placement.width / signatureImage.width, placement.height / signatureImage.height)
+        const lineWidth = signatureImage.width * lineScale
+        const lineHeight = signatureImage.height * lineScale
+        sourcePage.drawImage(signatureImage, {
+          x: placement.x + (placement.width - lineWidth) / 2,
+          y: placement.y,
+          width: lineWidth,
+          height: lineHeight,
+        })
+      }
       const scale = Math.min(150 / signatureImage.width, 48 / signatureImage.height)
       page.drawImage(signatureImage, { x: 370, y: y - 82, width: signatureImage.width * scale, height: signatureImage.height * scale })
     }
@@ -173,7 +228,7 @@ async function createSignedVersion(admin: Client, caseId: string, forceSnapshot 
   }
   const metadataKey = isFinal ? 'signed_bundle_document_id' : 'latest_signed_snapshot_document_id'
   await Promise.all([
-    admin.from('approval_cases_v71').update({ metadata: { ...(caseRow.metadata || {}), [metadataKey]: bundle.id, source_document_sha256: source.sha256 } }).eq('id', caseId),
+    admin.from('approval_cases_v71').update({ metadata: { ...caseMetadata, [metadataKey]: bundle.id, source_document_sha256: source.sha256, signed_render_version: SIGNED_RENDER_VERSION } }).eq('id', caseId),
     admin.from('approval_events_v71').insert({
       case_id: caseId,
       event_type: isFinal ? 'signed_bundle_created' : 'signed_snapshot_created',
@@ -182,7 +237,7 @@ async function createSignedVersion(admin: Client, caseId: string, forceSnapshot 
       note: isFinal
         ? 'Bylo vytvořeno finální uzamčené PDF s podpisovou doložkou.'
         : `Bylo vytvořeno průběžné PDF s ${steps.length} vloženým podpisem.`,
-      metadata: { [metadataKey]: bundle.id, source_document_sha256: source.sha256, signed_step_count: steps.length },
+      metadata: { [metadataKey]: bundle.id, source_document_sha256: source.sha256, signed_step_count: steps.length, signed_render_version: SIGNED_RENDER_VERSION },
     }),
   ])
   return {
