@@ -394,18 +394,33 @@ as $$
     and employee.active is not false
     and nullif(profile.health_insurer_code, '') is null
   union all
+  select employee.id, null::uuid, 'error', 'NO_CONTRACT',
+         'Aktivní zaměstnanec nemá založený pracovní vztah.'
+  from public.employees employee
+  where public.has_payroll_card_access()
+    and employee.active is not false
+    and not exists (
+      select 1 from public.payroll_employment_contracts contract
+      where contract.employee_id = employee.id
+        and contract.status <> 'ended'
+    )
+  union all
   select contract.employee_id, contract.id, 'error', 'CONTRACT_REQUIRED',
          'Pracovní vztah nemá datum začátku, pozici nebo základ odměny.'
   from public.payroll_employment_contracts contract
+  join public.employees employee on employee.id = contract.employee_id
   where public.has_payroll_card_access()
+    and employee.active is not false
     and contract.status <> 'ended'
     and (contract.valid_from is null or nullif(contract.job_title, '') is null or contract.base_amount is null)
   union all
   select contract.employee_id, null::uuid, 'error', 'DPP_ANNUAL_HOURS',
          format('DPP překročila roční limit: %s hodin.', round(sum(entry.minutes)::numeric / 60, 2))
   from public.payroll_employment_contracts contract
+  join public.employees employee on employee.id = contract.employee_id
   join public.payroll_contract_time_entries entry on entry.contract_id = contract.id
   where public.has_payroll_card_access()
+    and employee.active is not false
     and contract.employment_kind = 'dpp'
     and extract(year from entry.work_date)::integer = p_year
   group by contract.employee_id
