@@ -1,0 +1,20 @@
+import { supabase } from './supabase.js'
+
+const el = { status: document.getElementById('signStatus'), list: document.getElementById('signList'), dialog: document.getElementById('signDialog'), title: document.getElementById('signTitle'), consent: document.getElementById('signConsent'), consentText: document.getElementById('consentText'), name: document.getElementById('signerName'), open: document.getElementById('openSignPdf'), confirm: document.getElementById('confirmSign'), close: document.getElementById('closeSignDialog'), cancel: document.getElementById('cancelSign') }
+const state = { requests: [], documents: [], active: null }
+const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
+const date = (v) => v ? new Date(v).toLocaleString('cs-CZ') : 'bez omezení'
+function status(message, error=false){el.status.textContent=message;el.status.className=`status${error?' error':''}`}
+async function load(){
+  const { data: session } = await supabase.auth.getSession(); if(!session.session){location.href='index.html';return}
+  const [requests,documents]=await Promise.all([supabase.from('payroll_signing_requests').select('*').in('status',['prepared','sent','opened']).order('created_at',{ascending:false}),supabase.from('payroll_employee_documents').select('*').in('lifecycle_state',['prepared','sent_for_signature']).order('created_at',{ascending:false})])
+  if(requests.error||documents.error){status(requests.error?.message||documents.error?.message,true);return}
+  state.requests=requests.data||[];state.documents=documents.data||[];render();status(state.requests.length?`${state.requests.length} dokumentů čeká na váš podpis.`:'Nemáte žádný dokument k podpisu.')
+  const requested=new URLSearchParams(location.search).get('request');if(requested&&state.requests.some(r=>r.id===requested))openDialog(requested)
+}
+function render(){el.list.innerHTML=state.requests.map(r=>{const d=state.documents.find(x=>x.id===r.document_id);return `<article class="sign-card"><div><h2>${esc(d?.title||'Personální dokument')}</h2><p>Připraveno ${date(r.created_at)} · platnost žádosti ${date(r.expires_at)}</p><span class="badge">Čeká na podpis</span></div><button class="primary" data-sign="${r.id}" type="button">Zkontrolovat a podepsat</button></article>`}).join('')||'<div class="empty">Všechny dokumenty jsou vyřízené.</div>';document.querySelectorAll('[data-sign]').forEach(b=>b.addEventListener('click',()=>openDialog(b.dataset.sign)))}
+function openDialog(id){const request=state.requests.find(r=>r.id===id);const document=state.documents.find(d=>d.id===request?.document_id);if(!request||!document)return;state.active={request,document};el.title.textContent=document.title;el.consentText.textContent=request.consent_text||'Potvrzuji, že jsem dokument přečetl(a) a souhlasím s jeho obsahem.';el.consent.checked=false;el.name.value='';el.confirm.disabled=true;el.dialog.showModal()}
+async function openPdf(){const d=state.active?.document;if(!d)return;const {data,error}=await supabase.storage.from(d.storage_bucket).createSignedUrl(d.storage_path,120);if(error)return status(error.message,true);window.open(data.signedUrl,'_blank','noopener')}
+function validate(){el.confirm.disabled=!(el.consent.checked&&el.name.value.trim().length>4)}
+async function sign(){if(el.confirm.disabled||!state.active)return;el.confirm.disabled=true;status('Podepisuji a ukládám neměnnou verzi dokumentu…');const {error}=await supabase.functions.invoke('payroll-document-generator',{body:{action:'sign_document',request_id:state.active.request.id,signer_name:el.name.value.trim(),consent:true}});if(error){status(error.message,true);validate();return}el.dialog.close();await load();status('Dokument byl podepsán a uzamčen v personálním spisu.')}
+el.open.addEventListener('click',openPdf);el.consent.addEventListener('change',validate);el.name.addEventListener('input',validate);el.confirm.addEventListener('click',sign);el.close.addEventListener('click',()=>el.dialog.close());el.cancel.addEventListener('click',()=>el.dialog.close());load()
