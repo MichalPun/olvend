@@ -272,6 +272,13 @@
       versionValue: APP_VERSION,
       versionNote: ""
     },
+    "payroll-cards.html": {
+      currentLabel: "Mzdové karty",
+      activeKey: "payroll-cards",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
     "meeting-calendar.html": {
       currentLabel: "Kalendář a schůzky",
       activeKey: "meeting-calendar",
@@ -496,6 +503,7 @@
           children: [
             { key: "reporty", href: "reporty.html", label: "Přehled reportů" },
             { key: "payroll", href: "payroll.html", label: "Mzdy" },
+            { key: "payroll-cards", href: "payroll-cards.html", label: "Mzdové karty" },
             { key: "report-attendance", href: "report-attendance.html", label: "Docházka" },
             { key: "report-shift-overview", href: "report-shift-overview.html", label: "Směny" },
             { key: "report-routes-daily", href: "report-routes-daily.html", label: "Denní trasy" },
