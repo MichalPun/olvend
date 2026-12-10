@@ -6834,8 +6834,8 @@
           </button>
 
           <div class="personal-dashboard-section-head"><strong>Peníze a doklady</strong><span id="personalPeriodLabel">osobní</span></div>
-          <button class="personal-signing-alert" id="personalSigningAlert" type="button" data-open-screen="payslips" hidden>
-            <span class="personal-signing-alert-icon">✓</span><span><strong>Dokumenty k podpisu</strong><small id="personalSigningSummary">Načítám dokumenty…</small></span><b id="personalSigningCount">0</b><em>›</em>
+          <button class="personal-signing-alert" id="personalSigningAlert" type="button" data-open-screen="payslips">
+            <span class="personal-signing-alert-icon">✓</span><span><strong>K podpisu a dokumenty</strong><small id="personalSigningSummary">Načítám dokumenty…</small></span><b id="personalSigningCount">0</b><em>›</em>
           </button>
           <section class="personal-dashboard-money"><span><small>Prémie za aktuální měsíc</small><strong><span id="personalBonusAmount">—</span> průběžně</strong><span class="personal-dashboard-money-state"><em>Počítá se</em><span id="personalBonusVisits">Načítám vyhodnocení…</span></span><b data-open-screen="bonus">Otevřít podrobné vyhodnocení →</b><span class="personal-dashboard-money-secondary">Výplatní pásky: <span id="personalDocumentCount">—</span> dokumentů</span></span><span class="personal-dashboard-money-actions"><button type="button" data-open-screen="bonus" aria-label="Prémie a bonusy"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg></button><button type="button" data-more-action="payslips" aria-label="Výplatní pásky"><svg viewBox="0 0 24 24"><path d="M7 3h8l4 4v14H7z"/><path d="M15 3v5h4M10 13h6M10 17h6"/></svg></button></span></section>
 
@@ -6998,8 +6998,8 @@
       <section class="screen" data-screen="payslips">
         <div class="personal-screen approved-detail">
           <button class="approved-back" type="button" data-open-screen="more">← Zpět do Moje</button>
-          <header class="approved-heading"><div><span class="approved-kicker">Peníze a doklady</span><h2>Výplatnice a dokumenty</h2></div><span class="approved-nav" id="payslipsCount">0 výplatnic</span></header>
-          <article class="approved-hero blue"><div class="approved-hero-body"><div><span>Soukromé dokumenty</span><strong>Vše na jednom místě</strong><p>Výplatnice, vysvětlení prémií a případné inventurní položky.</p></div><span class="approved-mascot receipt" aria-hidden="true"><span class="face"></span><span class="eye"></span><span class="eye right"></span><span class="smile"></span></span></div></article>
+          <header class="approved-heading"><div><span class="approved-kicker">Moje dokumenty</span><h2>K podpisu a dokumenty</h2></div><span class="approved-nav" id="payslipsCount">0 výplatnic</span></header>
+          <article class="approved-hero blue"><div class="approved-hero-body"><div><span>Soukromé dokumenty</span><strong>Vše na jednom místě</strong><p>Smlouvy, směrnice, schvalované dokumenty i výplatnice.</p></div><span class="approved-mascot receipt" aria-hidden="true"><span class="face"></span><span class="eye"></span><span class="eye right"></span><span class="smile"></span></span></div></article>
           <div class="approved-section-head"><h3>Čeká na můj podpis</h3><span id="signingRequestsLabel">0 dokumentů</span></div>
           <div class="mobile-signing-list" id="mobileSigningList"><div class="card">Načítám dokumenty k podpisu…</div></div>
           <div class="approved-info" id="mobileSigningLegalInfo"><b>i</b><span><strong>Podpis je spojen s vaším přihlášeným účtem.</strong><br>Před potvrzením vždy otevřete PDF a zkontrolujte celý dokument.</span></div>
@@ -7225,8 +7225,13 @@
       payslipItems: [],
       signingRequests: [],
       employeeDocuments: [],
+      approvalCases: [],
+      approvalSteps: [],
+      approvalDocuments: [],
       payrollOnboarding: null,
       activeSigningRequestId: null,
+      activeApprovalStepId: null,
+      activeSigningMode: null,
       hrRequests: [],
       inventoryView: 'history',
       activeInventoryAuditId: null,
@@ -10075,8 +10080,9 @@
     function renderImportant() {
       const items = []
       const pendingSignature = state.signingRequests.find((item) => ['prepared', 'sent', 'opened'].includes(item.status))
-      if (pendingSignature) items.push({
-        title: signingDocumentFor(pendingSignature)?.title || 'Dokument čeká na podpis',
+      const pendingApprovalStep = state.approvalSteps.find((item) => item.status === 'pending')
+      if (pendingSignature || pendingApprovalStep) items.push({
+        title: pendingSignature ? signingDocumentFor(pendingSignature)?.title || 'Dokument čeká na podpis' : approvalCaseForStep(pendingApprovalStep)?.title || 'Dokument čeká na podpis',
         text: 'Otevřete celý dokument a potvrďte jej v sekci Moje.',
         badge: 'Podpis',
         type: 'red',
@@ -10153,25 +10159,54 @@
       return ({ employment_contract: 'Pracovní smlouva', dpp: 'DPP', dpc: 'DPČ', amendment: 'Dodatek', termination: 'Dohoda o ukončení', tax_declaration: 'Daňové prohlášení' })[type] || 'Personální dokument'
     }
 
+    function approvalCaseForStep(step) {
+      return state.approvalCases.find((item) => String(item.id) === String(step?.case_id))
+    }
+
+    function approvalDocumentForStep(step) {
+      return state.approvalDocuments.find((item) => String(item.id) === String(step?.document_id))
+    }
+
+    function approvalTypeLabel(type) {
+      return ({ internal_policy: 'Vnitřní směrnice', expense: 'Výdaj', contract: 'Smlouva', board_contract: 'Smlouva jednatele', personnel: 'Personální dokument', other: 'Dokument' })[type] || 'Dokument'
+    }
+
     function renderSigningRequests() {
       if (!els.mobileSigningList) return
       const pending = state.signingRequests.filter((item) => ['prepared', 'sent', 'opened'].includes(item.status))
+      const pendingApprovals = state.approvalSteps.filter((item) => item.status === 'pending')
       const signed = state.employeeDocuments.filter((item) => item.lifecycle_state === 'signed').slice(0, 8)
-      if (els.personalSigningAlert) els.personalSigningAlert.hidden = pending.length === 0
-      if (els.personalSigningCount) els.personalSigningCount.textContent = String(pending.length)
-      if (els.personalSigningSummary) els.personalSigningSummary.textContent = pending.length === 1 ? '1 dokument čeká na váš podpis.' : `${pending.length} dokumenty čekají na váš podpis.`
-      if (els.signingRequestsLabel) els.signingRequestsLabel.textContent = `${pending.length} ${pending.length === 1 ? 'dokument' : pending.length > 1 && pending.length < 5 ? 'dokumenty' : 'dokumentů'}`
-      const pendingHtml = pending.map((request) => {
+      const signedApprovals = state.approvalSteps.filter((item) => item.status === 'signed').slice(0, 8)
+      const pendingCount = pending.length + pendingApprovals.length
+      if (els.personalSigningAlert) els.personalSigningAlert.hidden = false
+      if (els.personalSigningCount) els.personalSigningCount.textContent = String(pendingCount)
+      if (els.personalSigningSummary) els.personalSigningSummary.textContent = pendingCount === 0 ? 'Žádný dokument nyní nečeká.' : pendingCount === 1 ? '1 dokument čeká na váš podpis.' : `${pendingCount} dokumenty čekají na váš podpis.`
+      if (els.signingRequestsLabel) els.signingRequestsLabel.textContent = `${pendingCount} ${pendingCount === 1 ? 'dokument' : pendingCount > 1 && pendingCount < 5 ? 'dokumenty' : 'dokumentů'}`
+      const payrollPendingHtml = pending.map((request) => {
         const document = signingDocumentFor(request)
         return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(document?.title || 'Personální dokument')}</h3><p>${escapeHtml(signingDocumentTypeLabel(document?.document_type))} · připraveno ${escapeHtml(new Date(request.created_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status">Čeká na podpis</span></div><button class="primary-btn" type="button" data-mobile-sign-request="${escapeHtml(String(request.id))}">Zkontrolovat a podepsat</button></article>`
       }).join('')
-      const signedHtml = signed.length ? `<div class="approved-section-head"><h3>Podepsané dokumenty</h3><span>neměnné PDF</span></div>${signed.map((document) => `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(document.title)}</h3><p>${escapeHtml(signingDocumentTypeLabel(document.document_type))} · podepsáno ${escapeHtml(new Date(document.signed_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status" style="color:#067647;background:#ecfdf3">Podepsáno</span></div><button class="secondary-btn" type="button" data-mobile-signed-document="${escapeHtml(String(document.id))}">Otevřít podepsané PDF</button></article>`).join('')}` : ''
-      els.mobileSigningList.innerHTML = `${pendingHtml || '<div class="card"><strong>Nic nečeká na podpis.</strong><p style="margin:8px 0 0;color:var(--muted)">Nový dokument se zde objeví po předání mzdovou účtárnou.</p></div>'}${signedHtml}`
-      if (els.personalDocumentCount) els.personalDocumentCount.textContent = String(state.payslips.length + state.employeeDocuments.length)
+      const approvalPendingHtml = pendingApprovals.map((step) => {
+        const approvalCase = approvalCaseForStep(step)
+        return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(approvalCase?.title || 'Schvalovaný dokument')}</h3><p>${escapeHtml(approvalTypeLabel(approvalCase?.case_type))} · spis #${escapeHtml(String(approvalCase?.case_number || '—'))}</p></div><span class="mobile-signing-card-status">Čeká na podpis</span></div><button class="primary-btn" type="button" data-mobile-approval-step="${escapeHtml(String(step.id))}">Zkontrolovat a podepsat</button></article>`
+      }).join('')
+      const signedPayrollHtml = signed.map((document) => `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(document.title)}</h3><p>${escapeHtml(signingDocumentTypeLabel(document.document_type))} · podepsáno ${escapeHtml(new Date(document.signed_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status" style="color:#067647;background:#ecfdf3">Podepsáno</span></div><button class="secondary-btn" type="button" data-mobile-signed-document="${escapeHtml(String(document.id))}">Otevřít podepsané PDF</button></article>`).join('')
+      const signedApprovalHtml = signedApprovals.map((step) => {
+        const approvalCase = approvalCaseForStep(step)
+        return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(approvalCase?.title || 'Schvalovaný dokument')}</h3><p>${escapeHtml(approvalTypeLabel(approvalCase?.case_type))} · podepsáno ${escapeHtml(new Date(step.acted_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status" style="color:#067647;background:#ecfdf3">Podepsáno</span></div><button class="secondary-btn" type="button" data-mobile-approval-document="${escapeHtml(String(step.document_id))}">Otevřít podepsanou verzi</button></article>`
+      }).join('')
+      const pendingHtml = `${approvalPendingHtml}${payrollPendingHtml}`
+      const signedHtml = `${signedApprovalHtml}${signedPayrollHtml}`
+      els.mobileSigningList.innerHTML = `${pendingHtml || '<div class="card"><strong>Nic nečeká na podpis.</strong><p style="margin:8px 0 0;color:var(--muted)">Nový dokument se zde objeví automaticky po vystavení.</p></div>'}${signedHtml ? `<div class="approved-section-head"><h3>Podepsané dokumenty</h3><span>neměnné PDF</span></div>${signedHtml}` : ''}`
+      if (els.personalDocumentCount) els.personalDocumentCount.textContent = String(state.payslips.length + state.employeeDocuments.length + state.approvalDocuments.length)
     }
 
     function activeSigningRequest() {
       return state.signingRequests.find((item) => String(item.id) === String(state.activeSigningRequestId))
+    }
+
+    function activeApprovalStep() {
+      return state.approvalSteps.find((item) => String(item.id) === String(state.activeApprovalStepId))
     }
 
     function validateMobileSigning() {
@@ -10184,6 +10219,8 @@
       const employeeDocument = signingDocumentFor(request)
       if (!request || !employeeDocument) return showMessage('Dokument k podpisu se nepodařilo otevřít.', 'error')
       state.activeSigningRequestId = request.id
+      state.activeApprovalStepId = null
+      state.activeSigningMode = 'payroll'
       els.mobileSigningTitle.textContent = employeeDocument.title
       els.mobileSigningConsentText.textContent = request.consent_text || 'Potvrzuji, že jsem dokument přečetl(a) a souhlasím s jeho obsahem.'
       els.mobileSigningLegal.textContent = request.legal_notice || 'Podpis bude spojen s vaším přihlášeným účtem, časem a kontrolním otiskem dokumentu.'
@@ -10200,12 +10237,42 @@
       if (els.mobileSigningSheet) els.mobileSigningSheet.hidden = true
       document.body.classList.remove('mobile-signing-open')
       state.activeSigningRequestId = null
+      state.activeApprovalStepId = null
+      state.activeSigningMode = null
+    }
+
+    function openMobileApprovalSigning(stepId) {
+      const step = state.approvalSteps.find((item) => String(item.id) === String(stepId))
+      const approvalCase = approvalCaseForStep(step)
+      const approvalDocument = approvalDocumentForStep(step)
+      if (!step || !approvalCase || !approvalDocument) return showMessage('Dokument k podpisu se nepodařilo otevřít.', 'error')
+      state.activeSigningRequestId = null
+      state.activeApprovalStepId = step.id
+      state.activeSigningMode = 'approval'
+      els.mobileSigningTitle.textContent = approvalCase.title
+      els.mobileSigningConsentText.textContent = 'Potvrzuji, že jsem dokument otevřel(a), přečetl(a) a souhlasím s jeho obsahem. Podpis se vztahuje k této přesné verzi dokumentu.'
+      els.mobileSigningLegal.textContent = `Podpis bude spojen s vaším přihlášeným účtem, časem a kontrolním otiskem ${approvalDocument.sha256.slice(0, 16)}…`
+      els.mobileSigningDelivery.hidden = true
+      els.mobileSigningDelivery.textContent = ''
+      els.mobileSigningConsent.checked = false
+      els.mobileSigningName.value = ''
+      validateMobileSigning()
+      els.mobileSigningSheet.hidden = false
+      document.body.classList.add('mobile-signing-open')
     }
 
     async function openEmployeeDocument(documentId) {
       const document = state.employeeDocuments.find((item) => String(item.id) === String(documentId))
       if (!document?.storage_path) throw new Error('PDF dokument není dostupný.')
       const { data, error } = await supabase.storage.from(document.storage_bucket || 'payroll-employee-documents').createSignedUrl(document.storage_path, 120)
+      if (error) throw error
+      window.open(data.signedUrl, '_blank', 'noopener')
+    }
+
+    async function openApprovalDocument(documentId) {
+      const approvalDocument = state.approvalDocuments.find((item) => String(item.id) === String(documentId))
+      if (!approvalDocument?.storage_path) throw new Error('PDF dokument není dostupný.')
+      const { data, error } = await supabase.storage.from('approval-documents').createSignedUrl(approvalDocument.storage_path, 120)
       if (error) throw error
       window.open(data.signedUrl, '_blank', 'noopener')
     }
@@ -10228,10 +10295,26 @@
       } finally { restore() }
     }
 
+    async function signApprovalDocument() {
+      const step = activeApprovalStep()
+      if (!step || els.mobileSigningConfirm.disabled) return
+      const signerName = els.mobileSigningName.value.trim()
+      const restore = setButtonBusy(els.mobileSigningConfirm, 'Podepisuji…')
+      try {
+        const { error } = await supabase.rpc('act_signature_step_v71', { p_step_id: step.id, p_decision: 'sign', p_note: `Potvrzeno v mobilní aplikaci jménem ${signerName}.` })
+        if (error) throw error
+        closeMobileSigning()
+        await loadApprovalSigning()
+        renderSigningRequests()
+        renderImportant()
+        showMessage('Dokument byl podepsán a auditní stopa byla uložena.', 'success')
+      } finally { restore() }
+    }
+
     function renderPayslips() {
       if (!els.payslipsList) return
       const unread = state.payslips.filter((item) => !item.read_at).length
-      if (els.personalDocumentCount) els.personalDocumentCount.textContent = String(state.payslips.length + state.employeeDocuments.length)
+      if (els.personalDocumentCount) els.personalDocumentCount.textContent = String(state.payslips.length + state.employeeDocuments.length + state.approvalDocuments.length)
       els.payslipsCount.textContent = `${state.payslips.length} ${state.payslips.length === 1 ? 'výplatnice' : state.payslips.length > 1 && state.payslips.length < 5 ? 'výplatnice' : 'výplatnic'}`
       if (els.payslipsMoreSummary) els.payslipsMoreSummary.textContent = unread ? `${unread} ${unread === 1 ? 'nový dokument' : 'nové dokumenty'} k otevření.` : 'Výplatnice a osobní mzdové dokumenty.'
       els.payslipsList.innerHTML = state.payslips.length ? state.payslips.map((payslip) => {
@@ -17134,6 +17217,50 @@
       state.employeeDocuments = documents.data || []
     }
 
+    async function loadApprovalSigning() {
+      if (!state.employee?.id) {
+        state.approvalCases = []
+        state.approvalSteps = []
+        state.approvalDocuments = []
+        return
+      }
+      state.setupWarnings = state.setupWarnings.filter((message) => !message.startsWith('Podpisové spisy:'))
+      const { data: steps, error: stepsError } = await supabase.from('approval_steps_v71')
+        .select('*')
+        .eq('assigned_employee_id', state.employee.id)
+        .in('status', ['pending', 'signed'])
+        .order('created_at', { ascending: false })
+        .limit(50)
+      if (stepsError) {
+        state.approvalCases = []
+        state.approvalSteps = []
+        state.approvalDocuments = []
+        state.setupWarnings.push(`Podpisové spisy: ${stepsError.message}`)
+        return
+      }
+      state.approvalSteps = steps || []
+      const caseIds = [...new Set(state.approvalSteps.map((item) => item.case_id).filter(Boolean))]
+      const documentIds = [...new Set(state.approvalSteps.map((item) => item.document_id).filter(Boolean))]
+      if (!caseIds.length) {
+        state.approvalCases = []
+        state.approvalDocuments = []
+        return
+      }
+      const [casesResult, documentsResult] = await Promise.all([
+        supabase.from('approval_cases_v71').select('*').in('id', caseIds),
+        documentIds.length ? supabase.from('approval_case_documents_v71').select('*').in('id', documentIds) : Promise.resolve({ data: [], error: null })
+      ])
+      if (casesResult.error || documentsResult.error) {
+        state.approvalCases = []
+        state.approvalSteps = []
+        state.approvalDocuments = []
+        state.setupWarnings.push(`Podpisové spisy: ${casesResult.error?.message || documentsResult.error?.message}`)
+        return
+      }
+      state.approvalCases = casesResult.data || []
+      state.approvalDocuments = documentsResult.data || []
+    }
+
     async function loadHrRequests() {
       state.setupWarnings = state.setupWarnings.filter((message) => !message.startsWith('Žádosti se nepodařilo načíst:'))
       if (!state.employee?.id) {
@@ -22530,6 +22657,7 @@
         loadVehicleInventories(),
         loadPayslips(),
         loadEmployeeSigning(),
+        loadApprovalSigning(),
         loadPayrollOnboarding(),
         loadHrRequests()
       ])
@@ -25355,18 +25483,26 @@
       els.mobileSigningList?.addEventListener('click', (event) => {
         const requestButton = event.target.closest('[data-mobile-sign-request]')
         const documentButton = event.target.closest('[data-mobile-signed-document]')
+        const approvalButton = event.target.closest('[data-mobile-approval-step]')
+        const approvalDocumentButton = event.target.closest('[data-mobile-approval-document]')
         if (requestButton) openMobileSigning(requestButton.dataset.mobileSignRequest)
         if (documentButton) openEmployeeDocument(documentButton.dataset.mobileSignedDocument).catch(handleError)
+        if (approvalButton) openMobileApprovalSigning(approvalButton.dataset.mobileApprovalStep)
+        if (approvalDocumentButton) openApprovalDocument(approvalDocumentButton.dataset.mobileApprovalDocument).catch(handleError)
       })
       document.querySelectorAll('[data-mobile-sign-close]').forEach((button) => button.addEventListener('click', closeMobileSigning))
       els.mobileSigningOpenPdf?.addEventListener('click', () => {
-        const request = activeSigningRequest()
-        const employeeDocument = signingDocumentFor(request)
+        if (state.activeSigningMode === 'approval') {
+          const approvalDocument = approvalDocumentForStep(activeApprovalStep())
+          if (approvalDocument) openApprovalDocument(approvalDocument.id).catch(handleError)
+          return
+        }
+        const employeeDocument = signingDocumentFor(activeSigningRequest())
         if (employeeDocument) openEmployeeDocument(employeeDocument.id).catch(handleError)
       })
       els.mobileSigningConsent?.addEventListener('change', validateMobileSigning)
       els.mobileSigningName?.addEventListener('input', validateMobileSigning)
-      els.mobileSigningConfirm?.addEventListener('click', () => signEmployeeDocument().catch(handleError))
+      els.mobileSigningConfirm?.addEventListener('click', () => (state.activeSigningMode === 'approval' ? signApprovalDocument() : signEmployeeDocument()).catch(handleError))
       document.querySelectorAll('[data-more-href]').forEach((button) => {
         button.addEventListener('click', () => {
           window.location.href = button.dataset.moreHref

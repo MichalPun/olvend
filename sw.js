@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v328-payroll-onboarding-contrast';
+const CACHE_NAME = 'olvend-v329-mobile-approval-signing';
 const APP_SHELL = [
   './',
   './index.html',

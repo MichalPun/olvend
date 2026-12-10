@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const html = readFileSync(new URL('../mobile.html', import.meta.url), 'utf8')
+const serviceWorker = readFileSync(new URL('../sw.js', import.meta.url), 'utf8')
+
+assert.match(html, /K podpisu a dokumenty/)
+assert.match(html, /loadApprovalSigning\(\)/)
+assert.match(html, /approval_steps_v71/)
+assert.match(html, /approval_case_documents_v71/)
+assert.match(html, /data-mobile-approval-step/)
+assert.match(html, /openMobileApprovalSigning/)
+assert.match(html, /openApprovalDocument/)
+assert.match(html, /act_signature_step_v71/)
+assert.match(html, /state\.activeSigningMode === 'approval'/)
+assert.match(html, /assigned_employee_id', state\.employee\.id/)
+assert.match(html, /from\('approval-documents'\)\.createSignedUrl/)
+assert.match(serviceWorker, /olvend-v329-mobile-approval-signing/)
+
+console.log('mobile approval signing v71: ok')
