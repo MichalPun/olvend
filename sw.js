@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v329-mobile-approval-signing';
+const CACHE_NAME = 'olvend-v330-drawn-signature-evidence';
 const APP_SHELL = [
   './',
   './index.html',

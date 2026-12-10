@@ -38,6 +38,18 @@ function bytesToBase64(bytes: Uint8Array) {
   return btoa(binary)
 }
 
+function parsePngDataUrl(value: unknown) {
+  const raw = String(value || '')
+  const match = raw.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/)
+  if (!match) throw new Error('Ruční podpis nemá platný obrazový formát.')
+  const binary = atob(match[1])
+  if (binary.length < 500) throw new Error('Podpis je příliš krátký. Podepište se zřetelněji.')
+  if (binary.length > 450000) throw new Error('Obrázek podpisu je příliš velký.')
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
+  if (String.fromCharCode(...bytes.slice(1, 4)) !== 'PNG') throw new Error('Podpis není platný PNG obrázek.')
+  return bytes
+}
+
 const htmlEscape = (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;')
 
 async function sendSignedCopy(request: any, document: any, signedBytes: Uint8Array) {
@@ -230,7 +242,9 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   if (String(request.employee_id) !== String(actor.id)) throw new Error('Podepsat lze pouze vlastní dokument.')
   if (!['prepared', 'sent', 'opened'].includes(request.status)) throw new Error('Žádost už není možné podepsat.')
   if (request.expires_at && new Date(request.expires_at).getTime() < Date.now()) throw new Error('Platnost žádosti o podpis vypršela.')
-  if (!body.consent || !String(body.signer_name || '').trim()) throw new Error('Je nutné potvrdit souhlas a uvést celé jméno.')
+  if (!body.consent || !body.document_opened || !String(body.signer_name || '').trim()) throw new Error('Je nutné otevřít dokument, potvrdit souhlas a uvést celé jméno.')
+  const signatureBytes = parsePngDataUrl(body.signature_data)
+  const signatureSha256 = await hash(signatureBytes)
 
   const [{ data: document, error: documentError }, { data: employee, error: employeeError }] = await Promise.all([
     admin.from('payroll_employee_documents').select('*').eq('id', request.document_id).eq('employee_id', actor.id).single(),
@@ -244,7 +258,9 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
 
   const { data: source, error: downloadError } = await admin.storage.from(document.storage_bucket).download(document.storage_path)
   if (downloadError || !source) throw new Error(downloadError?.message || 'Zdrojový dokument se nepodařilo načíst.')
-  const pdf = await PDFDocument.load(new Uint8Array(await source.arrayBuffer()), { updateMetadata: false })
+  const sourceBytes = new Uint8Array(await source.arrayBuffer())
+  const sourceSha256 = document.file_sha256 || await hash(sourceBytes)
+  const pdf = await PDFDocument.load(sourceBytes, { updateMetadata: false })
   pdf.registerFontkit(fontkit); const fonts = await loadFonts(); const regular = await pdf.embedFont(fonts.regular, { subset: true }); const bold = await pdf.embedFont(fonts.bold, { subset: true })
   const signedAt = new Date(); const signedLabel = signedAt.toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' }); const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim()
   if (document.document_type === 'tax_declaration' && pdf.getPageCount() >= 2) {
@@ -258,7 +274,7 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   evidencePage.drawText('Dokument byl elektronicky potvrzen v zaměstnaneckém portálu.', { x: 45, y: 760, size: 16, font: bold, color: dark })
   const evidenceRows = [
     ['Dokument', document.title], ['Podepisující', body.signer_name], ['Datum a čas', signedLabel],
-    ['Způsob', 'Přihlášený zaměstnanecký účet + výslovný souhlas'],
+    ['Způsob', 'Ruční podpis + přihlášený účet + výslovný souhlas'],
     ['Za zaměstnavatele', request.employer_signer_name || 'neuvedeno'],
     ['Schváleno zaměstnavatelem', request.employer_signed_at ? new Date(request.employer_signed_at).toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' }) : 'neuvedeno'],
     ['Žádost', request.id], ['Dokument', document.id],
@@ -266,17 +282,21 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   let y = 714
   for (const [label, value] of evidenceRows) { evidencePage.drawText(label.toUpperCase(), { x: 45, y, size: 8, font: bold, color: muted }); evidencePage.drawText(String(value), { x: 170, y, size: 10, font: regular, color: dark }); y -= 32 }
   evidencePage.drawText(String(request.consent_text || ''), { x: 45, y: y - 10, size: 9, font: regular, color: dark, maxWidth: 500, lineHeight: 13 })
+  evidencePage.drawText('VLASTNORUČNÍ PODPIS', { x: 45, y: 348, size: 8, font: bold, color: muted })
+  const signatureImage = await pdf.embedPng(signatureBytes)
+  const signatureScale = Math.min(205 / signatureImage.width, 72 / signatureImage.height)
+  evidencePage.drawImage(signatureImage, { x: 45, y: 265, width: signatureImage.width * signatureScale, height: signatureImage.height * signatureScale })
+  evidencePage.drawText(`Otisk podpisu SHA-256: ${signatureSha256.slice(0, 32)}…`, { x: 270, y: 292, size: 7.5, font: regular, color: muted })
   evidencePage.drawRectangle({ x: 45, y: 180, width: 505, height: 60, borderColor: red, borderWidth: 1.2 })
   evidencePage.drawText('OTISK PODEPISOVANÉHO OBSAHU SHA-256', { x: 58, y: 218, size: 8, font: bold, color: red })
-  const unsignedBytes = await pdf.save({ useObjectStreams: false }); const digest = await hash(unsignedBytes)
-  evidencePage.drawText(digest, { x: 58, y: 195, size: 7.5, font: regular, color: dark })
+  evidencePage.drawText(sourceSha256, { x: 58, y: 195, size: 7.5, font: regular, color: dark })
   const signedBytes = await pdf.save({ useObjectStreams: false }); const finalDigest = await hash(signedBytes)
   const signedPath = `${actor.id}/${crypto.randomUUID()}-${cleanName(String(document.file_name || document.title).replace(/\.pdf$/i, ''))}-signed.pdf`
   const { error: uploadError } = await admin.storage.from(document.storage_bucket).upload(signedPath, signedBytes, { contentType: 'application/pdf', upsert: false })
   if (uploadError) throw new Error(uploadError.message)
   const withdrawalDeadline = request.document_regime === 'contract_conclusion' ? new Date(signedAt.getTime() + 7 * 86400000) : null
-  const evidence = { request_id: request.id, actor_employee_id: actor.id, auth_user_id: actor.auth_user_id, signed_at: signedAt.toISOString(), ip, user_agent: req.headers.get('user-agent') || '', consent_text: request.consent_text, legal_notice: request.legal_notice, unsigned_storage_path: document.storage_path, delivery_email: request.delivery_email, employer_signer_name: request.employer_signer_name, employer_signed_at: request.employer_signed_at }
-  const { error: updateDocumentError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'signed', storage_path: signedPath, file_name: signedPath.split('/').pop(), file_sha256: finalDigest, signed_at: signedAt.toISOString(), signed_by_employee_id: actor.id, signature_method: 'portal_confirmation', signature_evidence: evidence, locked_at: signedAt.toISOString(), locked_by: actor.id }).eq('id', document.id)
+  const evidence = { request_id: request.id, actor_employee_id: actor.id, auth_user_id: actor.auth_user_id, signed_at: signedAt.toISOString(), ip, user_agent: req.headers.get('user-agent') || '', device_info: body.device_info && typeof body.device_info === 'object' ? body.device_info : {}, document_opened: true, consent_text: request.consent_text, legal_notice: request.legal_notice, unsigned_storage_path: document.storage_path, unsigned_sha256: sourceSha256, signature_sha256: signatureSha256, signature_method: 'drawn_signature_authenticated_portal', delivery_email: request.delivery_email, employer_signer_name: request.employer_signer_name, employer_signed_at: request.employer_signed_at }
+  const { error: updateDocumentError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'signed', storage_path: signedPath, file_name: signedPath.split('/').pop(), file_sha256: finalDigest, signed_at: signedAt.toISOString(), signed_by_employee_id: actor.id, signature_method: 'drawn_signature_authenticated_portal', signature_evidence: evidence, locked_at: signedAt.toISOString(), locked_by: actor.id }).eq('id', document.id)
   if (updateDocumentError) throw new Error(updateDocumentError.message)
   const { error: updateRequestError } = await admin.from('payroll_signing_requests').update({ status: 'signed', opened_at: request.opened_at || signedAt.toISOString(), completed_at: signedAt.toISOString(), signer_name: body.signer_name, signer_ip: ip || null, signer_user_agent: req.headers.get('user-agent') || '', evidence, withdrawal_deadline: withdrawalDeadline?.toISOString() || null }).eq('id', request.id)
   if (updateRequestError) throw new Error(updateRequestError.message)

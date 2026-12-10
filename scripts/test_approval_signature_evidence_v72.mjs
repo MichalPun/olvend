@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+
+const mobile = readFileSync(new URL('../mobile.html', import.meta.url), 'utf8')
+const desktop = readFileSync(new URL('../approval-signing.html', import.meta.url), 'utf8')
+const migration = readFileSync(new URL('../database/approval_signature_evidence_v72.sql', import.meta.url), 'utf8')
+const edge = readFileSync(new URL('../backend/supabase/functions/approval-document-signing/index.ts', import.meta.url), 'utf8')
+const payroll = readFileSync(new URL('../backend/supabase/functions/payroll-document-generator/index.ts', import.meta.url), 'utf8')
+
+assert.match(mobile, /id="mobileSignatureCanvas"/)
+assert.match(mobile, /setupMobileSignaturePad/)
+assert.match(mobile, /state\.mobileSigningHasInk/)
+assert.match(mobile, /state\.mobileSigningDocumentOpened/)
+assert.match(mobile, /signature_data: signatureData/)
+assert.match(mobile, /approval-document-signing/)
+assert.match(mobile, /Otevřít podepsané PDF s doložkou/)
+assert.match(desktop, /Podpis dokončete v mobilní aplikaci OLVEND/)
+assert.match(migration, /approval_signature_evidence_v72/)
+assert.match(migration, /require_signature_evidence_v72/)
+assert.match(migration, /drawn_signature_authenticated_olvend/)
+assert.match(migration, /act_signature_step_v72/)
+assert.match(edge, /approval-signatures/)
+assert.match(edge, /PODPISOVÁ DOLOŽKA/)
+assert.match(edge, /signed_bundle/)
+assert.match(edge, /x-forwarded-for/)
+assert.match(edge, /signer_user_agent/)
+assert.match(edge, /!body\.document_opened/)
+assert.match(payroll, /drawn_signature_authenticated_portal/)
+assert.match(payroll, /signatureSha256/)
+
+console.log('approval signature evidence v72: ok')
