@@ -30,6 +30,43 @@ const employeeName = (employee: any) => [employee?.name, employee?.surname].filt
 const CONTRACT_DOCUMENTS = new Set(['employment_contract', 'dpp', 'dpc', 'amendment', 'termination'])
 const RESTRICTED_DELIVERY_DOCUMENTS = new Set(['wage_notice'])
 
+function bytesToBase64(bytes: Uint8Array) {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + 0x8000, bytes.length)))
+  }
+  return btoa(binary)
+}
+
+const htmlEscape = (value: unknown) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;')
+
+async function sendSignedCopy(request: any, document: any, signedBytes: Uint8Array) {
+  const resendApiKey = Deno.env.get('RESEND_API_KEY') || ''
+  const emailFrom = Deno.env.get('EMAIL_FROM') || ''
+  const email = String(request.delivery_email || '').trim().toLowerCase()
+  if (!resendApiKey || !emailFrom) throw new Error('Na serveru chybí konfigurace e-mailové služby.')
+  if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error('V žádosti chybí platný soukromý e-mail zaměstnance.')
+  const fileName = cleanName(String(document.file_name || document.title || 'podepsany-dokument').replace(/\.pdf$/i, '')) + '-podepsano.pdf'
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${resendApiKey}`,
+      'Content-Type': 'application/json',
+      'Idempotency-Key': `payroll-signed-${request.id}`,
+    },
+    body: JSON.stringify({
+      from: emailFrom,
+      to: [email],
+      subject: `Podepsané vyhotovení: ${document.title}`,
+      html: `<p>Dobrý den,</p><p>v příloze zasíláme konečné podepsané vyhotovení dokumentu <strong>${htmlEscape(document.title)}</strong>, který jste elektronicky uzavřel(a) v zaměstnaneckém portálu OLVEND.</p><p>Dokument si prosím uschovejte. Do 7 dnů ode dne jeho doručení můžete od dokumentu písemně odstoupit, pokud jste ještě nezačal(a) plnit.</p><p>S pozdravem<br>${htmlEscape(COMPANY.name)}</p>`,
+      attachments: [{ filename: fileName, content: bytesToBase64(signedBytes), content_type: 'application/pdf' }],
+    }),
+  })
+  const result = await response.json().catch(async () => ({ message: await response.text() }))
+  if (!response.ok) throw new Error(String(result?.message || result?.error || 'E-mailová služba zprávu odmítla.'))
+  return String(result?.id || '') || null
+}
+
 async function loadFonts() {
   const [regular, bold] = await Promise.all([
     fetch(`${APP_URL}/assets/fonts/Aptos-Narrow.ttf`),
@@ -244,7 +281,56 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   const { error: updateRequestError } = await admin.from('payroll_signing_requests').update({ status: 'signed', opened_at: request.opened_at || signedAt.toISOString(), completed_at: signedAt.toISOString(), signer_name: body.signer_name, signer_ip: ip || null, signer_user_agent: req.headers.get('user-agent') || '', evidence, withdrawal_deadline: withdrawalDeadline?.toISOString() || null }).eq('id', request.id)
   if (updateRequestError) throw new Error(updateRequestError.message)
   if (document.document_type === 'tax_declaration') await admin.from('payroll_tax_declaration_versions').update({ status: 'signed', signed_at: signedAt.toISOString() }).eq('document_id', document.id)
-  return { ...document, lifecycle_state: 'signed', file_sha256: finalDigest, storage_path: signedPath }
+
+  let deliveryStatus = request.document_regime === 'contract_conclusion' ? 'pending' : 'not_required'
+  let deliveredAt: string | null = null
+  let deliveryProviderId: string | null = null
+  let deliveryWarning: string | null = null
+  if (request.document_regime === 'contract_conclusion') {
+    try {
+      deliveryProviderId = await sendSignedCopy(request, { ...document, file_name: signedPath.split('/').pop() }, signedBytes)
+      deliveredAt = new Date().toISOString()
+      deliveryStatus = 'sent'
+      const { error: deliveryUpdateError } = await admin.from('payroll_signing_requests').update({
+        delivery_status: 'sent', delivered_at: deliveredAt, delivery_provider_id: deliveryProviderId,
+        evidence: { ...evidence, delivery: { method: 'automatic_email', email: request.delivery_email, sent_at: deliveredAt, provider_id: deliveryProviderId } },
+      }).eq('id', request.id)
+      if (deliveryUpdateError) throw new Error(`E-mail byl odeslán, ale potvrzení doručení se nepodařilo uložit: ${deliveryUpdateError.message}`)
+    } catch (error) {
+      deliveryStatus = 'failed'
+      deliveryWarning = error instanceof Error ? error.message : String(error)
+      await admin.from('payroll_signing_requests').update({
+        delivery_status: 'failed',
+        evidence: { ...evidence, delivery: { method: 'automatic_email', email: request.delivery_email, failed_at: new Date().toISOString(), error: deliveryWarning } },
+      }).eq('id', request.id)
+    }
+  }
+  return { ...document, lifecycle_state: 'signed', file_sha256: finalDigest, storage_path: signedPath, delivery_email: request.delivery_email, delivery_status: deliveryStatus, delivered_at: deliveredAt, delivery_provider_id: deliveryProviderId, delivery_warning: deliveryWarning }
+}
+
+async function retrySignedDelivery(admin: ReturnType<typeof createClient>, actor: any, body: any) {
+  if (!actor.can_manage_payroll) throw new Error('Přístup k opakování doručení byl odepřen.')
+  const { data: request, error: requestError } = await admin.from('payroll_signing_requests').select('*').eq('id', body.request_id).single()
+  if (requestError || !request) throw new Error(requestError?.message || 'Žádost nebyla nalezena.')
+  if (request.status !== 'signed' || request.document_regime !== 'contract_conclusion') throw new Error('E-mailem lze odeslat pouze podepsané vyhotovení elektronicky uzavřené smlouvy.')
+  if (!request.delivery_email) throw new Error('V žádosti chybí soukromý e-mail zaměstnance.')
+  const { data: document, error: documentError } = await admin.from('payroll_employee_documents').select('*').eq('id', request.document_id).eq('lifecycle_state', 'signed').single()
+  if (documentError || !document) throw new Error(documentError?.message || 'Podepsaný dokument nebyl nalezen.')
+  const { data: storedFile, error: downloadError } = await admin.storage.from(document.storage_bucket).download(document.storage_path)
+  if (downloadError || !storedFile) throw new Error(downloadError?.message || 'Podepsané PDF se nepodařilo načíst.')
+  const signedBytes = new Uint8Array(await storedFile.arrayBuffer())
+  try {
+    const providerId = await sendSignedCopy(request, document, signedBytes)
+    const deliveredAt = new Date().toISOString()
+    const evidence = { ...(request.evidence || {}), delivery: { method: 'automatic_email', email: request.delivery_email, sent_at: deliveredAt, provider_id: providerId, retried_by_employee_id: actor.id } }
+    const { error: updateError } = await admin.from('payroll_signing_requests').update({ delivery_status: 'sent', delivered_at: deliveredAt, delivery_provider_id: providerId, evidence, updated_by: actor.id }).eq('id', request.id)
+    if (updateError) throw new Error(updateError.message)
+    return { ...request, lifecycle_state: 'signed', file_name: document.file_name, delivery_status: 'sent', delivered_at: deliveredAt, delivery_provider_id: providerId }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await admin.from('payroll_signing_requests').update({ delivery_status: 'failed', evidence: { ...(request.evidence || {}), delivery: { method: 'automatic_email', email: request.delivery_email, failed_at: new Date().toISOString(), error: message, retried_by_employee_id: actor.id } }, updated_by: actor.id }).eq('id', request.id)
+    throw error
+  }
 }
 
 async function recordManualDelivery(admin: ReturnType<typeof createClient>, actor: any, body: any) {
@@ -273,6 +359,7 @@ Deno.serve(async (req) => {
     let document = null
     if (body.action === 'sign_document') document = await signDocument(admin, actor, body, req)
     else if (body.action === 'prepare_signing_request') document = await prepareSigningRequest(admin, actor, body)
+    else if (body.action === 'retry_signed_delivery') document = await retrySignedDelivery(admin, actor, body)
     else if (body.action === 'record_manual_delivery') document = await recordManualDelivery(admin, actor, body)
     else {
       if (!actor.can_manage_payroll) return json({ error: 'Přístup k mzdovým dokumentům byl odepřen.' }, 403)
@@ -283,7 +370,7 @@ Deno.serve(async (req) => {
           : null
     }
     if (!document) return json({ error: 'Neznámá akce.' }, 400)
-    return json({ ok: true, document_id: document.document_id || document.id, request_id: document.document_id ? document.id : null, file_name: document.file_name, lifecycle_state: document.lifecycle_state, delivery_email: document.delivery_email || null, delivery_status: document.delivery_status || null })
+    return json({ ok: true, document_id: document.document_id || document.id, request_id: document.document_id ? document.id : null, file_name: document.file_name, lifecycle_state: document.lifecycle_state, delivery_email: document.delivery_email || null, delivery_status: document.delivery_status || null, delivered_at: document.delivered_at || null, delivery_provider_id: document.delivery_provider_id || null, delivery_warning: document.delivery_warning || null })
   } catch (error) {
     console.error(error)
     return json({ error: error instanceof Error ? error.message : String(error) }, 500)
