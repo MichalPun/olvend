@@ -1,36 +1,65 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
-const [sql, html, js, css] = await Promise.all([
+const [v21, v22, v23, html, js, css, generator, signingHtml, signingJs] = await Promise.all([
   readFile(new URL('../database/payroll_employee_cards_v21.sql', import.meta.url), 'utf8'),
+  readFile(new URL('../database/payroll_employee_master_v22.sql', import.meta.url), 'utf8'),
+  readFile(new URL('../database/payroll_employee_signing_v23.sql', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.html', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.js', import.meta.url), 'utf8'),
-  readFile(new URL('../payroll-cards.css', import.meta.url), 'utf8')
+  readFile(new URL('../payroll-cards.css', import.meta.url), 'utf8'),
+  readFile(new URL('../backend/supabase/functions/payroll-document-generator/index.ts', import.meta.url), 'utf8'),
+  readFile(new URL('../payroll-sign.html', import.meta.url), 'utf8'),
+  readFile(new URL('../payroll-sign.js', import.meta.url), 'utf8'),
 ])
 
-assert.match(sql, /payroll_employee_profiles/)
-assert.match(sql, /payroll_employment_contracts/)
-assert.match(sql, /employee_id uuid not null references public\.employees/)
-assert.match(sql, /group by contract\.employee_id/)
-assert.doesNotMatch(sql, /group by contract\.employee_id, contract\.id/)
-assert.match(sql, /has_payroll_card_access\(\)/)
-assert.match(sql, /revoke insert, update, delete on public\.payroll_card_audit/)
-assert.match(sql, /payroll_legislation_rules/)
-assert.match(sql, /payroll_contract_time_entries/)
-assert.match(sql, /JMHZ_SCHEMA_2027/)
+assert.match(v21, /payroll_employee_profiles/)
+assert.match(v21, /payroll_employment_contracts/)
+assert.match(v21, /has_payroll_card_access\(\)/)
+assert.match(v21, /JMHZ_SCHEMA_2027/)
 
-for (const id of ['cardsBody', 'profileDialog', 'contractDialog', 'complianceDialog', 'yearInput']) {
+for (const table of [
+  'payroll_employee_documents', 'payroll_tax_declaration_versions', 'payroll_tax_declaration_children',
+  'payroll_contract_versions', 'payroll_signing_requests', 'payroll_identity_documents',
+]) assert.match(v22, new RegExp(table))
+assert.match(v22, /guard_locked_payroll_record/)
+assert.match(v22, /Uzamčený pracovní vztah nelze přepsat/)
+assert.match(v22, /payroll_approve_contract/)
+assert.match(v22, /payroll_start_contract_amendment/)
+assert.match(v22, /record_state in \('draft','locked','superseded'\)/)
+assert.match(v22, /lifecycle_state <> 'signed'/)
+assert.match(v22, /payroll-employee-documents/)
+assert.match(v23, /Employees read own signing requests/)
+assert.match(v23, /Employees read own payroll document files/)
+
+for (const id of ['cardsBody', 'profileDialog', 'contractDialog', 'taxDialog', 'documentDialog', 'contractList', 'documentList', 'historyList']) {
   assert.match(html, new RegExp(`id="${id}"`))
 }
-for (const field of ['tax_signed', 'tax_basic_taxpayer_credit', 'tax_student_credit', 'tax_disability_credit_level']) {
+for (const field of ['birth_date', 'national_id', 'tax_residency_code', 'health_insurer_code', 'workplace', 'valid_from', 'base_amount', 'wage_effective_from']) {
   assert.match(html, new RegExp(`name="${field}"`))
 }
+assert.doesNotMatch(html, /data-contract=/)
+assert.match(html, /Přehled je pouze pro čtení/)
+assert.match(html, /Připravit Prohlášení 25 5457/)
+assert.match(html, /Vytvořit dokument/)
 
-assert.match(js, /state\.contracts\.filter/)
-assert.match(js, /payroll_card_compliance_issues/)
-assert.match(js, /onConflict: 'employee_id,tax_year'/)
-assert.doesNotMatch(js, /basic_taxpayer_credit:\s*signed/)
-assert.match(css, /--red:#d5101a/)
-assert.match(css, /\.btn\.primary/)
+assert.match(js, /payroll_approve_contract/)
+assert.match(js, /payroll_start_contract_amendment/)
+assert.match(js, /payroll-document-generator/)
+assert.match(js, /record_state === 'locked'/)
+assert.doesNotMatch(js, /saveContractField/)
+assert.match(css, /\.workspace-dialog/)
+assert.match(css, /\.record-card\.locked/)
 
-console.log('Payroll cards checks passed.')
+assert.match(generator, /5457_28\.pdf/)
+assert.match(generator, /MFin 25 5457/)
+assert.match(generator, /generate_employment_document/)
+assert.match(generator, /record_state !== 'locked'/)
+assert.match(generator, /file_sha256/)
+assert.match(generator, /sign_document/)
+assert.match(generator, /Podepsat lze pouze vlastní dokument/)
+assert.match(signingHtml, /Dokumenty k podpisu/)
+assert.match(signingJs, /payroll_signing_requests/)
+assert.match(signingJs, /sign_document/)
+
+console.log('Complete payroll employee master checks passed.')

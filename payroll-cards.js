@@ -1,294 +1,330 @@
 import { supabase } from './supabase.js'
 
+const $ = (id) => document.getElementById(id)
 const el = {
-  body: document.getElementById('cardsBody'),
-  search: document.getElementById('searchInput'),
-  filter: document.getElementById('statusFilter'),
-  year: document.getElementById('yearInput'),
-  refresh: document.getElementById('refreshBtn'),
-  saveState: document.getElementById('saveState'),
-  personCount: document.getElementById('personCount'),
-  contractCount: document.getElementById('contractCount'),
-  readyCount: document.getElementById('readyCount'),
-  incompleteCount: document.getElementById('incompleteCount'),
-  ruleCount: document.getElementById('ruleCount'),
-  issueCount: document.getElementById('issueCount'),
-  rowSummary: document.getElementById('rowSummary'),
-  filterSummary: document.getElementById('filterSummary'),
-  addContract: document.getElementById('addContractBtn'),
-  contractDialog: document.getElementById('contractDialog'),
-  contractForm: document.getElementById('contractForm'),
-  contractEmployee: document.getElementById('contractEmployee'),
-  saveContract: document.getElementById('saveContractBtn'),
-  profileDialog: document.getElementById('profileDialog'),
-  profileForm: document.getElementById('profileForm'),
-  profileEmployeeId: document.getElementById('profileEmployeeId'),
-  profileTitle: document.getElementById('profileTitle'),
-  saveProfile: document.getElementById('saveProfileBtn'),
-  complianceBtn: document.getElementById('complianceBtn'),
-  complianceDialog: document.getElementById('complianceDialog'),
-  closeCompliance: document.getElementById('closeComplianceBtn'),
-  issueList: document.getElementById('issueList'),
-  ruleList: document.getElementById('ruleList'),
-  rulesReviewed: document.getElementById('rulesReviewed')
+  body: $('cardsBody'), search: $('searchInput'), filter: $('statusFilter'), year: $('yearInput'), refresh: $('refreshBtn'), saveState: $('saveState'),
+  personCount: $('personCount'), contractCount: $('contractCount'), lockedCount: $('lockedCount'), incompleteCount: $('incompleteCount'), signatureCount: $('signatureCount'), issueCount: $('issueCount'), rowSummary: $('rowSummary'), filterSummary: $('filterSummary'),
+  profileDialog: $('profileDialog'), profileForm: $('profileForm'), profileEmployeeId: $('profileEmployeeId'), profileTitle: $('profileTitle'), profileSubtitle: $('profileSubtitle'), saveProfile: $('saveProfileBtn'), closeProfile: $('closeProfileBtn'),
+  contractList: $('contractList'), addContract: $('addContractBtn'), contractDialog: $('contractDialog'), contractForm: $('contractForm'), contractDialogTitle: $('contractDialogTitle'), saveContract: $('saveContractBtn'), closeContract: $('closeContractBtn'), cancelContract: $('cancelContractBtn'),
+  taxPanel: $('taxDeclarationPanel'), childList: $('childList'), prepareTax: $('prepareTaxBtn'), addChild: $('addChildBtn'), taxDialog: $('taxDialog'), taxForm: $('taxForm'), saveTax: $('saveTaxBtn'), closeTax: $('closeTaxBtn'), cancelTax: $('cancelTaxBtn'),
+  documentList: $('documentList'), createDocument: $('createDocumentBtn'), uploadDocument: $('uploadDocumentBtn'), uploadInput: $('documentUploadInput'), documentDialog: $('documentDialog'), documentForm: $('documentForm'), documentContractSelect: $('documentContractSelect'), generateDocument: $('generateDocumentBtn'), closeDocument: $('closeDocumentBtn'), cancelDocument: $('cancelDocumentBtn'),
+  historyList: $('historyList'), personTabState: $('personTabState'), contractTabCount: $('contractTabCount'), taxTabState: $('taxTabState'), documentTabCount: $('documentTabCount'),
+  complianceBtn: $('complianceBtn'), complianceDialog: $('complianceDialog'), closeCompliance: $('closeComplianceBtn'), issueList: $('issueList'), ruleList: $('ruleList'), rulesReviewed: $('rulesReviewed')
 }
 
-const state = { employees: [], profiles: [], contracts: [], taxes: [], issues: [], rules: [], rows: [] }
+const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], audits: [], issues: [], rules: [], activeEmployeeId: null }
 const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const emptyToNull = (value) => String(value ?? '').trim() || null
 const numberOrNull = (value) => value === '' || value == null ? null : Number(value)
+const boolOrNull = (value) => value === '' || value == null ? null : value === true || value === 'true'
 const fullName = (employee) => [employee?.name, employee?.surname].filter(Boolean).join(' ')
-const kindLabel = { hpp: 'HPP', dpp: 'DPP', dpc: 'DPČ', executive: 'Výkon funkce', other: 'Jiný' }
-const payLabel = { monthly: 'Měsíční', hourly: 'Hodinová', task: 'Úkolová' }
+const dateLabel = (value) => value ? new Date(`${String(value).slice(0, 10)}T12:00:00`).toLocaleDateString('cs-CZ') : 'neuvedeno'
+const dateTimeLabel = (value) => value ? new Date(value).toLocaleString('cs-CZ') : 'neuvedeno'
+const money = (value) => value == null ? 'neuvedeno' : `${Number(value).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Kč`
+const kindLabel = { hpp: 'HPP', dpp: 'DPP', dpc: 'DPČ', executive: 'Výkon funkce', other: 'Jiný vztah' }
+const payLabel = { monthly: 'měsíčně', hourly: 'za hodinu', task: 'úkolově' }
+const documentLabel = { employment_contract: 'Pracovní smlouva', dpp: 'Dohoda o provedení práce', dpc: 'Dohoda o pracovní činnosti', amendment: 'Dodatek', wage_notice: 'Mzdový výměr', termination: 'Ukončení', tax_declaration: 'Prohlášení poplatníka', annual_settlement: 'Roční zúčtování', identity: 'Doklad totožnosti', health_insurance: 'Zdravotní pojištění', social_insurance: 'Sociální pojištění', student_confirmation: 'Potvrzení o studiu', disability_confirmation: 'Potvrzení invalidity', pension_confirmation: 'Potvrzení důchodu', child_document: 'Doklad dítěte', other: 'Jiný dokument' }
+const stateLabel = { draft: 'Rozpracováno', prepared: 'Připraveno', sent_for_signature: 'Čeká na podpis', signed: 'Podepsáno', rejected: 'Odmítnuto', superseded: 'Nahrazeno', archived: 'Archivováno' }
 
-function setState(message, type = '') {
-  el.saveState.textContent = message
-  el.saveState.className = `save-state ${type}`.trim()
-}
-
-function profileFor(employeeId) { return state.profiles.find((row) => String(row.employee_id) === String(employeeId)) || {} }
-function taxFor(employeeId) { return state.taxes.find((row) => String(row.employee_id) === String(employeeId)) || null }
-function employeeFor(employeeId) { return state.employees.find((row) => String(row.id) === String(employeeId)) }
-function issuesFor(employeeId, contractId = null) {
-  return state.issues.filter((issue) => String(issue.employee_id) === String(employeeId) && (!issue.contract_id || !contractId || String(issue.contract_id) === String(contractId)))
-}
-
-function cardStatus(employeeId) {
-  const contracts = state.contracts.filter((row) => String(row.employee_id) === String(employeeId))
-  const issues = issuesFor(employeeId)
-  if (!contracts.length || issues.some((item) => item.severity === 'error')) return 'error'
-  if (issues.length || contracts.some((item) => item.status === 'draft')) return 'warning'
-  return 'ready'
-}
+function setState(message, type = '') { el.saveState.textContent = message; el.saveState.className = `save-state ${type}`.trim() }
+function employeeFor(id) { return state.employees.find((row) => String(row.id) === String(id)) }
+function profileFor(id) { return state.profiles.find((row) => String(row.employee_id) === String(id)) || {} }
+function contractsFor(id) { return state.contracts.filter((row) => String(row.employee_id) === String(id) && row.record_state !== 'superseded') }
+function documentsFor(id) { return state.documents.filter((row) => String(row.employee_id) === String(id)) }
+function taxFor(id) { return state.taxes.filter((row) => String(row.employee_id) === String(id)).sort((a, b) => Number(b.version_no) - Number(a.version_no))[0] || null }
+function issuesFor(id) { return state.issues.filter((row) => String(row.employee_id) === String(id)) }
+function cardStatus(id) { const issues = issuesFor(id); const contracts = contractsFor(id); return !contracts.length || issues.some((x) => x.severity === 'error') ? 'error' : issues.length || contracts.some((x) => x.record_state === 'draft') ? 'warning' : 'ready' }
 
 async function load() {
   setState('Načítám mzdové karty…')
   el.refresh.disabled = true
   try {
     const year = Number(el.year.value)
-    const [employees, profiles, contracts, taxes, issues, rules] = await Promise.all([
+    const results = await Promise.all([
       supabase.from('employees').select('id,name,surname,email,phone,active').eq('active', true).order('surname').order('name'),
       supabase.from('payroll_employee_profiles').select('*'),
       supabase.from('payroll_employment_contracts').select('*').order('primary_contract', { ascending: false }).order('valid_from', { ascending: false, nullsFirst: false }),
-      supabase.from('payroll_tax_declarations').select('*').eq('tax_year', year),
+      supabase.from('payroll_tax_declaration_versions').select('*').eq('tax_year', year).order('version_no', { ascending: false }),
+      supabase.from('payroll_tax_declaration_children').select('*'),
+      supabase.from('payroll_employee_documents').select('*').order('created_at', { ascending: false }),
+      supabase.from('payroll_card_audit').select('*').order('changed_at', { ascending: false }).limit(1000),
       supabase.rpc('payroll_card_compliance_issues', { p_year: year }),
       supabase.from('payroll_legislation_rules').select('*').eq('active', true).lte('valid_from', `${year}-12-31`).or(`valid_to.is.null,valid_to.gte.${year}-01-01`).order('valid_from', { ascending: false })
     ])
-    for (const result of [employees, profiles, contracts, taxes, issues, rules]) if (result.error) throw result.error
-    state.employees = employees.data || []
-    state.profiles = profiles.data || []
-    state.contracts = contracts.data || []
-    state.taxes = taxes.data || []
-    state.issues = issues.data || []
-    state.rules = rules.data || []
-    buildRows()
-    render()
+    for (const result of results) if (result.error) throw result.error
+    ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.audits, state.issues, state.rules] = results.map((result) => result.data || [])
+    renderOverview(); renderCompliance()
+    if (state.activeEmployeeId) renderActiveCard()
     setState(`Načteno pro rok ${year}.`, 'success')
   } catch (error) {
     console.error(error)
-    const missing = error?.code === 'PGRST205' || String(error?.message || '').includes('payroll_employee_profiles')
-    setState(missing ? 'Databázová část mzdových karet ještě není nasazená.' : `Načtení selhalo: ${error.message}`, 'error')
-    el.body.innerHTML = `<tr><td class="cell" colspan="14">${esc(missing ? 'Po nasazení databázové migrace se zde zobrazí mzdové karty.' : error.message)}</td></tr>`
-  } finally {
-    el.refresh.disabled = false
-  }
+    const missing = error?.code === 'PGRST205' || String(error?.message || '').includes('payroll_tax_declaration_versions')
+    setState(missing ? 'Nová databázová část úplné mzdové karty ještě není nasazená.' : `Načtení selhalo: ${error.message}`, 'error')
+    el.body.innerHTML = `<tr><td colspan="11" class="empty">${esc(error.message)}</td></tr>`
+  } finally { el.refresh.disabled = false }
 }
 
-function buildRows() {
-  state.rows = []
-  state.employees.forEach((employee) => {
-    const contracts = state.contracts.filter((row) => String(row.employee_id) === String(employee.id))
-    if (!contracts.length) state.rows.push({ employee, contract: null, first: true })
-    else contracts.forEach((contract, index) => state.rows.push({ employee, contract, first: index === 0 }))
-  })
-  el.contractEmployee.innerHTML = state.employees.map((employee) => `<option value="${esc(employee.id)}">${esc(fullName(employee))}</option>`).join('')
-}
-
-function rowMatches(row) {
+function rowMatches(employee) {
   const query = el.search.value.trim().toLocaleLowerCase('cs-CZ')
-  const status = cardStatus(row.employee.id)
+  const status = cardStatus(employee.id)
   if (el.filter.value === 'ready' && status !== 'ready') return false
   if (el.filter.value === 'incomplete' && status === 'ready') return false
   if (!query) return true
-  const profile = profileFor(row.employee.id)
-  return [fullName(row.employee), profile.personal_number, row.contract?.job_title, row.contract?.contract_code, row.contract?.employment_kind]
-    .filter(Boolean).join(' ').toLocaleLowerCase('cs-CZ').includes(query)
-}
-
-function render() {
-  const visible = state.rows.filter(rowMatches)
-  const readyEmployees = state.employees.filter((employee) => cardStatus(employee.id) === 'ready').length
-  el.personCount.textContent = state.employees.length
-  el.contractCount.textContent = state.contracts.length
-  el.readyCount.textContent = readyEmployees
-  el.incompleteCount.textContent = state.employees.length - readyEmployees
-  el.ruleCount.textContent = state.rules.length
-  el.issueCount.textContent = state.issues.length
-  el.rowSummary.textContent = `${visible.length} z ${state.rows.length} řádků`
-  el.filterSummary.textContent = el.filter.value === 'all' ? '' : el.filter.options[el.filter.selectedIndex].textContent
-  el.body.innerHTML = visible.map((row, index) => renderRow(row, index)).join('') || '<tr><td class="cell" colspan="14">Filtru neodpovídá žádná karta.</td></tr>'
-  bindRows()
-  renderCompliance()
-}
-
-function renderRow({ employee, contract, first }, index) {
   const profile = profileFor(employee.id)
+  return [fullName(employee), profile.personal_number, ...contractsFor(employee.id).flatMap((c) => [c.job_title, c.contract_code, c.employment_kind])].filter(Boolean).join(' ').toLocaleLowerCase('cs-CZ').includes(query)
+}
+
+function renderOverview() {
+  const employees = state.employees.filter(rowMatches)
+  const currentContracts = state.contracts.filter((c) => c.record_state !== 'superseded')
+  el.personCount.textContent = state.employees.length
+  el.contractCount.textContent = currentContracts.length
+  el.lockedCount.textContent = currentContracts.filter((c) => c.record_state === 'locked').length
+  el.incompleteCount.textContent = state.employees.filter((e) => cardStatus(e.id) !== 'ready').length
+  el.signatureCount.textContent = state.documents.filter((d) => ['prepared', 'sent_for_signature'].includes(d.lifecycle_state)).length
+  el.issueCount.textContent = state.issues.length
+  el.rowSummary.textContent = `${employees.length} z ${state.employees.length} osob`
+  el.filterSummary.textContent = el.filter.value === 'all' ? '' : el.filter.options[el.filter.selectedIndex].textContent
+  el.body.innerHTML = employees.map((employee, index) => overviewRow(employee, index)).join('') || '<tr><td colspan="11" class="empty">Filtru neodpovídá žádná karta.</td></tr>'
+  document.querySelectorAll('[data-open-card]').forEach((button) => button.addEventListener('click', () => openProfile(button.dataset.openCard)))
+}
+
+function overviewRow(employee, index) {
+  const profile = profileFor(employee.id)
+  const contracts = contractsFor(employee.id)
   const tax = taxFor(employee.id)
+  const documents = documentsFor(employee.id)
   const status = cardStatus(employee.id)
-  const rowClass = `${first ? 'group-start ' : ''}${status === 'error' ? 'row-error' : status === 'warning' ? 'row-warning' : ''}`.trim()
-  const statusSymbol = status === 'ready' ? '✓' : status === 'warning' ? '!' : '×'
-  const employeeCell = first
-    ? `<button type="button" data-profile="${employee.id}">${esc(fullName(employee))}<small>${state.contracts.filter((item) => String(item.employee_id) === String(employee.id)).length} pracovních vztahů · otevřít osobní údaje</small></button>`
-    : `<span class="same-person">↳ další vztah stejné osoby</span>`
-  if (!contract) return `<tr class="${rowClass}"><td class="cell"><span class="row-number">${index + 1}</span></td><td class="cell"><span class="status-dot error">${statusSymbol}</span></td><td class="employee-cell">${employeeCell}</td><td class="cell">${esc(profile.personal_number || 'Chybí')}</td><td class="cell"><button class="cell-button primary-link" data-add-for="${employee.id}" type="button">+ Založit</button></td><td class="cell" colspan="8">Bez pracovního vztahu</td><td class="cell"><button class="cell-button" data-profile="${employee.id}" type="button">Karta</button></td></tr>`
-
-  const issueFields = issuesFor(employee.id, contract.id).map((item) => item.rule_code)
-  const missingContract = issueFields.includes('CONTRACT_REQUIRED')
-  return `<tr class="${rowClass}">
-    <td class="cell"><span class="row-number">${index + 1}</span></td>
-    <td class="cell"><span class="status-dot ${status}" title="${esc(issuesFor(employee.id, contract.id).map((item) => item.message).join(' '))}">${statusSymbol}</span></td>
-    <td class="employee-cell">${employeeCell}</td>
-    <td class="cell">${esc(profile.personal_number || 'Chybí')}</td>
-    <td class="cell"><span class="kind ${esc(contract.employment_kind)}">${esc(kindLabel[contract.employment_kind] || contract.employment_kind)}</span></td>
-    <td><input class="cell-input ${missingContract && !contract.job_title ? 'missing' : ''}" data-contract="${contract.id}" data-field="job_title" value="${esc(contract.job_title || '')}" placeholder="Doplnit pozici" /></td>
-    <td><input class="cell-input ${missingContract && !contract.valid_from ? 'missing' : ''}" data-contract="${contract.id}" data-field="valid_from" type="date" value="${esc(contract.valid_from || '')}" /></td>
-    <td><input class="cell-input" data-contract="${contract.id}" data-field="valid_to" type="date" value="${esc(contract.valid_to || '')}" /></td>
-    <td><input class="cell-input" data-contract="${contract.id}" data-field="weekly_hours" type="number" min="0" max="40" step="0.25" value="${esc(contract.weekly_hours ?? '')}" placeholder="h/týden" /></td>
-    <td><select class="cell-select" data-contract="${contract.id}" data-field="pay_type">${Object.entries(payLabel).map(([value, label]) => `<option value="${value}" ${contract.pay_type === value ? 'selected' : ''}>${label}</option>`).join('')}</select></td>
-    <td><input class="cell-input money ${missingContract && contract.base_amount == null ? 'missing' : ''}" data-contract="${contract.id}" data-field="base_amount" type="number" min="0" step="0.01" value="${esc(contract.base_amount ?? '')}" placeholder="Doplnit Kč" /></td>
-    <td><select class="cell-select" data-profile-field="health_insurer_code" data-employee="${employee.id}">${['','111','201','205','207','209','211','213'].map((value) => `<option value="${value}" ${String(profile.health_insurer_code || '') === value ? 'selected' : ''}>${value || 'Vybrat'}</option>`).join('')}</select></td>
-    <td><select class="cell-select" data-tax="${employee.id}"><option value="false" ${!tax?.signed ? 'selected' : ''}>Nepodepsáno</option><option value="true" ${tax?.signed ? 'selected' : ''}>Podepsáno</option></select></td>
-    <td class="cell"><button class="cell-button" data-profile="${employee.id}" type="button">Karta</button></td>
-  </tr>`
+  const primary = contracts.find((c) => c.primary_contract) || contracts[0]
+  const contractsHtml = contracts.length ? contracts.map((c) => `<span class="badge ${c.record_state}">${c.record_state === 'locked' ? '<span class="lock-icon">🔒</span>' : ''}${esc(kindLabel[c.employment_kind] || c.employment_kind)} · ${esc(c.job_title || 'bez pozice')}</span>`).join(' ') : '<span class="required-note">Chybí pracovní vztah</span>'
+  const taxHtml = tax ? `<span class="badge ${tax.status === 'signed' ? 'signed' : 'waiting'}">${esc(stateLabel[tax.status] || tax.status)} · v${tax.version_no}</span>` : '<span class="required-note">Není připraveno</span>'
+  return `<tr class="row-${status}"><td><span class="row-number">${index + 1}</span></td><td><span class="status-dot ${status}">${status === 'ready' ? '✓' : status === 'warning' ? '!' : '×'}</span></td><td><button class="employee-open" data-open-card="${employee.id}">${esc(fullName(employee))}<small>${esc(employee.email || employee.phone || 'bez kontaktu')}</small></button></td><td class="overview-cell"><strong>${esc(profile.personal_number || 'chybí')}</strong></td><td class="overview-cell">${contractsHtml}</td><td class="overview-cell"><strong>${primary ? dateLabel(primary.valid_from) : '—'}</strong><small>${primary?.valid_to ? `do ${dateLabel(primary.valid_to)}` : 'bez konce'}</small></td><td class="overview-cell"><strong>${primary ? money(primary.base_amount) : '—'}</strong><small>${primary ? payLabel[primary.pay_type] : ''}</small></td><td class="overview-cell"><strong>${esc(profile.health_insurer_code || 'chybí')}</strong><small>${profile.health_insurance_minimum_exemption ? 'výjimka z minima' : ''}</small></td><td>${taxHtml}</td><td class="overview-cell"><strong>${documents.length}</strong><small>${documents.filter((d) => d.lifecycle_state === 'signed').length} podepsaných</small></td><td><button class="btn small" data-open-card="${employee.id}" type="button">Otevřít kartu</button></td></tr>`
 }
 
-function bindRows() {
-  document.querySelectorAll('[data-contract]').forEach((input) => input.addEventListener('change', () => saveContractField(input)))
-  document.querySelectorAll('[data-profile-field]').forEach((input) => input.addEventListener('change', () => saveProfilePatch(input.dataset.employee, { [input.dataset.profileField]: emptyToNull(input.value) })))
-  document.querySelectorAll('[data-tax]').forEach((input) => input.addEventListener('change', () => saveTaxDeclaration(input.dataset.tax, input.value === 'true')))
-  document.querySelectorAll('[data-profile]').forEach((button) => button.addEventListener('click', () => openProfile(button.dataset.profile)))
-  document.querySelectorAll('[data-add-for]').forEach((button) => button.addEventListener('click', () => openContract(button.dataset.addFor)))
+function activateTab(name) {
+  document.querySelectorAll('[data-tab]').forEach((button) => button.classList.toggle('active', button.dataset.tab === name))
+  document.querySelectorAll('[data-panel]').forEach((panel) => panel.classList.toggle('active', panel.dataset.panel === name))
 }
 
-async function saveContractField(input) {
-  const field = input.dataset.field
-  const numeric = new Set(['weekly_hours', 'base_amount'])
-  const value = numeric.has(field) ? numberOrNull(input.value) : emptyToNull(input.value)
-  input.disabled = true
-  setState('Ukládám změnu…')
-  try {
-    const { error } = await supabase.from('payroll_employment_contracts').update({ [field]: value }).eq('id', input.dataset.contract)
-    if (error) throw error
-    setState('Změna byla uložena.', 'success')
-    await load()
-  } catch (error) {
-    setState(`Uložení selhalo: ${error.message}`, 'error')
-  } finally { input.disabled = false }
-}
-
-async function saveProfilePatch(employeeId, patch, reload = true) {
-  setState('Ukládám osobní údaje…')
-  const { error } = await supabase.from('payroll_employee_profiles').upsert({ employee_id: employeeId, ...patch }, { onConflict: 'employee_id' })
-  if (error) { setState(`Uložení selhalo: ${error.message}`, 'error'); throw error }
-  setState('Osobní údaje byly uloženy.', 'success')
-  if (reload) await load()
-}
-
-async function saveTaxDeclaration(employeeId, signed) {
-  setState('Ukládám daňové prohlášení…')
-  const payload = { employee_id: employeeId, tax_year: Number(el.year.value), signed, signed_on: signed ? new Date().toISOString().slice(0, 10) : null }
-  const { error } = await supabase.from('payroll_tax_declarations').upsert(payload, { onConflict: 'employee_id,tax_year' })
-  if (error) return setState(`Uložení selhalo: ${error.message}`, 'error')
-  await load()
-}
-
-function openProfile(employeeId) {
-  const employee = employeeFor(employeeId)
-  const profile = profileFor(employeeId)
-  el.profileEmployeeId.value = employeeId
-  el.profileTitle.textContent = fullName(employee)
+function openProfile(employeeId, tab = 'person') {
+  state.activeEmployeeId = employeeId
+  const employee = employeeFor(employeeId); const profile = profileFor(employeeId)
+  el.profileEmployeeId.value = employeeId; el.profileTitle.textContent = fullName(employee); el.profileSubtitle.textContent = `${profile.personal_number ? `Osobní číslo ${profile.personal_number}` : 'Osobní číslo zatím chybí'} · ${contractsFor(employeeId).length} pracovních vztahů`
   for (const field of el.profileForm.elements) {
     if (!field.name) continue
-    const taxField = field.name.startsWith('tax_')
-    const source = taxField ? (taxFor(employeeId) || {}) : profile
-    const key = taxField ? field.name.slice(4) : field.name
-    if (field.type === 'checkbox') field.checked = Boolean(source[key])
-    else field.value = source[key] ?? (['citizenship_code', 'tax_residency_code'].includes(field.name) ? 'CZ' : '')
+    if (field.type === 'checkbox') field.checked = Boolean(profile[field.name])
+    else field.value = profile[field.name] ?? (['citizenship_code', 'tax_residency_code', 'country_code'].includes(field.name) ? 'CZ' : '')
   }
-  el.profileDialog.showModal()
+  renderActiveCard(); activateTab(tab); el.profileDialog.showModal()
 }
 
-async function saveProfileForm() {
-  const employeeId = el.profileEmployeeId.value
-  const form = new FormData(el.profileForm)
-  const payload = Object.fromEntries([...form.entries()].filter(([key]) => !key.startsWith('tax_')).map(([key, value]) => [key, emptyToNull(value)]))
-  payload.health_insurance_minimum_exemption = el.profileForm.elements.health_insurance_minimum_exemption.checked
-  const taxPayload = {
-    employee_id: employeeId,
-    tax_year: Number(el.year.value),
-    signed: el.profileForm.elements.tax_signed.checked,
-    signed_on: emptyToNull(el.profileForm.elements.tax_signed_on.value),
-    basic_taxpayer_credit: el.profileForm.elements.tax_basic_taxpayer_credit.checked,
-    student_credit: el.profileForm.elements.tax_student_credit.checked,
-    disability_credit_level: Number(el.profileForm.elements.tax_disability_credit_level.value || 0),
-    annual_settlement_requested: el.profileForm.elements.tax_annual_settlement_requested.checked,
-    annual_settlement_requested_on: emptyToNull(el.profileForm.elements.tax_annual_settlement_requested_on.value),
-    note: emptyToNull(el.profileForm.elements.tax_note.value)
-  }
-  el.saveProfile.disabled = true
-  try {
-    await saveProfilePatch(employeeId, payload, false)
-    const { error: taxError } = await supabase.from('payroll_tax_declarations').upsert(taxPayload, { onConflict: 'employee_id,tax_year' })
-    if (taxError) throw taxError
-    el.profileDialog.close()
-    await load()
-  } finally { el.saveProfile.disabled = false }
+function renderActiveCard() {
+  if (!state.activeEmployeeId) return
+  const profile = profileFor(state.activeEmployeeId); const contracts = contractsFor(state.activeEmployeeId); const tax = taxFor(state.activeEmployeeId); const documents = documentsFor(state.activeEmployeeId)
+  const profileComplete = profile.birth_date && profile.national_id && profile.street && profile.city && profile.postal_code && profile.health_insurer_code
+  el.personTabState.textContent = profileComplete ? '✓' : '!'; el.contractTabCount.textContent = contracts.length; el.taxTabState.textContent = tax?.status === 'signed' ? '✓' : '!'; el.documentTabCount.textContent = documents.length
+  renderContracts(); renderTax(); renderDocuments(); renderHistory()
 }
 
-function openContract(employeeId = '') {
-  el.contractForm.reset()
-  el.contractEmployee.value = employeeId || state.employees[0]?.id || ''
+function renderContracts() {
+  const contracts = contractsFor(state.activeEmployeeId)
+  el.contractList.innerHTML = contracts.map((c) => `<article class="record-card ${c.record_state}"><div class="record-card-head"><div><h4>${esc(kindLabel[c.employment_kind] || c.employment_kind)} · ${esc(c.job_title || 'Bez pozice')}</h4><p>Verze ${c.version_no || 1}${c.contract_code ? ` · ${esc(c.contract_code)}` : ''} · ${c.record_state === 'locked' ? 'uzamčeno' : 'rozpracováno'}</p></div><div class="record-actions">${c.record_state === 'draft' ? `<button class="btn small" data-edit-contract="${c.id}" type="button">Upravit</button><button class="btn small primary" data-approve-contract="${c.id}" type="button">Schválit a uzamknout</button>` : `<button class="btn small" data-amend-contract="${c.id}" type="button">Vytvořit dodatek</button><button class="btn small" data-contract-document="${c.id}" type="button">Vytvořit dokument</button>`}</div></div><div class="record-body"><div class="data-point"><span>Platnost</span><strong>${dateLabel(c.valid_from)}${c.valid_to ? ` - ${dateLabel(c.valid_to)}` : ' - bez konce'}</strong></div><div class="data-point"><span>Odměna</span><strong>${money(c.base_amount)} ${payLabel[c.pay_type] || ''}</strong></div><div class="data-point"><span>Rozsah</span><strong>${c.weekly_hours != null ? `${c.weekly_hours} h týdně` : 'neuvedeno'}</strong></div><div class="data-point"><span>Místo práce</span><strong>${esc(c.workplace || 'neuvedeno')}</strong></div><div class="data-point"><span>Mzda platná od</span><strong>${dateLabel(c.wage_effective_from)}</strong></div><div class="data-point"><span>Pojištění</span><strong>${esc(c.insurer_registration_state || 'pending')}</strong></div><div class="data-point"><span>JMHZ</span><strong>${esc(c.jmhz_employment_id || 'ID zatím chybí')}</strong></div><div class="data-point"><span>Dokumenty</span><strong>${documentsFor(state.activeEmployeeId).filter((d) => String(d.contract_id) === String(c.id)).length}</strong></div></div></article>`).join('') || '<div class="empty-state">Zaměstnanec zatím nemá založený pracovní vztah.</div>'
+  document.querySelectorAll('[data-edit-contract]').forEach((b) => b.addEventListener('click', () => openContractEditor(b.dataset.editContract)))
+  document.querySelectorAll('[data-approve-contract]').forEach((b) => b.addEventListener('click', () => approveContract(b.dataset.approveContract)))
+  document.querySelectorAll('[data-amend-contract]').forEach((b) => b.addEventListener('click', () => startAmendment(b.dataset.amendContract)))
+  document.querySelectorAll('[data-contract-document]').forEach((b) => b.addEventListener('click', () => openDocumentEditor(b.dataset.contractDocument)))
+}
+
+function openContractEditor(contractId = null) {
+  el.contractForm.reset(); el.contractForm.elements.attendance_tracking.checked = true
+  const contract = contractId ? state.contracts.find((row) => String(row.id) === String(contractId)) : null
+  el.contractDialogTitle.textContent = contract ? `Upravit ${kindLabel[contract.employment_kind] || 'vztah'}` : 'Nový pracovní vztah'
+  const source = contract || { employee_id: state.activeEmployeeId, employment_kind: 'hpp', work_pattern: 'regular', pay_type: 'monthly', work_location_type: 'fixed', insurer_registration_state: 'pending', record_state: 'draft' }
+  for (const field of el.contractForm.elements) {
+    if (!field.name) continue
+    if (field.type === 'checkbox') field.checked = Boolean(source[field.name])
+    else if (['social_insurance_participation', 'health_insurance_participation'].includes(field.name)) field.value = source[field.name] == null ? '' : String(source[field.name])
+    else field.value = source[field.name] ?? ''
+  }
   el.contractDialog.showModal()
 }
 
-async function createContract() {
-  const form = new FormData(el.contractForm)
-  const payload = Object.fromEntries(form.entries())
-  payload.valid_from = emptyToNull(payload.valid_from)
-  payload.valid_to = emptyToNull(payload.valid_to)
-  payload.weekly_hours = numberOrNull(payload.weekly_hours)
-  payload.base_amount = numberOrNull(payload.base_amount)
-  payload.primary_contract = el.contractForm.elements.primary_contract.checked
-  payload.route_bonus_eligible = el.contractForm.elements.route_bonus_eligible.checked
-  el.saveContract.disabled = true
-  setState('Zakládám pracovní vztah…')
+function contractPayload() {
+  const form = new FormData(el.contractForm); const payload = Object.fromEntries(form.entries())
+  const numeric = ['weekly_hours', 'schedule_days_per_week', 'base_amount', 'payday_day', 'vacation_hours']; const nullable = ['contract_code', 'valid_to', 'signed_on', 'probation_until', 'department', 'cz_isco_code', 'work_description', 'shift_pattern', 'notice_terms', 'collective_agreement', 'social_security_authority', 'jmhz_employment_id', 'payroll_notes', 'contract_term']
+  numeric.forEach((key) => { payload[key] = numberOrNull(payload[key]) }); nullable.forEach((key) => { payload[key] = emptyToNull(payload[key]) })
+  payload.social_insurance_participation = boolOrNull(payload.social_insurance_participation); payload.health_insurance_participation = boolOrNull(payload.health_insurance_participation)
+  ;['small_scale_employment', 'primary_contract', 'attendance_tracking', 'route_bonus_eligible'].forEach((key) => { payload[key] = el.contractForm.elements[key].checked })
+  payload.schedule_hours_per_week = payload.weekly_hours; payload.status = payload.valid_from ? 'active' : 'draft'; delete payload.id
+  return payload
+}
+
+async function saveContractDraft() {
+  if (!el.contractForm.reportValidity()) return
+  el.saveContract.disabled = true; setState('Ukládám pracovní vztah…')
   try {
-    const { error } = await supabase.from('payroll_employment_contracts').insert(payload)
+    const id = el.contractForm.elements.id.value; const payload = contractPayload()
+    const result = id ? await supabase.from('payroll_employment_contracts').update(payload).eq('id', id) : await supabase.from('payroll_employment_contracts').insert(payload)
+    if (result.error) throw result.error
+    el.contractDialog.close(); await load(); setState('Rozpracovaný pracovní vztah byl uložen.', 'success')
+  } catch (error) { setState(`Uložení selhalo: ${error.message}`, 'error') } finally { el.saveContract.disabled = false }
+}
+
+async function approveContract(id) {
+  if (!confirm('Schválením se údaje uzamknou. Další změna bude možná pouze dodatkem. Pokračovat?')) return
+  setState('Kontroluji a uzamykám pracovní vztah…')
+  const { error } = await supabase.rpc('payroll_approve_contract', { p_contract_id: id })
+  if (error) return setState(`Schválení selhalo: ${error.message}`, 'error')
+  await load(); setState('Pracovní vztah je uzamčený a jeho verze byla archivována.', 'success')
+}
+
+async function startAmendment(id) {
+  const effective = prompt('Od kterého data má být dodatek účinný? (RRRR-MM-DD)', new Date().toISOString().slice(0, 10))
+  if (!effective) return
+  const { data, error } = await supabase.rpc('payroll_start_contract_amendment', { p_contract_id: id, p_effective_from: effective })
+  if (error) return setState(`Dodatek nelze založit: ${error.message}`, 'error')
+  await load(); openContractEditor(data.id)
+}
+
+async function saveProfileForm() {
+  if (!el.profileForm.reportValidity()) return
+  const form = new FormData(el.profileForm); const payload = {}
+  for (const [key, value] of form.entries()) payload[key] = emptyToNull(value)
+  ;['health_insurance_minimum_exemption', 'ztp_p_holder', 'student_status'].forEach((key) => { payload[key] = el.profileForm.elements[key].checked })
+  payload.disability_level = Number(payload.disability_level || 0)
+  el.saveProfile.disabled = true; setState('Ukládám osobní kartu…')
+  try {
+    const { error } = await supabase.from('payroll_employee_profiles').upsert({ employee_id: state.activeEmployeeId, ...payload }, { onConflict: 'employee_id' })
     if (error) throw error
-    el.contractDialog.close()
-    await load()
-    setState('Pracovní vztah byl založen.', 'success')
-  } catch (error) { setState(`Založení selhalo: ${error.message}`, 'error') }
-  finally { el.saveContract.disabled = false }
+    await load(); setState('Osobní karta byla uložena.', 'success')
+  } catch (error) { setState(`Uložení selhalo: ${error.message}`, 'error') } finally { el.saveProfile.disabled = false }
+}
+
+function renderTax() {
+  const tax = taxFor(state.activeEmployeeId)
+  el.taxPanel.innerHTML = tax ? `<article class="tax-summary"><div><h4>25 5457 · vzor ${esc(tax.form_version)} · verze ${tax.version_no}</h4><p>${esc(stateLabel[tax.status] || tax.status)} · období ${tax.tax_year}${tax.signed_at ? ` · podepsáno ${dateTimeLabel(tax.signed_at)}` : ''}</p></div><div class="record-actions">${tax.status === 'draft' ? `<button class="btn small" id="editTaxBtn" type="button">Upravit</button>` : ''}${tax.document_id ? `<button class="btn small" data-open-document="${tax.document_id}" type="button">Otevřít PDF</button>` : ''}${tax.status === 'prepared' ? `<button class="btn small primary" id="sendTaxSignBtn" type="button">Odeslat k podpisu</button>` : ''}</div></article>` : '<div class="empty-state">Pro zvolený rok zatím není připravené Prohlášení poplatníka.</div>'
+  const children = tax ? state.children.filter((c) => String(c.declaration_version_id) === String(tax.id)) : []
+  el.childList.innerHTML = children.map((child) => `<article class="record-card"><div class="record-card-head"><div><h4>${esc(child.full_name)}</h4><p>${esc(child.national_id || dateLabel(child.birth_date))}</p></div><span class="badge">${child.claimed ? `${child.claim_order || '—'}. dítě` : 'neuplatňuje se'}</span></div><div class="record-body"><div class="data-point"><span>Měsíce</span><strong>${esc((child.months || []).join(', ') || 'neuvedeno')}</strong></div><div class="data-point"><span>ZTP/P</span><strong>${child.ztp_p ? 'Ano' : 'Ne'}</strong></div><div class="data-point"><span>Zletilé dítě</span><strong>${child.adult_child ? 'Ano' : 'Ne'}</strong></div></div></article>`).join('') || '<div class="empty-state">Žádné vyživované dítě není evidováno.</div>'
+  $('editTaxBtn')?.addEventListener('click', () => openTaxEditor(tax)); $('sendTaxSignBtn')?.addEventListener('click', () => sendForSignature(tax.document_id)); document.querySelectorAll('[data-open-document]').forEach((b) => b.addEventListener('click', () => openDocument(b.dataset.openDocument)))
+}
+
+function openTaxEditor(tax = null) {
+  el.taxForm.reset(); const profile = profileFor(state.activeEmployeeId)
+  const source = tax || { tax_year: Number(el.year.value), declaration_type: 'regular', form_version: Number(el.year.value) >= 2027 ? '28' : '27', taxpayer_credit: true, disability_credit_level: profile.disability_level || 0, ztp_p_credit: profile.ztp_p_holder, student_credit: profile.student_status, statement_data: {} }
+  const extra = source.statement_data || {}
+  for (const field of el.taxForm.elements) {
+    if (!field.name) continue
+    const value = source[field.name] ?? extra[field.name]
+    if (field.type === 'checkbox') field.checked = Boolean(value)
+    else if (['spouse_employed', 'spouse_claims_child_credit'].includes(field.name)) field.value = value == null ? '' : String(value)
+    else field.value = value ?? ''
+  }
+  el.taxDialog.showModal()
+}
+
+async function saveTaxAndGenerate() {
+  if (!el.taxForm.reportValidity()) return
+  const form = new FormData(el.taxForm); const current = taxFor(state.activeEmployeeId); const statementData = {}
+  ;['spouse_name', 'spouse_national_id', 'spouse_address'].forEach((key) => { statementData[key] = emptyToNull(form.get(key)) })
+  const payload = { employee_id: state.activeEmployeeId, tax_year: Number(form.get('tax_year')), version_no: current?.status === 'signed' ? Number(current.version_no) + 1 : Number(current?.version_no || 1), form_version: Number(form.get('tax_year')) >= 2027 ? '28' : '27', declaration_type: form.get('declaration_type'), valid_from_month: numberOrNull(form.get('valid_from_month')), valid_to_month: numberOrNull(form.get('valid_to_month')), status: 'draft', taxpayer_credit: el.taxForm.elements.taxpayer_credit.checked, disability_credit_level: Number(form.get('disability_credit_level') || 0), ztp_p_credit: el.taxForm.elements.ztp_p_credit.checked, student_credit: el.taxForm.elements.student_credit.checked, other_employer_declaration: el.taxForm.elements.other_employer_declaration.checked, spouse_employed: boolOrNull(form.get('spouse_employed')), spouse_claims_child_credit: boolOrNull(form.get('spouse_claims_child_credit')), spouse_employer_name: emptyToNull(form.get('spouse_employer_name')), spouse_employer_address: emptyToNull(form.get('spouse_employer_address')), statement_data: statementData }
+  if (payload.other_employer_declaration) return setState('Nelze vytvořit běžné prohlášení: zaměstnanec označil souběžné prohlášení u jiného plátce.', 'error')
+  el.saveTax.disabled = true; setState('Připravuji oficiální tiskopis k podpisu…')
+  try {
+    let taxId = current?.status === 'draft' ? current.id : null
+    const result = taxId ? await supabase.from('payroll_tax_declaration_versions').update(payload).eq('id', taxId).select().single() : await supabase.from('payroll_tax_declaration_versions').insert(payload).select().single()
+    if (result.error) throw result.error
+    taxId = result.data.id
+    const generated = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'generate_tax_declaration', employee_id: state.activeEmployeeId, declaration_id: taxId } })
+    if (generated.error) throw generated.error
+    el.taxDialog.close(); await load(); setState('Prohlášení bylo předvyplněno a připraveno k podpisu.', 'success')
+  } catch (error) { setState(`Příprava formuláře selhala: ${error.message}`, 'error') } finally { el.saveTax.disabled = false }
+}
+
+function addChildInline() {
+  const tax = taxFor(state.activeEmployeeId)
+  if (!tax || tax.status !== 'draft') return setState('Dítě lze doplnit pouze do rozpracovaného prohlášení. Otevřete nebo vytvořte jeho novou verzi.', 'error')
+  el.childList.insertAdjacentHTML('afterbegin', `<article class="record-card draft" id="newChildCard"><div class="record-body"><label class="data-point"><span>Jméno a příjmení</span><input id="childName" /></label><label class="data-point"><span>Rodné číslo</span><input id="childNationalId" /></label><label class="data-point"><span>Datum narození</span><input id="childBirthDate" type="date" /></label><label class="data-point"><span>Pořadí</span><select id="childOrder"><option value="1">1. dítě</option><option value="2">2. dítě</option><option value="3">3. a další</option></select></label><label class="data-point"><span>Měsíce (např. 1,2,3)</span><input id="childMonths" value="1,2,3,4,5,6,7,8,9,10,11,12" /></label><label class="check"><input id="childZtp" type="checkbox" /><span>ZTP/P</span></label><label class="check"><input id="childAdult" type="checkbox" /><span>Zletilé dítě</span></label></div><div class="record-card-head"><span></span><div class="record-actions"><button class="btn small" id="cancelChildBtn" type="button">Zrušit</button><button class="btn small primary" id="saveChildBtn" type="button">Uložit dítě</button></div></div></article>`)
+  $('cancelChildBtn').addEventListener('click', () => $('newChildCard').remove()); $('saveChildBtn').addEventListener('click', saveChild)
+}
+
+async function saveChild() {
+  const tax = taxFor(state.activeEmployeeId); const name = $('childName').value.trim(); if (!name) return
+  const months = $('childMonths').value.split(',').map((x) => Number(x.trim())).filter((x) => x >= 1 && x <= 12)
+  const { error } = await supabase.from('payroll_tax_declaration_children').insert({ declaration_version_id: tax.id, full_name: name, national_id: emptyToNull($('childNationalId').value), birth_date: emptyToNull($('childBirthDate').value), claim_order: Number($('childOrder').value), claimed: true, ztp_p: $('childZtp').checked, adult_child: $('childAdult').checked, months })
+  if (error) return setState(`Dítě se nepodařilo uložit: ${error.message}`, 'error')
+  await load()
+}
+
+function renderDocuments() {
+  const documents = documentsFor(state.activeEmployeeId)
+  el.documentList.innerHTML = documents.map((d) => `<article class="record-card ${d.lifecycle_state === 'signed' ? 'locked' : ''}"><div class="record-card-head"><div><h4>${esc(d.title)}</h4><p>${esc(documentLabel[d.document_type] || d.document_type)} · verze ${d.version_no} · ${dateTimeLabel(d.created_at)}</p></div><div class="record-actions"><span class="badge ${d.lifecycle_state === 'signed' ? 'signed' : 'waiting'}">${d.lifecycle_state === 'signed' ? '🔒 ' : ''}${esc(stateLabel[d.lifecycle_state] || d.lifecycle_state)}</span>${d.storage_path ? `<button class="btn small" data-open-document="${d.id}" type="button">Otevřít</button>` : ''}${d.lifecycle_state === 'prepared' ? `<button class="btn small primary" data-send-sign="${d.id}" type="button">Odeslat k podpisu</button>` : ''}</div></div><div class="record-body"><div class="data-point"><span>Účinnost</span><strong>${dateLabel(d.effective_from)}</strong></div><div class="data-point"><span>Šablona</span><strong>${esc(d.template_code || 'nahraný dokument')} ${esc(d.template_version || '')}</strong></div><div class="data-point"><span>Otisk souboru</span><strong>${d.file_sha256 ? `${esc(d.file_sha256.slice(0, 12))}…` : 'zatím chybí'}</strong></div><div class="data-point"><span>Podpis</span><strong>${d.signed_at ? dateTimeLabel(d.signed_at) : 'čeká'}</strong></div></div></article>`).join('') || '<div class="empty-state">V kartě zatím není žádný dokument.</div>'
+  document.querySelectorAll('[data-open-document]').forEach((b) => b.addEventListener('click', () => openDocument(b.dataset.openDocument)))
+  document.querySelectorAll('[data-send-sign]').forEach((b) => b.addEventListener('click', () => sendForSignature(b.dataset.sendSign)))
+}
+
+function openDocumentEditor(contractId = '') {
+  el.documentForm.reset(); const contracts = contractsFor(state.activeEmployeeId)
+  el.documentContractSelect.innerHTML = contracts.map((c) => `<option value="${c.id}">${esc(kindLabel[c.employment_kind])} · ${esc(c.job_title)} · od ${dateLabel(c.valid_from)}</option>`).join('')
+  if (contractId) el.documentContractSelect.value = contractId
+  const selected = contracts.find((c) => String(c.id) === String(el.documentContractSelect.value))
+  if (selected) { el.documentForm.elements.document_type.value = selected.employment_kind === 'dpp' ? 'dpp' : selected.employment_kind === 'dpc' ? 'dpc' : 'employment_contract'; el.documentForm.elements.effective_from.value = selected.valid_from || ''; el.documentForm.elements.title.value = `${documentLabel[el.documentForm.elements.document_type.value]} - ${fullName(employeeFor(state.activeEmployeeId))}` }
+  el.documentDialog.showModal()
+}
+
+async function generateEmploymentDocument() {
+  const form = new FormData(el.documentForm); el.generateDocument.disabled = true; setState('Vytvářím personální dokument…')
+  try {
+    const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'generate_employment_document', employee_id: state.activeEmployeeId, contract_id: form.get('contract_id'), document_type: form.get('document_type'), title: form.get('title'), effective_from: form.get('effective_from') } })
+    if (error) throw error
+    el.documentDialog.close(); await load(); setState(`Dokument ${data?.file_name || ''} byl vytvořen a čeká na kontrolu.`, 'success')
+  } catch (error) { setState(`Vytvoření dokumentu selhalo: ${error.message}`, 'error') } finally { el.generateDocument.disabled = false }
+}
+
+async function openDocument(id) {
+  const document = state.documents.find((d) => String(d.id) === String(id)); if (!document?.storage_path) return
+  const { data, error } = await supabase.storage.from(document.storage_bucket).createSignedUrl(document.storage_path, 120)
+  if (error) return setState(`Dokument nelze otevřít: ${error.message}`, 'error')
+  window.open(data.signedUrl, '_blank', 'noopener')
+}
+
+async function sendForSignature(documentId) {
+  const document = state.documents.find((d) => String(d.id) === String(documentId)); if (!document) return
+  const consent = 'Potvrzuji, že jsem se seznámil(a) s obsahem dokumentu a projevuji vůli jej elektronicky podepsat.'
+  const { error: requestError } = await supabase.from('payroll_signing_requests').insert({ document_id: document.id, employee_id: document.employee_id, status: 'prepared', expires_at: new Date(Date.now() + 14 * 86400000).toISOString(), consent_text: consent })
+  if (requestError) return setState(`Žádost o podpis se nepodařilo vytvořit: ${requestError.message}`, 'error')
+  const { error } = await supabase.from('payroll_employee_documents').update({ lifecycle_state: 'sent_for_signature' }).eq('id', document.id)
+  if (error) return setState(`Dokument nelze odeslat: ${error.message}`, 'error')
+  await load(); setState('Žádost o podpis byla připravena. Odeslání zaměstnanci proběhne z podpisového portálu.', 'success')
+}
+
+async function uploadDocument(file) {
+  if (!file || !state.activeEmployeeId) return
+  const path = `${state.activeEmployeeId}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`
+  setState('Nahrávám personální dokument…')
+  const { error: uploadError } = await supabase.storage.from('payroll-employee-documents').upload(path, file, { contentType: file.type, upsert: false })
+  if (uploadError) return setState(`Nahrání selhalo: ${uploadError.message}`, 'error')
+  const { error } = await supabase.from('payroll_employee_documents').insert({ employee_id: state.activeEmployeeId, document_type: 'other', title: file.name, lifecycle_state: 'prepared', storage_path: path, mime_type: file.type, file_name: file.name })
+  if (error) return setState(`Evidence dokumentu selhala: ${error.message}`, 'error')
+  await load(); setState('Dokument byl uložen do personálního spisu.', 'success')
+}
+
+function renderHistory() {
+  const items = state.audits.filter((a) => String(a.employee_id) === String(state.activeEmployeeId))
+  el.historyList.innerHTML = items.map((a) => `<article class="timeline-item"><time>${dateTimeLabel(a.changed_at)}</time><div><strong>${esc(a.entity_type)} · ${esc(a.action)}</strong><small>Změněná pole: ${esc((a.changed_fields || []).join(', ') || 'bez rozpisu')}</small></div></article>`).join('') || '<div class="empty-state">Zatím není zaznamenána žádná změna.</div>'
 }
 
 function renderCompliance() {
-  const employeeName = (id) => fullName(employeeFor(id)) || 'Neznámý zaměstnanec'
-  el.issueList.innerHTML = state.issues.map((issue) => `<article class="issue ${esc(issue.severity)}"><span class="status-dot ${issue.severity === 'error' ? 'error' : 'warning'}">${issue.severity === 'error' ? '×' : '!'}</span><div><strong>${esc(employeeName(issue.employee_id))}</strong><small>${esc(issue.message)}</small></div><span class="issue-badge">${esc(issue.rule_code)}</span></article>`).join('') || '<div class="empty">Kontrola nenašla žádné blokující chyby.</div>'
-  el.ruleList.innerHTML = state.rules.map((rule) => `<article class="rule"><strong>${esc(rule.title)}</strong><a href="${esc(rule.authority_url)}" target="_blank" rel="noopener">${esc(rule.authority_name)}</a><p>${esc(rule.description)} · účinnost od ${new Date(`${rule.valid_from}T00:00:00`).toLocaleDateString('cs-CZ')}</p></article>`).join('') || '<div class="empty">Pro zvolený rok nejsou načtena pravidla.</div>'
-  const reviewed = state.rules.map((rule) => rule.reviewed_at).filter(Boolean).sort().at(-1)
-  el.rulesReviewed.textContent = reviewed ? `Ověřeno ${new Date(reviewed).toLocaleDateString('cs-CZ')}` : ''
+  el.issueList.innerHTML = state.issues.map((issue) => `<article class="issue ${esc(issue.severity)}"><span class="status-dot ${issue.severity === 'error' ? 'error' : 'warning'}">${issue.severity === 'error' ? '×' : '!'}</span><div><strong>${esc(fullName(employeeFor(issue.employee_id)) || 'Neznámý zaměstnanec')}</strong><small>${esc(issue.message)}</small></div><span class="issue-badge">${esc(issue.rule_code)}</span></article>`).join('') || '<div class="empty">Kontrola nenašla žádné blokující chyby.</div>'
+  el.ruleList.innerHTML = state.rules.map((rule) => `<article class="rule"><strong>${esc(rule.title)}</strong><a href="${esc(rule.authority_url)}" target="_blank" rel="noopener">${esc(rule.authority_name)}</a><p>${esc(rule.description)} · účinnost od ${dateLabel(rule.valid_from)}</p></article>`).join('') || '<div class="empty">Pro zvolený rok nejsou načtena pravidla.</div>'
+  const reviewed = state.rules.map((r) => r.reviewed_at).filter(Boolean).sort().at(-1); el.rulesReviewed.textContent = reviewed ? `Ověřeno ${new Date(reviewed).toLocaleDateString('cs-CZ')}` : ''
 }
 
 el.year.value = String(new Date().getFullYear() + (new Date().getMonth() === 11 ? 1 : 0))
-el.refresh.addEventListener('click', load)
-el.search.addEventListener('input', render)
-el.filter.addEventListener('change', render)
-el.year.addEventListener('change', load)
-el.addContract.addEventListener('click', () => openContract())
-el.saveContract.addEventListener('click', createContract)
-el.saveProfile.addEventListener('click', saveProfileForm)
-el.complianceBtn.addEventListener('click', () => el.complianceDialog.showModal())
-el.closeCompliance.addEventListener('click', () => el.complianceDialog.close())
+el.refresh.addEventListener('click', load); el.search.addEventListener('input', renderOverview); el.filter.addEventListener('change', renderOverview); el.year.addEventListener('change', load)
+el.closeProfile.addEventListener('click', () => el.profileDialog.close()); el.saveProfile.addEventListener('click', saveProfileForm); document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => activateTab(b.dataset.tab)))
+el.addContract.addEventListener('click', () => openContractEditor()); el.closeContract.addEventListener('click', () => el.contractDialog.close()); el.cancelContract.addEventListener('click', () => el.contractDialog.close()); el.saveContract.addEventListener('click', saveContractDraft)
+el.prepareTax.addEventListener('click', () => openTaxEditor(taxFor(state.activeEmployeeId)?.status === 'draft' ? taxFor(state.activeEmployeeId) : null)); el.closeTax.addEventListener('click', () => el.taxDialog.close()); el.cancelTax.addEventListener('click', () => el.taxDialog.close()); el.saveTax.addEventListener('click', saveTaxAndGenerate); el.addChild.addEventListener('click', addChildInline)
+el.createDocument.addEventListener('click', () => openDocumentEditor()); el.closeDocument.addEventListener('click', () => el.documentDialog.close()); el.cancelDocument.addEventListener('click', () => el.documentDialog.close()); el.generateDocument.addEventListener('click', generateEmploymentDocument); el.uploadDocument.addEventListener('click', () => el.uploadInput.click()); el.uploadInput.addEventListener('change', () => uploadDocument(el.uploadInput.files?.[0]))
+el.complianceBtn.addEventListener('click', () => el.complianceDialog.showModal()); el.closeCompliance.addEventListener('click', () => el.complianceDialog.close())
 
 load()

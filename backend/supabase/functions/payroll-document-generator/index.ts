@@ -1,0 +1,219 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
+import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1'
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { ...CORS, 'Content-Type': 'application/json' } })
+const APP_URL = Deno.env.get('APP_PUBLIC_URL') || 'https://olvend.onrender.com'
+const TAX_FORM_2027 = 'https://financnisprava.gov.cz/assets/cs/prilohy/dt-databaze-aktualnich-danovych-tiskopis/5457_28.pdf'
+const COMPANY = { name: 'OLMIKA s.r.o.', ico: '04579968', registeredAddress: 'Lidická 700/19, 602 00 Brno', workplace: 'Blučina 627, 664 56 Blučina' }
+
+async function actorFor(req: Request, admin: ReturnType<typeof createClient>) {
+  const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim()
+  if (!token) return null
+  const { data: userData } = await admin.auth.getUser(token)
+  if (!userData.user) return null
+  const { data: employee } = await admin.from('employees').select('id,auth_user_id,role,permissions,active').eq('auth_user_id', userData.user.id).maybeSingle()
+  if (!employee || employee.active === false) return null
+  return { ...employee, can_manage_payroll: String(employee.role || '').toLowerCase() === 'admin' || employee.permissions?.payroll === true }
+}
+
+const hash = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+const cleanName = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
+const dateCz = (value: unknown) => value ? new Date(`${String(value).slice(0, 10)}T12:00:00Z`).toLocaleDateString('cs-CZ', { timeZone: 'UTC' }) : ''
+const money = (value: unknown) => `${Number(value || 0).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Kč`
+const employeeName = (employee: any) => [employee?.name, employee?.surname].filter(Boolean).join(' ')
+
+async function loadFonts() {
+  const [regular, bold] = await Promise.all([
+    fetch(`${APP_URL}/assets/fonts/Aptos-Narrow.ttf`),
+    fetch(`${APP_URL}/assets/fonts/Aptos-Narrow-Bold.ttf`),
+  ])
+  if (!regular.ok || !bold.ok) throw new Error('Nepodařilo se načíst písmo pro personální PDF.')
+  return { regular: new Uint8Array(await regular.arrayBuffer()), bold: new Uint8Array(await bold.arrayBuffer()) }
+}
+
+async function insertDocument(admin: ReturnType<typeof createClient>, payload: Record<string, unknown>, bytes: Uint8Array, fileName: string) {
+  const employeeId = String(payload.employee_id)
+  const path = `${employeeId}/${crypto.randomUUID()}-${cleanName(fileName)}`
+  const digest = await hash(bytes)
+  const { error: uploadError } = await admin.storage.from('payroll-employee-documents').upload(path, bytes, { contentType: 'application/pdf', upsert: false })
+  if (uploadError) throw new Error(uploadError.message)
+  const { data, error } = await admin.from('payroll_employee_documents').insert({
+    ...payload, storage_bucket: 'payroll-employee-documents', storage_path: path, mime_type: 'application/pdf', file_name: fileName, file_sha256: digest,
+  }).select().single()
+  if (error) { await admin.storage.from('payroll-employee-documents').remove([path]); throw new Error(error.message) }
+  return data
+}
+
+function fit(font: any, value: unknown, maxWidth: number, size = 8.5) {
+  let text = String(value || '')
+  while (text.length > 1 && font.widthOfTextAtSize(text, size) > maxWidth) text = `${text.slice(0, -2)}…`
+  return text
+}
+
+async function buildTaxDeclaration(admin: ReturnType<typeof createClient>, employeeId: string, declarationId: string) {
+  const [{ data: employee, error: employeeError }, { data: profile, error: profileError }, { data: declaration, error: declarationError }] = await Promise.all([
+    admin.from('employees').select('id,name,surname').eq('id', employeeId).single(),
+    admin.from('payroll_employee_profiles').select('*').eq('employee_id', employeeId).single(),
+    admin.from('payroll_tax_declaration_versions').select('*').eq('id', declarationId).eq('employee_id', employeeId).single(),
+  ])
+  if (employeeError || profileError || declarationError) throw new Error(employeeError?.message || profileError?.message || declarationError?.message)
+  if (Number(declaration.tax_year) < 2027 || String(declaration.form_version) !== '28') throw new Error('Automatické PDF je nyní nastaveno pro oficiální vzor 28 od roku 2027.')
+  const { data: children, error: childrenError } = await admin.from('payroll_tax_declaration_children').select('*').eq('declaration_version_id', declarationId).order('claim_order')
+  if (childrenError) throw new Error(childrenError.message)
+
+  const templateResponse = await fetch(TAX_FORM_2027)
+  if (!templateResponse.ok) throw new Error('Oficiální tiskopis Finanční správy se nepodařilo načíst.')
+  const doc = await PDFDocument.load(new Uint8Array(await templateResponse.arrayBuffer()), { updateMetadata: false })
+  doc.registerFontkit(fontkit)
+  const fonts = await loadFonts(); const regular = await doc.embedFont(fonts.regular, { subset: true }); const bold = await doc.embedFont(fonts.bold, { subset: true })
+  const [page1, page2] = doc.getPages(); const dark = rgb(0.05, 0.05, 0.05); const red = rgb(0.78, 0.05, 0.08)
+  const draw = (page: any, value: unknown, x: number, y: number, maxWidth: number, size = 8.5, font = regular) => page.drawText(fit(font, value, maxWidth, size), { x, y, size, font, color: dark })
+  const mark = (page: any, enabled: boolean, x: number, y: number) => enabled && page.drawText('X', { x, y, size: 10, font: bold, color: dark })
+
+  draw(page1, declaration.tax_year, 472, 761, 70, 10, bold)
+  draw(page1, declaration.valid_from_month ? `${String(declaration.valid_from_month).padStart(2, '0')}.${declaration.tax_year}` : declaration.tax_year, 320, 731, 78, 9, bold)
+  draw(page1, COMPANY.name, 132, 698, 380, 8.5, bold); draw(page1, COMPANY.registeredAddress, 87, 671, 430)
+  draw(page1, employee.surname, 82, 628, 178, 8.5, bold); draw(page1, employee.name, 327, 628, 120, 8.5, bold); draw(page1, profile.national_id, 484, 628, 95, 8.5, bold)
+  draw(page1, `${profile.street || ''}, ${profile.city || ''}`, 133, 601, 315); draw(page1, profile.postal_code, 482, 601, 90)
+  if (String(profile.tax_residency_code || 'CZ').toUpperCase() !== 'CZ') {
+    draw(page1, `${profile.foreigner_identifier || ''}`, 320, 545, 150); draw(page1, profile.country_of_birth_code || '', 528, 545, 54)
+    draw(page1, profile.foreign_tax_id || '', 326, 517, 145); draw(page1, profile.tax_residency_code || '', 520, 517, 62); draw(page1, profile.tax_residence_address || '', 168, 491, 405)
+  }
+  mark(page1, declaration.taxpayer_credit, 53, 442); mark(page1, [1, 2].includes(Number(declaration.disability_credit_level)), 53, 401); mark(page1, Number(declaration.disability_credit_level) === 3, 53, 351); mark(page1, declaration.ztp_p_credit, 53, 304); mark(page1, declaration.student_credit, 53, 270)
+  const childRows = [198, 180, 161, 143, 125, 107]
+  ;(children || []).slice(0, 6).forEach((child: any, index: number) => {
+    const [first, ...rest] = String(child.full_name || '').trim().split(/\s+/); const surname = rest.join(' ') || first
+    draw(page1, first, 76, childRows[index], 78, 7.6); draw(page1, surname, 186, childRows[index], 105, 7.6); draw(page1, child.national_id || dateCz(child.birth_date), 315, childRows[index], 78, 7.6)
+    draw(page1, child.claimed ? String(child.claim_order || '1') : 'N', 449, childRows[index], 24, 7.6, bold); mark(page1, child.ztp_p, 514, childRows[index]); mark(page1, child.adult_child, 556, childRows[index])
+  })
+  const other = declaration.statement_data || {}
+  mark(page2, !declaration.other_employer_declaration, 489, 770); mark(page2, declaration.other_employer_declaration, 541, 770)
+  mark(page2, declaration.spouse_shared_household === true, 489, 740); mark(page2, declaration.spouse_shared_household === false, 541, 740)
+  draw(page2, other.spouse_name || '', 102, 691, 190); draw(page2, other.spouse_national_id || '', 311, 691, 95); draw(page2, other.spouse_address || '', 401, 691, 127)
+  draw(page2, declaration.spouse_claims_child_credit == null ? '' : declaration.spouse_claims_child_credit ? 'ANO' : 'NE', 528, 691, 28, 7.5, bold); draw(page2, declaration.spouse_employed == null ? '' : declaration.spouse_employed ? 'ANO' : 'NE', 565, 691, 26, 7.5, bold)
+  draw(page2, declaration.spouse_employer_name || '', 153, 670, 370); draw(page2, declaration.spouse_employer_address || '', 153, 650, 370)
+  page2.drawText('PŘIPRAVENO V OLVENDU - ČEKÁ NA PROKAZATELNÉ UČINĚNÍ PROHLÁŠENÍ', { x: 120, y: 465, size: 8, font: bold, color: red })
+  doc.setTitle(`Prohlášení poplatníka ${declaration.tax_year} - ${employeeName(employee)}`); doc.setAuthor(COMPANY.name); doc.setSubject('MFin 25 5457 - vzor č. 28')
+  const bytes = await doc.save({ useObjectStreams: false })
+  const fileName = `Prohlaseni-poplatnika-${declaration.tax_year}-${cleanName(employeeName(employee))}-v${declaration.version_no}.pdf`
+  const document = await insertDocument(admin, { employee_id: employeeId, document_type: 'tax_declaration', title: `Prohlášení poplatníka ${declaration.tax_year}`, tax_year: declaration.tax_year, version_no: declaration.version_no, lifecycle_state: 'prepared', effective_from: `${declaration.tax_year}-01-01`, effective_to: `${declaration.tax_year}-12-31`, template_code: 'MFin 25 5457', template_version: '28', generated_data: { declaration_id: declaration.id, source_url: TAX_FORM_2027 } }, bytes, fileName)
+  const { error: updateError } = await admin.from('payroll_tax_declaration_versions').update({ document_id: document.id, status: 'prepared' }).eq('id', declaration.id)
+  if (updateError) throw new Error(updateError.message)
+  return document
+}
+
+async function buildEmploymentDocument(admin: ReturnType<typeof createClient>, body: any) {
+  const [{ data: employee, error: employeeError }, { data: profile, error: profileError }, { data: contract, error: contractError }] = await Promise.all([
+    admin.from('employees').select('id,name,surname').eq('id', body.employee_id).single(),
+    admin.from('payroll_employee_profiles').select('*').eq('employee_id', body.employee_id).single(),
+    admin.from('payroll_employment_contracts').select('*').eq('id', body.contract_id).eq('employee_id', body.employee_id).single(),
+  ])
+  if (employeeError || profileError || contractError) throw new Error(employeeError?.message || profileError?.message || contractError?.message)
+  if (contract.record_state !== 'locked') throw new Error('Dokument lze vytvářet pouze z uzamčeného pracovního vztahu.')
+  const typeNames: Record<string, string> = { employment_contract: 'PRACOVNÍ SMLOUVA', dpp: 'DOHODA O PROVEDENÍ PRÁCE', dpc: 'DOHODA O PRACOVNÍ ČINNOSTI', amendment: 'DODATEK K PRACOVNÍMU VZTAHU', wage_notice: 'MZDOVÝ VÝMĚR', termination: 'DOHODA O UKONČENÍ PRACOVNÍHO VZTAHU' }
+  const title = typeNames[body.document_type] || 'PERSONÁLNÍ DOKUMENT'
+  const doc = await PDFDocument.create(); doc.registerFontkit(fontkit); const fonts = await loadFonts(); const regular = await doc.embedFont(fonts.regular, { subset: true }); const bold = await doc.embedFont(fonts.bold, { subset: true })
+  const pageSize: [number, number] = [595.28, 841.89]; const dark = rgb(23 / 255, 33 / 255, 43 / 255); const muted = rgb(95 / 255, 107 / 255, 124 / 255); const red = rgb(213 / 255, 16 / 255, 26 / 255); const line = rgb(218 / 255, 224 / 255, 231 / 255)
+  let page = doc.addPage(pageSize); let y = 790
+  const text = (value: unknown, x: number, yy: number, size = 10, font = regular, color = dark) => page.drawText(String(value || ''), { x, y: yy, size, font, color })
+  const paragraph = (value: string, yy: number, size = 10) => { const words = value.split(/\s+/); let lineText = ''; let cursor = yy; for (const word of words) { const candidate = lineText ? `${lineText} ${word}` : word; if (regular.widthOfTextAtSize(candidate, size) > 500) { text(lineText, 48, cursor, size); cursor -= size + 5; lineText = word } else lineText = candidate } if (lineText) text(lineText, 48, cursor, size); return cursor - size - 8 }
+  const heading = (value: string) => { if (y < 110) { page = doc.addPage(pageSize); y = 790 } text(value, 48, y, 12, bold); y -= 22 }
+  const field = (label: string, value: unknown) => { text(label.toUpperCase(), 48, y, 7.5, bold, muted); text(value || '—', 180, y - 1, 10, regular); y -= 22; page.drawLine({ start: { x: 48, y: y + 7 }, end: { x: 547, y: y + 7 }, thickness: 0.4, color: line }) }
+  page.drawRectangle({ x: 0, y: 808, width: 595.28, height: 34, color: dark }); text('OLVEND · PERSONÁLNÍ DOKUMENT', 48, 820, 10, bold, rgb(1, 1, 1)); text('NÁVRH K PODPISU', 465, 820, 8, bold, rgb(1, 1, 1))
+  text(title, 48, y, 22, bold); y -= 25; text(`Verze ${contract.version_no} · vytvořeno ${new Date().toLocaleDateString('cs-CZ')}`, 48, y, 9, regular, muted); y -= 32
+  heading('Smluvní strany'); field('Zaměstnavatel', `${COMPANY.name}, IČO ${COMPANY.ico}, ${COMPANY.registeredAddress}`); field('Zaměstnanec', `${employeeName(employee)}, nar. ${dateCz(profile.birth_date)}, ${profile.street || ''}, ${profile.postal_code || ''} ${profile.city || ''}`)
+  heading('Sjednané podmínky'); field('Druh pracovního vztahu', contract.employment_kind.toUpperCase()); field('Druh práce / pozice', contract.job_title); field('Místo výkonu práce', contract.workplace); field('Den nástupu / účinnost', dateCz(body.effective_from || contract.valid_from)); field('Doba trvání', contract.contract_term === 'indefinite' ? 'na dobu neurčitou' : contract.valid_to ? `do ${dateCz(contract.valid_to)}` : 'dle pracovního vztahu'); field('Rozsah pracovní doby', contract.weekly_hours != null ? `${contract.weekly_hours} hodin týdně, režim ${contract.work_pattern}` : 'dle sjednané dohody'); field('Mzda / odměna', `${money(contract.base_amount)} ${contract.pay_type === 'hourly' ? 'za hodinu' : contract.pay_type === 'task' ? 'úkolově' : 'měsíčně'}`); field('Výplatní termín', contract.payday_day ? `${contract.payday_day}. den následujícího měsíce` : 'dle interního mzdového předpisu'); field('Zkušební doba', contract.probation_until ? `do ${dateCz(contract.probation_until)}` : 'nesjednána')
+  heading('Další ujednání'); y = paragraph(contract.work_description || 'Zaměstnanec bude vykonávat práci podle pokynů zaměstnavatele v rozsahu sjednaného druhu práce a dodržovat právní a interní předpisy vztahující se k vykonávané práci.', y); y = paragraph(contract.notice_terms || 'Pracovní vztah lze ukončit způsoby a za podmínek stanovených zákoníkem práce a sjednaným druhem pracovního vztahu.', y); y = paragraph('Zaměstnavatel poskytne zaměstnanci zákonné písemné informace o právech a povinnostech, které nejsou obsaženy v tomto dokumentu, ve lhůtě stanovené zákoníkem práce.', y)
+  if (y < 180) { page = doc.addPage(pageSize); y = 760 }
+  y -= 22; page.drawLine({ start: { x: 48, y }, end: { x: 547, y }, thickness: 0.8, color: line }); y -= 30; text('V __________________ dne ________________', 48, y); y -= 65; page.drawLine({ start: { x: 48, y }, end: { x: 250, y }, thickness: 0.8, color: dark }); page.drawLine({ start: { x: 345, y }, end: { x: 547, y }, thickness: 0.8, color: dark }); text('zaměstnavatel', 48, y - 15, 8, regular, muted); text('zaměstnanec', 345, y - 15, 8, regular, muted)
+  doc.setTitle(`${title} - ${employeeName(employee)}`); doc.setAuthor(COMPANY.name); doc.setSubject(`Pracovní vztah ${contract.id}`)
+  const bytes = await doc.save({ useObjectStreams: false }); const fileName = `${cleanName(title)}-${cleanName(employeeName(employee))}-v${contract.version_no}.pdf`
+  return await insertDocument(admin, { employee_id: body.employee_id, contract_id: contract.id, document_type: body.document_type, title: body.title || `${title} - ${employeeName(employee)}`, version_no: contract.version_no, lifecycle_state: 'prepared', effective_from: body.effective_from || contract.valid_from, effective_to: contract.valid_to, template_code: `OLVEND-${body.document_type}`, template_version: '2027.1', generated_data: { contract_snapshot: contract, employer: COMPANY } }, bytes, fileName)
+}
+
+async function signDocument(admin: ReturnType<typeof createClient>, actor: any, body: any, req: Request) {
+  const { data: request, error: requestError } = await admin.from('payroll_signing_requests').select('*').eq('id', body.request_id).single()
+  if (requestError) throw new Error(requestError.message)
+  if (String(request.employee_id) !== String(actor.id)) throw new Error('Podepsat lze pouze vlastní dokument.')
+  if (!['prepared', 'sent', 'opened'].includes(request.status)) throw new Error('Žádost už není možné podepsat.')
+  if (request.expires_at && new Date(request.expires_at).getTime() < Date.now()) throw new Error('Platnost žádosti o podpis vypršela.')
+  if (!body.consent || !String(body.signer_name || '').trim()) throw new Error('Je nutné potvrdit souhlas a uvést celé jméno.')
+
+  const [{ data: document, error: documentError }, { data: employee, error: employeeError }] = await Promise.all([
+    admin.from('payroll_employee_documents').select('*').eq('id', request.document_id).eq('employee_id', actor.id).single(),
+    admin.from('employees').select('id,name,surname').eq('id', actor.id).single(),
+  ])
+  if (documentError || employeeError) throw new Error(documentError?.message || employeeError?.message)
+  if (document.lifecycle_state !== 'sent_for_signature') throw new Error('Dokument není ve stavu čekajícím na podpis.')
+  const expectedName = employeeName(employee).toLocaleLowerCase('cs-CZ').replace(/\s+/g, ' ').trim()
+  const suppliedName = String(body.signer_name).toLocaleLowerCase('cs-CZ').replace(/\s+/g, ' ').trim()
+  if (expectedName !== suppliedName) throw new Error(`Jméno musí přesně odpovídat kartě zaměstnance: ${employeeName(employee)}.`)
+
+  const { data: source, error: downloadError } = await admin.storage.from(document.storage_bucket).download(document.storage_path)
+  if (downloadError || !source) throw new Error(downloadError?.message || 'Zdrojový dokument se nepodařilo načíst.')
+  const pdf = await PDFDocument.load(new Uint8Array(await source.arrayBuffer()), { updateMetadata: false })
+  pdf.registerFontkit(fontkit); const fonts = await loadFonts(); const regular = await pdf.embedFont(fonts.regular, { subset: true }); const bold = await pdf.embedFont(fonts.bold, { subset: true })
+  const signedAt = new Date(); const signedLabel = signedAt.toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' }); const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim()
+  if (document.document_type === 'tax_declaration' && pdf.getPageCount() >= 2) {
+    const page = pdf.getPage(1)
+    page.drawText(`Elektronicky učinil(a): ${body.signer_name}`, { x: 250, y: 465, size: 8, font: bold, color: rgb(0.05, 0.05, 0.05) })
+    page.drawText(`Datum a čas: ${signedLabel}`, { x: 250, y: 451, size: 8, font: regular, color: rgb(0.05, 0.05, 0.05) })
+  }
+  const evidencePage = pdf.addPage([595.28, 841.89]); const dark = rgb(23 / 255, 33 / 255, 43 / 255); const muted = rgb(95 / 255, 107 / 255, 124 / 255); const red = rgb(213 / 255, 16 / 255, 26 / 255)
+  evidencePage.drawRectangle({ x: 0, y: 807, width: 595.28, height: 35, color: dark })
+  evidencePage.drawText('OLVEND · DŮKAZ O ELEKTRONICKÉM PODPISU', { x: 45, y: 819, size: 11, font: bold, color: rgb(1, 1, 1) })
+  evidencePage.drawText('Dokument byl elektronicky potvrzen v zaměstnaneckém portálu.', { x: 45, y: 760, size: 16, font: bold, color: dark })
+  const evidenceRows = [
+    ['Dokument', document.title], ['Podepisující', body.signer_name], ['Datum a čas', signedLabel],
+    ['Způsob', 'Přihlášený zaměstnanecký účet + výslovný souhlas'], ['Žádost', request.id], ['Dokument', document.id],
+  ]
+  let y = 714
+  for (const [label, value] of evidenceRows) { evidencePage.drawText(label.toUpperCase(), { x: 45, y, size: 8, font: bold, color: muted }); evidencePage.drawText(String(value), { x: 170, y, size: 10, font: regular, color: dark }); y -= 32 }
+  evidencePage.drawText(String(request.consent_text || ''), { x: 45, y: y - 10, size: 9, font: regular, color: dark, maxWidth: 500, lineHeight: 13 })
+  evidencePage.drawRectangle({ x: 45, y: 180, width: 505, height: 60, borderColor: red, borderWidth: 1.2 })
+  evidencePage.drawText('OTISK PODEPISOVANÉHO OBSAHU SHA-256', { x: 58, y: 218, size: 8, font: bold, color: red })
+  const unsignedBytes = await pdf.save({ useObjectStreams: false }); const digest = await hash(unsignedBytes)
+  evidencePage.drawText(digest, { x: 58, y: 195, size: 7.5, font: regular, color: dark })
+  const signedBytes = await pdf.save({ useObjectStreams: false }); const finalDigest = await hash(signedBytes)
+  const signedPath = `${actor.id}/${crypto.randomUUID()}-${cleanName(String(document.file_name || document.title).replace(/\.pdf$/i, ''))}-signed.pdf`
+  const { error: uploadError } = await admin.storage.from(document.storage_bucket).upload(signedPath, signedBytes, { contentType: 'application/pdf', upsert: false })
+  if (uploadError) throw new Error(uploadError.message)
+  const evidence = { request_id: request.id, actor_employee_id: actor.id, auth_user_id: actor.auth_user_id, signed_at: signedAt.toISOString(), ip, user_agent: req.headers.get('user-agent') || '', consent_text: request.consent_text, unsigned_storage_path: document.storage_path }
+  const { error: updateDocumentError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'signed', storage_path: signedPath, file_name: signedPath.split('/').pop(), file_sha256: finalDigest, signed_at: signedAt.toISOString(), signed_by_employee_id: actor.id, signature_method: 'portal_confirmation', signature_evidence: evidence, locked_at: signedAt.toISOString(), locked_by: actor.id }).eq('id', document.id)
+  if (updateDocumentError) throw new Error(updateDocumentError.message)
+  const { error: updateRequestError } = await admin.from('payroll_signing_requests').update({ status: 'signed', opened_at: request.opened_at || signedAt.toISOString(), completed_at: signedAt.toISOString(), signer_name: body.signer_name, signer_ip: ip || null, signer_user_agent: req.headers.get('user-agent') || '', evidence }).eq('id', request.id)
+  if (updateRequestError) throw new Error(updateRequestError.message)
+  if (document.document_type === 'tax_declaration') await admin.from('payroll_tax_declaration_versions').update({ status: 'signed', signed_at: signedAt.toISOString() }).eq('document_id', document.id)
+  return { ...document, lifecycle_state: 'signed', file_sha256: finalDigest, storage_path: signedPath }
+}
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
+  if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+  try {
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
+    const actor = await actorFor(req, admin); if (!actor) return json({ error: 'Přístup odepřen.' }, 403)
+    const body = await req.json()
+    let document = null
+    if (body.action === 'sign_document') document = await signDocument(admin, actor, body, req)
+    else {
+      if (!actor.can_manage_payroll) return json({ error: 'Přístup k mzdovým dokumentům byl odepřen.' }, 403)
+      document = body.action === 'generate_tax_declaration'
+        ? await buildTaxDeclaration(admin, String(body.employee_id), String(body.declaration_id))
+        : body.action === 'generate_employment_document'
+          ? await buildEmploymentDocument(admin, body)
+          : null
+    }
+    if (!document) return json({ error: 'Neznámá akce.' }, 400)
+    return json({ ok: true, document_id: document.id, file_name: document.file_name, lifecycle_state: document.lifecycle_state })
+  } catch (error) {
+    console.error(error)
+    return json({ error: error instanceof Error ? error.message : String(error) }, 500)
+  }
+})
