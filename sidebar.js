@@ -493,7 +493,8 @@
             { key: "hr", href: "hr.html", label: "HR přehled" },
             { key: "hr-planning", href: "hr-planning.html", label: "Plán směn" },
             { key: "meeting-calendar", href: "meeting-calendar.html", label: "Kalendář a schůzky" },
-            { key: "employees", href: "employees.html", label: "Zaměstnanci" }
+            { key: "employees", href: "employees.html", label: "Zaměstnanci" },
+            { key: "payroll-cards", href: "payroll-cards.html", label: "Mzdové karty" }
           ]
         },
         {
@@ -503,7 +504,6 @@
           children: [
             { key: "reporty", href: "reporty.html", label: "Přehled reportů" },
             { key: "payroll", href: "payroll.html", label: "Mzdy" },
-            { key: "payroll-cards", href: "payroll-cards.html", label: "Mzdové karty" },
             { key: "report-attendance", href: "report-attendance.html", label: "Docházka" },
             { key: "report-shift-overview", href: "report-shift-overview.html", label: "Směny" },
             { key: "report-routes-daily", href: "report-routes-daily.html", label: "Denní trasy" },

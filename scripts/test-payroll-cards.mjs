@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
-const [v21, v22, v23, html, js, css, generator, signingHtml, signingJs] = await Promise.all([
+const [v21, v22, v23, v24, html, js, css, generator, signingHtml, signingJs, mobile, sidebar] = await Promise.all([
   readFile(new URL('../database/payroll_employee_cards_v21.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_employee_master_v22.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_employee_signing_v23.sql', import.meta.url), 'utf8'),
+  readFile(new URL('../database/payroll_electronic_signing_v24.sql', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.html', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.js', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.css', import.meta.url), 'utf8'),
   readFile(new URL('../backend/supabase/functions/payroll-document-generator/index.ts', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-sign.html', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-sign.js', import.meta.url), 'utf8'),
+  readFile(new URL('../mobile.html', import.meta.url), 'utf8'),
+  readFile(new URL('../sidebar.js', import.meta.url), 'utf8'),
 ])
 
 assert.match(v21, /payroll_employee_profiles/)
@@ -31,6 +34,9 @@ assert.match(v22, /lifecycle_state <> 'signed'/)
 assert.match(v22, /payroll-employee-documents/)
 assert.match(v23, /Employees read own signing requests/)
 assert.match(v23, /Employees read own payroll document files/)
+assert.match(v24, /contract_conclusion/)
+assert.match(v24, /delivery_email/)
+assert.match(v24, /employer_signature_evidence/)
 
 for (const id of ['cardsBody', 'profileDialog', 'contractDialog', 'taxDialog', 'documentDialog', 'contractList', 'documentList', 'historyList']) {
   assert.match(html, new RegExp(`id="${id}"`))
@@ -58,8 +64,20 @@ assert.match(generator, /record_state !== 'locked'/)
 assert.match(generator, /file_sha256/)
 assert.match(generator, /sign_document/)
 assert.match(generator, /Podepsat lze pouze vlastní dokument/)
+assert.match(generator, /prepare_signing_request/)
+assert.match(generator, /record_manual_delivery/)
+assert.match(generator, /§ 334–335 zákoníku práce/)
+assert.match(generator, /soukromý e-mail/)
 assert.match(signingHtml, /Dokumenty k podpisu/)
 assert.match(signingJs, /payroll_signing_requests/)
 assert.match(signingJs, /sign_document/)
+assert.match(mobile, /id="personalSigningAlert"/)
+assert.match(mobile, /id="mobileSigningSheet"/)
+assert.match(mobile, /loadEmployeeSigning/)
+assert.match(mobile, /signEmployeeDocument/)
+const peopleGroup = sidebar.slice(sidebar.indexOf('key: "management-people"'), sidebar.indexOf('key: "management-reports"'))
+const reportsGroup = sidebar.slice(sidebar.indexOf('key: "management-reports"'), sidebar.indexOf('key: "management-admin"'))
+assert.match(peopleGroup, /payroll-cards\.html/)
+assert.doesNotMatch(reportsGroup, /payroll-cards\.html/)
 
 console.log('Complete payroll employee master checks passed.')
