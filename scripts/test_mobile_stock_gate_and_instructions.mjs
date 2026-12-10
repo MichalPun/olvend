@@ -81,8 +81,8 @@ assert.match(html, /stock-entry-panel\.is-multi-return \[hidden\] \{ display:non
 assert.match(html, /value: 'return-piece', label: 'ks'/, 'return form must default to physical pieces')
 assert.match(html, /id="stockQuantityMinus"[\s\S]*?id="stockQuantityPlus"/, 'return quantity must have a comfortable minus/input/plus stepper')
 assert.match(html, /stockSelectedProductPreview/, 'selected return product must have a clear photo card before it is added')
-assert.match(html, /pwa\.js\?v=20261208-stock-return-substitute-v1/, 'mobile HTML must request the refreshed PWA bootstrap')
-assert.match(pwa, /20261208-stock-return-substitute-v1/, 'PWA bootstrap must refresh installed phones')
-assert.match(serviceWorker, /olvend-v322-stock-return-substitute/, 'service worker cache must be bumped')
+assert.match(html, /pwa\.js\?v=20261210-ready-load-atomic-v1/, 'mobile HTML must request the refreshed PWA bootstrap')
+assert.match(pwa, /20261210-ready-load-atomic-v1/, 'PWA bootstrap must refresh installed phones')
+assert.match(serviceWorker, /olvend-v326-ready-load-atomic/, 'service worker cache must be bumped')
 
 console.log('PASS: mobile stock prerequisites and daily instruction center')
