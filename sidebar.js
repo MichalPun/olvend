@@ -76,6 +76,13 @@
       versionValue: APP_VERSION,
       versionNote: ""
     },
+    "approval-signing.html": {
+      currentLabel: "Dokumenty a podpisy",
+      activeKey: "approval-signing",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
     "tasks.html": {
       currentLabel: "Manažerský blok",
       activeKey: "tasks",
@@ -481,6 +488,7 @@
           label: "Úkoly a schvalování",
           children: [
             { key: "approvals", href: "approval-center.html", label: "Schvalování" },
+            { key: "approval-signing", href: "approval-signing.html", label: "Dokumenty a podpisy" },
             { key: "tasks", href: "tasks.html", label: "Manažerský blok" }
           ]
         },
@@ -641,7 +649,7 @@
     'stock-management': 'stock', inventory: 'stock', 'operational-requests': 'stock', 'purchases-recurring': 'stock',
     'technical-management': 'tools', 'technical-jobs': 'tools', 'service-requests': 'tools', 'machine-calibration': 'tools', 'qr-labels': 'machine',
     'finance-management': 'finance', 'finance-overview': 'finance', 'finance-ai': 'finance', 'received-invoices': 'finance', liabilities: 'finance', 'payment-orders': 'finance', 'finance-settings': 'settings', 'accountant-portal': 'finance', 'sales-invoices': 'finance', 'purchases-overview': 'finance', 'cash-collection': 'finance', budget: 'reports',
-    'management-work': 'tasks', approvals: 'tasks', tasks: 'tasks', mail: 'mail',
+    'management-work': 'tasks', approvals: 'tasks', 'approval-signing': 'tasks', tasks: 'tasks', mail: 'mail',
     'management-people': 'people', hr: 'people', 'hr-planning': 'people', 'meeting-calendar': 'calendar', employees: 'people',
     'management-reports': 'reports', reporty: 'reports', payroll: 'payroll',
     'report-attendance': 'calendar', 'report-shift-overview': 'clock', 'report-routes-daily': 'routes',

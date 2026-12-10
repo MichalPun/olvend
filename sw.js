@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v332-signature-on-document-line';
+const CACHE_NAME = 'olvend-v333-documents-and-signatures-workspace';
 const APP_SHELL = [
   './',
   './index.html',
