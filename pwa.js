@@ -2,7 +2,7 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     (async () => {
       try {
-        const PWA_BOOTSTRAP_VERSION = '20261209-fresh-load-minimum-v1';
+        const PWA_BOOTSTRAP_VERSION = '20261210-ready-load-atomic-v1';
         const PWA_BOOTSTRAP_KEY = 'olvendPwaBootstrapVersion';
         const PWA_RELOAD_KEY = 'olvendPwaReloadVersion';
         let reloadingForUpdate = false;
@@ -14,7 +14,7 @@ if ('serviceWorker' in navigator) {
           window.location.reload();
         });
 
-        const registration = await navigator.serviceWorker.register('./sw.js?v=20261209-fresh-load-minimum-v1', {
+        const registration = await navigator.serviceWorker.register('./sw.js?v=20261210-ready-load-atomic-v1', {
           updateViaCache: 'none'
         });
         await registration.update();

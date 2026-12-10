@@ -7080,7 +7080,7 @@
     </nav>
   </div>
 
-  <script src="./pwa.js?v=20261209-fresh-load-minimum-v1" defer></script>
+  <script src="./pwa.js?v=20261210-ready-load-atomic-v1" defer></script>
   <script type="module">
     import { supabase, syncOfflineRequests, getOfflineRequestCount } from './supabase.js?v=20260815-offline-auth-refresh-v4'
     import { calculateCanonicalRouteTiming, sameOrder } from './route-time-core.mjs?v=20261127-route-time-v2'
@@ -23042,18 +23042,30 @@
       const items = getStockRequestItems(request.id)
       const receiptDrafts = items.map((item) => ({ item, draft: getStockReceiptDraft(request.id, item) }))
       if (!items.length || receiptDrafts.some(({ draft }) => !draft.verified)) {
-        throw new Error('Nejdřív potvrď skutečné množství u všech položek.')
+        throw new Error('Nejdřív ověř skutečně převzaté množství u všech položek.')
       }
-      const updates = await Promise.all(receiptDrafts.map(({ item, draft }) => supabase
-        .from('mobile_stock_request_items')
-        .update({ confirmed_quantity: draft.quantity })
-        .eq('id', item.id)
-        .select('id')))
-      const updateError = updates.find((result) => result.error)?.error
-      if (updateError) throw updateError
-      receiptDrafts.forEach(({ item, draft }) => { item.confirmed_quantity = draft.quantity })
       showMessage('Potvrzuji nakládku a zapisuji skladové pohyby...')
-      await applyStockRequestToInventory(request, items)
+      const confirmedItems = receiptDrafts.map(({ item, draft }) => ({
+        item_id: Number(item.id),
+        confirmed_quantity: Number(draft.quantity || 0)
+      }))
+      const { error } = await supabase.rpc('confirm_prepared_mobile_stock_request_v74', {
+        p_request_id: Number(request.id),
+        p_confirmed_items: confirmedItems
+      })
+      if (error) {
+        const message = String(error.message || '')
+        if (message.includes('confirm_prepared_mobile_stock_request_v74') || message.includes('schema cache')) {
+          throw new Error('Serverové převzetí připravené nakládky zatím není nasazené. Kontaktuj vedení; stav skladu nemusíš řešit.')
+        }
+        throw error
+      }
+      receiptDrafts.forEach(({ item, draft }) => { item.confirmed_quantity = Number(draft.quantity || 0) })
+      try {
+        await applyActualLoadToDeferredNeeds(request, items)
+      } catch (deferredError) {
+        console.warn('Převzetí je uložené, ale nepodařilo se aktualizovat odloženou potřebu.', deferredError)
+      }
       showMessage('Nakládka byla potvrzená a promítnutá do zásob.')
       delete state.stockReceiptDrafts[String(request.id)]
       await loadStockRequests()
