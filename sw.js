@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v330-drawn-signature-evidence';
+const CACHE_NAME = 'olvend-v331-signature-inside-pdf';
 const APP_SHELL = [
   './',
   './index.html',
