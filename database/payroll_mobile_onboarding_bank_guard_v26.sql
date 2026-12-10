@@ -3,6 +3,9 @@
 
 begin;
 
+alter table public.payroll_employee_self_service_submissions
+  add column if not exists updated_by uuid references public.employees(id) on delete set null;
+
 create or replace function public.payroll_get_my_profile_onboarding()
 returns jsonb
 language plpgsql

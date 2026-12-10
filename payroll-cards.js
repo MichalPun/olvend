@@ -9,7 +9,7 @@ const el = {
   taxPanel: $('taxDeclarationPanel'), childList: $('childList'), prepareTax: $('prepareTaxBtn'), addChild: $('addChildBtn'), taxDialog: $('taxDialog'), taxForm: $('taxForm'), saveTax: $('saveTaxBtn'), closeTax: $('closeTaxBtn'), cancelTax: $('cancelTaxBtn'),
   documentList: $('documentList'), createDocument: $('createDocumentBtn'), uploadDocument: $('uploadDocumentBtn'), uploadInput: $('documentUploadInput'), documentDialog: $('documentDialog'), documentForm: $('documentForm'), documentContractSelect: $('documentContractSelect'), generateDocument: $('generateDocumentBtn'), closeDocument: $('closeDocumentBtn'), cancelDocument: $('cancelDocumentBtn'),
   historyList: $('historyList'), personTabState: $('personTabState'), contractTabCount: $('contractTabCount'), taxTabState: $('taxTabState'), documentTabCount: $('documentTabCount'),
-  mobileSubmissionList: $('mobileSubmissionList'), mobileSubmissionCount: $('mobileSubmissionCount'),
+  mobileSubmissionList: $('mobileSubmissionList'), mobileSubmissionCount: $('mobileSubmissionCount'), mobileSubmissionFeedback: $('mobileSubmissionFeedback'),
   complianceBtn: $('complianceBtn'), complianceDialog: $('complianceDialog'), closeCompliance: $('closeComplianceBtn'), issueList: $('issueList'), ruleList: $('ruleList'), rulesReviewed: $('rulesReviewed')
 }
 
@@ -137,6 +137,12 @@ const mobileFieldLabels = {
   personal_email:'Soukromý e-mail', personal_phone:'Soukromý telefon', payment_method:'Způsob výplaty', bank_account_prefix:'Předčíslí účtu', bank_account_number:'Číslo účtu', bank_code:'Kód banky', iban:'IBAN', health_insurer_code:'Zdravotní pojišťovna', disability_level:'Invalidita', ztp_p_holder:'ZTP/P', pension_recipient:'Pobírání důchodu', pension_type:'Typ důchodu', emergency_contact_name:'Nouzový kontakt', emergency_contact_phone:'Telefon nouzového kontaktu'
 }
 function proposedValue(value) { if (typeof value === 'boolean') return value ? 'Ano' : 'Ne'; if (value == null || value === '') return '—'; return String(value) }
+function setMobileSubmissionFeedback(message = '', type = '') {
+  if (!el.mobileSubmissionFeedback) return
+  el.mobileSubmissionFeedback.hidden = !message
+  el.mobileSubmissionFeedback.textContent = message
+  el.mobileSubmissionFeedback.className = `mobile-review-feedback ${type}`.trim()
+}
 function renderMobileSubmissions() {
   const rows = mobileSubmissionsFor(state.activeEmployeeId)
   if (!el.mobileSubmissionList) return
@@ -147,19 +153,35 @@ function renderMobileSubmissions() {
     const status = { draft:'Rozepsáno', submitted:'Čeká na kontrolu', approved:'Schváleno', rejected:'Vráceno' }[row.status] || row.status
     return `<article class="record-card ${row.status}"><div class="record-card-head"><div><h4>${esc(status)}</h4><p>${dateTimeLabel(row.submitted_at || row.updated_at)} · úplnost ${Number(row.completion_percent || 0)} %${row.review_note ? ` · ${esc(row.review_note)}` : ''}</p></div>${actions}</div><div class="record-body">${fields || '<div class="data-point"><span>Údaje</span><strong>Bez změn</strong></div>'}</div></article>`
   }).join('') || '<div class="empty-state">Zaměstnanec zatím z mobilní aplikace nic neodeslal.</div>'
-  document.querySelectorAll('[data-approve-mobile]').forEach((button) => button.addEventListener('click', () => reviewMobileSubmission(button.dataset.approveMobile, 'approved')))
-  document.querySelectorAll('[data-reject-mobile]').forEach((button) => button.addEventListener('click', () => reviewMobileSubmission(button.dataset.rejectMobile, 'rejected')))
+  document.querySelectorAll('[data-approve-mobile]').forEach((button) => button.addEventListener('click', () => reviewMobileSubmission(button.dataset.approveMobile, 'approved', button)))
+  document.querySelectorAll('[data-reject-mobile]').forEach((button) => button.addEventListener('click', () => reviewMobileSubmission(button.dataset.rejectMobile, 'rejected', button)))
 }
 
-async function reviewMobileSubmission(id, decision) {
+async function reviewMobileSubmission(id, decision, button = null) {
   const approved = decision === 'approved'
   if (approved && !confirm('Schválené údaje se přenesou do ostré mzdové karty a změna se zapíše do historie. Pokračovat?')) return
   const note = approved ? null : prompt('Co má zaměstnanec doplnit nebo opravit?')
   if (!approved && !note) return
-  setState(approved ? 'Přenáším schválené údaje…' : 'Vracím údaje k doplnění…')
-  const { error } = await supabase.rpc('payroll_review_employee_profile_submission', { p_submission_id: id, p_decision: decision, p_note: note })
-  if (error) return setState(`Vyřízení selhalo: ${error.message}`, 'error')
-  await load(); setState(approved ? 'Údaje byly zkontrolovány a převzaty do mzdové karty.' : 'Údaje byly vráceny zaměstnanci k doplnění.', 'success')
+  const pendingMessage = approved ? 'Přenáším schválené údaje…' : 'Vracím údaje k doplnění…'
+  const successMessage = approved ? 'Údaje byly zkontrolovány a převzaty do mzdové karty.' : 'Údaje byly vráceny zaměstnanci k doplnění.'
+  const originalLabel = button?.textContent || ''
+  if (button) { button.disabled = true; button.textContent = approved ? 'Schvaluji…' : 'Vracím…' }
+  setState(pendingMessage)
+  setMobileSubmissionFeedback(pendingMessage)
+  try {
+    const { error } = await supabase.rpc('payroll_review_employee_profile_submission', { p_submission_id: id, p_decision: decision, p_note: note })
+    if (error) throw error
+    await load()
+    setState(successMessage, 'success')
+    setMobileSubmissionFeedback(successMessage, 'success')
+  } catch (error) {
+    console.error(error)
+    const message = `Vyřízení selhalo: ${error.message || 'Neznámá chyba'}`
+    setState(message, 'error')
+    setMobileSubmissionFeedback(message, 'error')
+  } finally {
+    if (button?.isConnected) { button.disabled = false; button.textContent = originalLabel }
+  }
 }
 
 function renderContracts() {
