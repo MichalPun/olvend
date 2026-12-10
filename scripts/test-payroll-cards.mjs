@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
-const [v21, v22, v23, v24, html, js, css, generator, signingHtml, signingJs, mobile, sidebar] = await Promise.all([
+const [v21, v22, v23, v24, v25, html, js, css, generator, signingHtml, signingJs, mobile, sidebar] = await Promise.all([
   readFile(new URL('../database/payroll_employee_cards_v21.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_employee_master_v22.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_employee_signing_v23.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_electronic_signing_v24.sql', import.meta.url), 'utf8'),
+  readFile(new URL('../database/payroll_mobile_onboarding_v25.sql', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.html', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.js', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.css', import.meta.url), 'utf8'),
@@ -37,6 +38,16 @@ assert.match(v23, /Employees read own payroll document files/)
 assert.match(v24, /contract_conclusion/)
 assert.match(v24, /delivery_email/)
 assert.match(v24, /employer_signature_evidence/)
+assert.match(v25, /payroll_employee_self_service_submissions/)
+assert.match(v25, /Employees read own payroll profile submissions/)
+assert.match(v25, /revoke select, insert, update, delete on public\.payroll_employee_self_service_submissions/)
+assert.match(v25, /payroll_get_my_profile_onboarding/)
+assert.match(v25, /payroll_save_my_profile_onboarding/)
+assert.match(v25, /payroll_review_employee_profile_submission/)
+assert.match(v25, /payroll_list_employee_profile_submissions/)
+assert.match(v25, /national_id_masked/)
+assert.match(v25, /bank_account_masked/)
+assert.match(v25, /status in \('draft','submitted','approved','rejected'\)/)
 
 for (const id of ['cardsBody', 'profileDialog', 'contractDialog', 'taxDialog', 'documentDialog', 'contractList', 'documentList', 'historyList']) {
   assert.match(html, new RegExp(`id="${id}"`))
@@ -83,7 +94,15 @@ assert.match(mobile, /id="mobileSigningSheet"/)
 assert.match(mobile, /loadEmployeeSigning/)
 assert.match(mobile, /signEmployeeDocument/)
 assert.match(mobile, /automaticky odešle konečné podepsané vyhotovení/)
+assert.match(mobile, /id="payrollProfileAlert"/)
+assert.match(mobile, /data-screen="payroll-profile"/)
+assert.match(mobile, /loadPayrollOnboarding/)
+assert.match(mobile, /payroll_save_my_profile_onboarding/)
+assert.match(mobile, /Citlivé hodnoty, které už evidujeme, zobrazujeme pouze maskovaně/)
 assert.match(js, /retryAutomaticDelivery/)
+assert.match(html, /data-panel="mobile"/)
+assert.match(js, /payroll_list_employee_profile_submissions/)
+assert.match(js, /payroll_review_employee_profile_submission/)
 const peopleGroup = sidebar.slice(sidebar.indexOf('key: "management-people"'), sidebar.indexOf('key: "management-reports"'))
 const reportsGroup = sidebar.slice(sidebar.indexOf('key: "management-reports"'), sidebar.indexOf('key: "management-admin"'))
 assert.match(peopleGroup, /payroll-cards\.html/)
