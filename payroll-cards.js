@@ -9,10 +9,11 @@ const el = {
   taxPanel: $('taxDeclarationPanel'), childList: $('childList'), prepareTax: $('prepareTaxBtn'), addChild: $('addChildBtn'), taxDialog: $('taxDialog'), taxForm: $('taxForm'), saveTax: $('saveTaxBtn'), closeTax: $('closeTaxBtn'), cancelTax: $('cancelTaxBtn'),
   documentList: $('documentList'), createDocument: $('createDocumentBtn'), uploadDocument: $('uploadDocumentBtn'), uploadInput: $('documentUploadInput'), documentDialog: $('documentDialog'), documentForm: $('documentForm'), documentContractSelect: $('documentContractSelect'), generateDocument: $('generateDocumentBtn'), closeDocument: $('closeDocumentBtn'), cancelDocument: $('cancelDocumentBtn'),
   historyList: $('historyList'), personTabState: $('personTabState'), contractTabCount: $('contractTabCount'), taxTabState: $('taxTabState'), documentTabCount: $('documentTabCount'),
+  mobileSubmissionList: $('mobileSubmissionList'), mobileSubmissionCount: $('mobileSubmissionCount'),
   complianceBtn: $('complianceBtn'), complianceDialog: $('complianceDialog'), closeCompliance: $('closeComplianceBtn'), issueList: $('issueList'), ruleList: $('ruleList'), rulesReviewed: $('rulesReviewed')
 }
 
-const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], signingRequests: [], audits: [], issues: [], rules: [], activeEmployeeId: null }
+const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], signingRequests: [], audits: [], issues: [], rules: [], mobileSubmissions: [], activeEmployeeId: null }
 const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const emptyToNull = (value) => String(value ?? '').trim() || null
 const numberOrNull = (value) => value === '' || value == null ? null : Number(value)
@@ -33,6 +34,7 @@ function contractsFor(id) { return state.contracts.filter((row) => String(row.em
 function documentsFor(id) { return state.documents.filter((row) => String(row.employee_id) === String(id)) }
 function taxFor(id) { return state.taxes.filter((row) => String(row.employee_id) === String(id)).sort((a, b) => Number(b.version_no) - Number(a.version_no))[0] || null }
 function issuesFor(id) { return state.issues.filter((row) => String(row.employee_id) === String(id)) }
+function mobileSubmissionsFor(id) { return state.mobileSubmissions.filter((row) => String(row.employee_id) === String(id)).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))) }
 function cardStatus(id) { const issues = issuesFor(id); const contracts = contractsFor(id); return !contracts.length || issues.some((x) => x.severity === 'error') ? 'error' : issues.length || contracts.some((x) => x.record_state === 'draft') ? 'warning' : 'ready' }
 
 async function load() {
@@ -50,10 +52,11 @@ async function load() {
       supabase.from('payroll_signing_requests').select('*').order('created_at', { ascending: false }),
       supabase.from('payroll_card_audit').select('*').order('changed_at', { ascending: false }).limit(1000),
       supabase.rpc('payroll_card_compliance_issues', { p_year: year }),
-      supabase.from('payroll_legislation_rules').select('*').eq('active', true).lte('valid_from', `${year}-12-31`).or(`valid_to.is.null,valid_to.gte.${year}-01-01`).order('valid_from', { ascending: false })
+      supabase.from('payroll_legislation_rules').select('*').eq('active', true).lte('valid_from', `${year}-12-31`).or(`valid_to.is.null,valid_to.gte.${year}-01-01`).order('valid_from', { ascending: false }),
+      supabase.rpc('payroll_list_employee_profile_submissions')
     ])
     for (const result of results) if (result.error) throw result.error
-    ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.signingRequests, state.audits, state.issues, state.rules] = results.map((result) => result.data || [])
+    ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.signingRequests, state.audits, state.issues, state.rules, state.mobileSubmissions] = results.map((result) => result.data || [])
     renderOverview(); renderCompliance()
     if (state.activeEmployeeId) renderActiveCard()
     setState(`Načteno pro rok ${year}.`, 'success')
@@ -124,7 +127,39 @@ function renderActiveCard() {
   const profile = profileFor(state.activeEmployeeId); const contracts = contractsFor(state.activeEmployeeId); const tax = taxFor(state.activeEmployeeId); const documents = documentsFor(state.activeEmployeeId)
   const profileComplete = profile.birth_date && profile.national_id && profile.street && profile.city && profile.postal_code && profile.health_insurer_code
   el.personTabState.textContent = profileComplete ? '✓' : '!'; el.contractTabCount.textContent = contracts.length; el.taxTabState.textContent = tax?.status === 'signed' ? '✓' : '!'; el.documentTabCount.textContent = documents.length
-  renderContracts(); renderTax(); renderDocuments(); renderHistory()
+  el.mobileSubmissionCount.textContent = mobileSubmissionsFor(state.activeEmployeeId).filter((row) => row.status === 'submitted').length || ''
+  renderMobileSubmissions(); renderContracts(); renderTax(); renderDocuments(); renderHistory()
+}
+
+const mobileFieldLabels = {
+  birth_surname:'Rodné příjmení', birth_date:'Datum narození', national_id:'Rodné číslo / identifikátor', place_of_birth:'Místo narození', country_of_birth_code:'Země narození', citizenship_code:'Občanství', tax_residency_code:'Daňová rezidence',
+  street:'Trvalý pobyt – ulice', city:'Trvalý pobyt – obec', postal_code:'Trvalý pobyt – PSČ', country_code:'Trvalý pobyt – země', residence_street:'Skutečné bydliště – ulice', residence_city:'Skutečné bydliště – obec', residence_postal_code:'Skutečné bydliště – PSČ', correspondence_street:'Korespondence – ulice', correspondence_city:'Korespondence – obec', correspondence_postal_code:'Korespondence – PSČ',
+  personal_email:'Soukromý e-mail', personal_phone:'Soukromý telefon', payment_method:'Způsob výplaty', bank_account_prefix:'Předčíslí účtu', bank_account_number:'Číslo účtu', bank_code:'Kód banky', iban:'IBAN', health_insurer_code:'Zdravotní pojišťovna', disability_level:'Invalidita', ztp_p_holder:'ZTP/P', pension_recipient:'Pobírání důchodu', pension_type:'Typ důchodu', emergency_contact_name:'Nouzový kontakt', emergency_contact_phone:'Telefon nouzového kontaktu'
+}
+function proposedValue(value) { if (typeof value === 'boolean') return value ? 'Ano' : 'Ne'; if (value == null || value === '') return '—'; return String(value) }
+function renderMobileSubmissions() {
+  const rows = mobileSubmissionsFor(state.activeEmployeeId)
+  if (!el.mobileSubmissionList) return
+  el.mobileSubmissionList.innerHTML = rows.map((row) => {
+    const data = row.submitted_data || {}
+    const fields = Object.entries(data).map(([key, value]) => `<div class="data-point"><span>${esc(mobileFieldLabels[key] || key)}</span><strong>${esc(proposedValue(value))}</strong></div>`).join('')
+    const actions = row.status === 'submitted' ? `<div class="record-actions"><button class="btn small" data-reject-mobile="${row.id}" type="button">Vrátit k doplnění</button><button class="btn small primary" data-approve-mobile="${row.id}" type="button">Schválit a převzít</button></div>` : ''
+    const status = { draft:'Rozepsáno', submitted:'Čeká na kontrolu', approved:'Schváleno', rejected:'Vráceno' }[row.status] || row.status
+    return `<article class="record-card ${row.status}"><div class="record-card-head"><div><h4>${esc(status)}</h4><p>${dateTimeLabel(row.submitted_at || row.updated_at)} · úplnost ${Number(row.completion_percent || 0)} %${row.review_note ? ` · ${esc(row.review_note)}` : ''}</p></div>${actions}</div><div class="record-body">${fields || '<div class="data-point"><span>Údaje</span><strong>Bez změn</strong></div>'}</div></article>`
+  }).join('') || '<div class="empty-state">Zaměstnanec zatím z mobilní aplikace nic neodeslal.</div>'
+  document.querySelectorAll('[data-approve-mobile]').forEach((button) => button.addEventListener('click', () => reviewMobileSubmission(button.dataset.approveMobile, 'approved')))
+  document.querySelectorAll('[data-reject-mobile]').forEach((button) => button.addEventListener('click', () => reviewMobileSubmission(button.dataset.rejectMobile, 'rejected')))
+}
+
+async function reviewMobileSubmission(id, decision) {
+  const approved = decision === 'approved'
+  if (approved && !confirm('Schválené údaje se přenesou do ostré mzdové karty a změna se zapíše do historie. Pokračovat?')) return
+  const note = approved ? null : prompt('Co má zaměstnanec doplnit nebo opravit?')
+  if (!approved && !note) return
+  setState(approved ? 'Přenáším schválené údaje…' : 'Vracím údaje k doplnění…')
+  const { error } = await supabase.rpc('payroll_review_employee_profile_submission', { p_submission_id: id, p_decision: decision, p_note: note })
+  if (error) return setState(`Vyřízení selhalo: ${error.message}`, 'error')
+  await load(); setState(approved ? 'Údaje byly zkontrolovány a převzaty do mzdové karty.' : 'Údaje byly vráceny zaměstnanci k doplnění.', 'success')
 }
 
 function renderContracts() {
