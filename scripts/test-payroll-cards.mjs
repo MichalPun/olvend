@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
-const [v21, v22, v23, v24, v25, html, js, css, generator, signingHtml, signingJs, mobile, sidebar] = await Promise.all([
+const [v21, v22, v23, v24, v25, v26, html, js, css, generator, signingHtml, signingJs, mobile, sidebar] = await Promise.all([
   readFile(new URL('../database/payroll_employee_cards_v21.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_employee_master_v22.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_employee_signing_v23.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_electronic_signing_v24.sql', import.meta.url), 'utf8'),
   readFile(new URL('../database/payroll_mobile_onboarding_v25.sql', import.meta.url), 'utf8'),
+  readFile(new URL('../database/payroll_mobile_onboarding_bank_guard_v26.sql', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.html', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.js', import.meta.url), 'utf8'),
   readFile(new URL('../payroll-cards.css', import.meta.url), 'utf8'),
@@ -48,6 +49,8 @@ assert.match(v25, /payroll_list_employee_profile_submissions/)
 assert.match(v25, /national_id_masked/)
 assert.match(v25, /bank_account_masked/)
 assert.match(v25, /status in \('draft','submitted','approved','rejected'\)/)
+assert.match(v26, /v_profile\.bank_code/)
+assert.match(v26, /\{"bank_code":"evidováno"\}/)
 
 for (const id of ['cardsBody', 'profileDialog', 'contractDialog', 'taxDialog', 'documentDialog', 'contractList', 'documentList', 'historyList']) {
   assert.match(html, new RegExp(`id="${id}"`))
