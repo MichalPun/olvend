@@ -13,7 +13,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 })
 const APP_URL = Deno.env.get('APP_PUBLIC_URL') || 'https://olvend.onrender.com'
 const CONSENT_VERSION = 'approval-signature-v72'
-const SIGNED_RENDER_VERSION = 'v74-signature-on-document-line'
+const SIGNED_RENDER_VERSION = 'v75-signature-slot-by-signer'
 
 type Client = ReturnType<typeof createClient>
 
@@ -24,7 +24,7 @@ const digest = async (bytes: Uint8Array) => Array.from(new Uint8Array(await cryp
 
 type SignaturePlacement = { pageIndex: number; x: number; y: number; width: number; height: number }
 
-function signaturePlacementFor(caseRow: any, step: any, sourcePageCount: number): SignaturePlacement | null {
+function signaturePlacementFor(caseRow: any, step: any, sourcePageCount: number, employee?: any): SignaturePlacement | null {
   const metadata = caseRow?.metadata && typeof caseRow.metadata === 'object' ? caseRow.metadata : {}
   const placements = metadata.signature_placements && typeof metadata.signature_placements === 'object'
     ? metadata.signature_placements
@@ -52,10 +52,16 @@ function signaturePlacementFor(caseRow: any, step: any, sourcePageCount: number)
 
   const title = cleanName(String(caseRow?.title || '')).toLowerCase()
   const policyCode = cleanName(String(caseRow?.policy_code || metadata.policy_code || '')).toLowerCase()
-  if (title.includes('podpisovy a schvalovaci rad olmika 2026') || policyCode.includes('psr-01/2026')) {
-    const xBySequence: Record<number, number> = { 1: 63, 2: 225, 3: 388 }
-    const x = xBySequence[Number(step.sequence_no)]
-    if (Number.isFinite(x)) return { pageIndex: sourcePageCount - 1, x, y: 100, width: 145, height: 48 }
+  if (title.includes('podpisovy-a-schvalovaci-rad-olmika-2026') || policyCode.includes('psr-01-2026')) {
+    const signer = cleanName(employeeName(employee)).toLowerCase()
+    const x = String(step.assigned_role || '') === 'chair' || signer.includes('michal-puncochar')
+      ? 63
+      : signer.includes('oldrich-puncochar')
+        ? 225
+        : signer.includes('lukas-urbanek')
+          ? 388
+          : undefined
+    if (typeof x === 'number' && Number.isFinite(x)) return { pageIndex: sourcePageCount - 1, x, y: 100, width: 145, height: 48 }
   }
   return null
 }
@@ -172,7 +178,7 @@ async function createSignedVersion(admin: Client, caseId: string, forceSnapshot 
     const { data: signatureFile, error: signatureError } = await admin.storage.from('approval-signatures').download(evidence.signature_storage_path)
     if (!signatureError && signatureFile) {
       const signatureImage = await pdf.embedPng(new Uint8Array(await signatureFile.arrayBuffer()))
-      const placement = signaturePlacementFor(caseRow, step, sourcePageCount)
+      const placement = signaturePlacementFor(caseRow, step, sourcePageCount, employee)
       if (placement) {
         const sourcePage = pdf.getPage(placement.pageIndex)
         const lineScale = Math.min(placement.width / signatureImage.width, placement.height / signatureImage.height)
