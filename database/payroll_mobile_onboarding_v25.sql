@@ -158,6 +158,7 @@ begin
   v_merged := v_canonical || coalesce(v_submission.submitted_data, '{}'::jsonb);
   if nullif(v_profile.national_id, '') is not null and nullif(v_merged ->> 'national_id', '') is null then v_merged := v_merged || '{"national_id":"evidováno"}'::jsonb; end if;
   if nullif(v_profile.bank_account_number, '') is not null and nullif(v_merged ->> 'bank_account_number', '') is null then v_merged := v_merged || '{"bank_account_number":"evidováno"}'::jsonb; end if;
+  if nullif(v_profile.bank_code, '') is not null and nullif(v_merged ->> 'bank_code', '') is null then v_merged := v_merged || '{"bank_code":"evidováno"}'::jsonb; end if;
   if nullif(v_profile.iban, '') is not null and nullif(v_merged ->> 'iban', '') is null then v_merged := v_merged || '{"iban":"evidováno"}'::jsonb; end if;
   v_missing := public.payroll_onboarding_missing_fields(v_merged);
 
