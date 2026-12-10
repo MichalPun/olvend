@@ -17,7 +17,7 @@ async function actorFor(req: Request, admin: ReturnType<typeof createClient>) {
   if (!token) return null
   const { data: userData } = await admin.auth.getUser(token)
   if (!userData.user) return null
-  const { data: employee } = await admin.from('employees').select('id,auth_user_id,role,permissions,active').eq('auth_user_id', userData.user.id).maybeSingle()
+  const { data: employee } = await admin.from('employees').select('id,name,surname,email,auth_user_id,role,permissions,active').eq('auth_user_id', userData.user.id).maybeSingle()
   if (!employee || employee.active === false) return null
   return { ...employee, can_manage_payroll: String(employee.role || '').toLowerCase() === 'admin' || employee.permissions?.payroll === true }
 }
@@ -27,6 +27,8 @@ const cleanName = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u
 const dateCz = (value: unknown) => value ? new Date(`${String(value).slice(0, 10)}T12:00:00Z`).toLocaleDateString('cs-CZ', { timeZone: 'UTC' }) : ''
 const money = (value: unknown) => `${Number(value || 0).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Kč`
 const employeeName = (employee: any) => [employee?.name, employee?.surname].filter(Boolean).join(' ')
+const CONTRACT_DOCUMENTS = new Set(['employment_contract', 'dpp', 'dpc', 'amendment', 'termination'])
+const RESTRICTED_DELIVERY_DOCUMENTS = new Set(['wage_notice'])
 
 async function loadFonts() {
   const [regular, bold] = await Promise.all([
@@ -137,6 +139,54 @@ async function buildEmploymentDocument(admin: ReturnType<typeof createClient>, b
   return await insertDocument(admin, { employee_id: body.employee_id, contract_id: contract.id, document_type: body.document_type, title: body.title || `${title} - ${employeeName(employee)}`, version_no: contract.version_no, lifecycle_state: 'prepared', effective_from: body.effective_from || contract.valid_from, effective_to: contract.valid_to, template_code: `OLVEND-${body.document_type}`, template_version: '2027.1', generated_data: { contract_snapshot: contract, employer: COMPANY } }, bytes, fileName)
 }
 
+async function prepareSigningRequest(admin: ReturnType<typeof createClient>, actor: any, body: any) {
+  if (!actor.can_manage_payroll) throw new Error('Přístup k přípravě podpisu byl odepřen.')
+  const { data: document, error: documentError } = await admin.from('payroll_employee_documents').select('*').eq('id', body.document_id).single()
+  if (documentError || !document) throw new Error(documentError?.message || 'Dokument nebyl nalezen.')
+  if (document.lifecycle_state !== 'prepared') throw new Error('K podpisu lze předat pouze zkontrolovaný dokument ve stavu Připraveno.')
+  if (RESTRICTED_DELIVERY_DOCUMENTS.has(document.document_type)) {
+    throw new Error('Mzdový výměr nelze předat k obyčejnému podpisu v portálu. Vyžaduje samostatný režim doručení zaměstnavatelem podle § 334–335 zákoníku práce.')
+  }
+  const [{ data: profile, error: profileError }, { data: openRequest, error: requestLookupError }] = await Promise.all([
+    admin.from('payroll_employee_profiles').select('personal_email').eq('employee_id', document.employee_id).maybeSingle(),
+    admin.from('payroll_signing_requests').select('id').eq('document_id', document.id).in('status', ['prepared', 'sent', 'opened']).limit(1).maybeSingle(),
+  ])
+  if (profileError || requestLookupError) throw new Error(profileError?.message || requestLookupError?.message)
+  if (openRequest) throw new Error('Pro tento dokument už existuje otevřená žádost o podpis.')
+  const regime = CONTRACT_DOCUMENTS.has(document.document_type) ? 'contract_conclusion' : document.document_type === 'tax_declaration' ? 'tax_declaration' : 'other'
+  const deliveryEmail = String(profile?.personal_email || '').trim().toLowerCase()
+  if (regime === 'contract_conclusion' && !/^\S+@\S+\.\S+$/.test(deliveryEmail)) {
+    throw new Error('Nejdříve doplňte do karty zaměstnance jeho soukromý e-mail. Na něj musí být po elektronickém uzavření zasláno vyhotovení dokumentu.')
+  }
+  const employerSignedAt = new Date().toISOString()
+  const consent = regime === 'contract_conclusion'
+    ? `Potvrzuji, že jsem celý dokument přečetl(a), souhlasím s jeho obsahem a elektronicky jej uzavírám. Současně potvrzuji, že ${deliveryEmail} je moje osobní elektronická adresa sdělená zaměstnavateli pro zaslání vyhotovení tohoto dokumentu.`
+    : 'Potvrzuji, že jsem celý dokument přečetl(a), údaje jsou pravdivé a projevuji vůli jej elektronicky podepsat.'
+  const legalNotice = regime === 'contract_conclusion'
+    ? 'Podepsané vyhotovení musí být zasláno na uvedenou osobní elektronickou adresu. Do 7 dnů od jeho dodání lze písemně odstoupit, pokud zaměstnanec ještě nezačal s plněním.'
+    : 'Elektronický podpis bude spojen s přihlášeným účtem, časem a kontrolním otiskem dokumentu.'
+  const { data: request, error: insertError } = await admin.from('payroll_signing_requests').insert({
+    document_id: document.id,
+    employee_id: document.employee_id,
+    status: 'prepared',
+    expires_at: new Date(Date.now() + 14 * 86400000).toISOString(),
+    consent_text: consent,
+    document_regime: regime,
+    delivery_email: regime === 'contract_conclusion' ? deliveryEmail : null,
+    delivery_status: regime === 'contract_conclusion' ? 'pending' : 'not_required',
+    employer_signer_employee_id: actor.id,
+    employer_signer_name: employeeName(actor),
+    employer_signed_at: employerSignedAt,
+    employer_signature_evidence: { auth_user_id: actor.auth_user_id, approved_at: employerSignedAt, document_sha256: document.file_sha256 },
+    legal_notice: legalNotice,
+    updated_by: actor.id,
+  }).select().single()
+  if (insertError) throw new Error(insertError.message)
+  const { error: updateError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'sent_for_signature', updated_by: actor.id }).eq('id', document.id)
+  if (updateError) throw new Error(updateError.message)
+  return { ...request, file_name: document.file_name, lifecycle_state: 'sent_for_signature' }
+}
+
 async function signDocument(admin: ReturnType<typeof createClient>, actor: any, body: any, req: Request) {
   const { data: request, error: requestError } = await admin.from('payroll_signing_requests').select('*').eq('id', body.request_id).single()
   if (requestError) throw new Error(requestError.message)
@@ -171,7 +221,10 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   evidencePage.drawText('Dokument byl elektronicky potvrzen v zaměstnaneckém portálu.', { x: 45, y: 760, size: 16, font: bold, color: dark })
   const evidenceRows = [
     ['Dokument', document.title], ['Podepisující', body.signer_name], ['Datum a čas', signedLabel],
-    ['Způsob', 'Přihlášený zaměstnanecký účet + výslovný souhlas'], ['Žádost', request.id], ['Dokument', document.id],
+    ['Způsob', 'Přihlášený zaměstnanecký účet + výslovný souhlas'],
+    ['Za zaměstnavatele', request.employer_signer_name || 'neuvedeno'],
+    ['Schváleno zaměstnavatelem', request.employer_signed_at ? new Date(request.employer_signed_at).toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' }) : 'neuvedeno'],
+    ['Žádost', request.id], ['Dokument', document.id],
   ]
   let y = 714
   for (const [label, value] of evidenceRows) { evidencePage.drawText(label.toUpperCase(), { x: 45, y, size: 8, font: bold, color: muted }); evidencePage.drawText(String(value), { x: 170, y, size: 10, font: regular, color: dark }); y -= 32 }
@@ -184,13 +237,30 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   const signedPath = `${actor.id}/${crypto.randomUUID()}-${cleanName(String(document.file_name || document.title).replace(/\.pdf$/i, ''))}-signed.pdf`
   const { error: uploadError } = await admin.storage.from(document.storage_bucket).upload(signedPath, signedBytes, { contentType: 'application/pdf', upsert: false })
   if (uploadError) throw new Error(uploadError.message)
-  const evidence = { request_id: request.id, actor_employee_id: actor.id, auth_user_id: actor.auth_user_id, signed_at: signedAt.toISOString(), ip, user_agent: req.headers.get('user-agent') || '', consent_text: request.consent_text, unsigned_storage_path: document.storage_path }
+  const withdrawalDeadline = request.document_regime === 'contract_conclusion' ? new Date(signedAt.getTime() + 7 * 86400000) : null
+  const evidence = { request_id: request.id, actor_employee_id: actor.id, auth_user_id: actor.auth_user_id, signed_at: signedAt.toISOString(), ip, user_agent: req.headers.get('user-agent') || '', consent_text: request.consent_text, legal_notice: request.legal_notice, unsigned_storage_path: document.storage_path, delivery_email: request.delivery_email, employer_signer_name: request.employer_signer_name, employer_signed_at: request.employer_signed_at }
   const { error: updateDocumentError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'signed', storage_path: signedPath, file_name: signedPath.split('/').pop(), file_sha256: finalDigest, signed_at: signedAt.toISOString(), signed_by_employee_id: actor.id, signature_method: 'portal_confirmation', signature_evidence: evidence, locked_at: signedAt.toISOString(), locked_by: actor.id }).eq('id', document.id)
   if (updateDocumentError) throw new Error(updateDocumentError.message)
-  const { error: updateRequestError } = await admin.from('payroll_signing_requests').update({ status: 'signed', opened_at: request.opened_at || signedAt.toISOString(), completed_at: signedAt.toISOString(), signer_name: body.signer_name, signer_ip: ip || null, signer_user_agent: req.headers.get('user-agent') || '', evidence }).eq('id', request.id)
+  const { error: updateRequestError } = await admin.from('payroll_signing_requests').update({ status: 'signed', opened_at: request.opened_at || signedAt.toISOString(), completed_at: signedAt.toISOString(), signer_name: body.signer_name, signer_ip: ip || null, signer_user_agent: req.headers.get('user-agent') || '', evidence, withdrawal_deadline: withdrawalDeadline?.toISOString() || null }).eq('id', request.id)
   if (updateRequestError) throw new Error(updateRequestError.message)
   if (document.document_type === 'tax_declaration') await admin.from('payroll_tax_declaration_versions').update({ status: 'signed', signed_at: signedAt.toISOString() }).eq('document_id', document.id)
   return { ...document, lifecycle_state: 'signed', file_sha256: finalDigest, storage_path: signedPath }
+}
+
+async function recordManualDelivery(admin: ReturnType<typeof createClient>, actor: any, body: any) {
+  if (!actor.can_manage_payroll) throw new Error('Přístup k evidenci doručení byl odepřen.')
+  const { data: request, error: requestError } = await admin.from('payroll_signing_requests').select('*').eq('id', body.request_id).single()
+  if (requestError || !request) throw new Error(requestError?.message || 'Žádost nebyla nalezena.')
+  if (request.status !== 'signed' || request.document_regime !== 'contract_conclusion') throw new Error('Doručení lze evidovat až u podepsané elektronicky uzavřené smlouvy.')
+  if (!request.delivery_email) throw new Error('V žádosti chybí osobní elektronická adresa zaměstnance.')
+  const deliveredAt = new Date().toISOString()
+  const { error: updateError } = await admin.from('payroll_signing_requests').update({
+    delivery_status: 'sent', delivered_at: deliveredAt, delivery_provider_id: 'manual-confirmation',
+    evidence: { ...(request.evidence || {}), delivery: { method: 'manual_email', email: request.delivery_email, confirmed_at: deliveredAt, confirmed_by_employee_id: actor.id } },
+    updated_by: actor.id,
+  }).eq('id', request.id)
+  if (updateError) throw new Error(updateError.message)
+  return { ...request, delivery_status: 'sent', delivered_at: deliveredAt, lifecycle_state: 'signed', file_name: null }
 }
 
 Deno.serve(async (req) => {
@@ -202,6 +272,8 @@ Deno.serve(async (req) => {
     const body = await req.json()
     let document = null
     if (body.action === 'sign_document') document = await signDocument(admin, actor, body, req)
+    else if (body.action === 'prepare_signing_request') document = await prepareSigningRequest(admin, actor, body)
+    else if (body.action === 'record_manual_delivery') document = await recordManualDelivery(admin, actor, body)
     else {
       if (!actor.can_manage_payroll) return json({ error: 'Přístup k mzdovým dokumentům byl odepřen.' }, 403)
       document = body.action === 'generate_tax_declaration'
@@ -211,7 +283,7 @@ Deno.serve(async (req) => {
           : null
     }
     if (!document) return json({ error: 'Neznámá akce.' }, 400)
-    return json({ ok: true, document_id: document.id, file_name: document.file_name, lifecycle_state: document.lifecycle_state })
+    return json({ ok: true, document_id: document.document_id || document.id, request_id: document.document_id ? document.id : null, file_name: document.file_name, lifecycle_state: document.lifecycle_state, delivery_email: document.delivery_email || null, delivery_status: document.delivery_status || null })
   } catch (error) {
     console.error(error)
     return json({ error: error instanceof Error ? error.message : String(error) }, 500)

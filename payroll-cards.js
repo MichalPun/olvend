@@ -12,7 +12,7 @@ const el = {
   complianceBtn: $('complianceBtn'), complianceDialog: $('complianceDialog'), closeCompliance: $('closeComplianceBtn'), issueList: $('issueList'), ruleList: $('ruleList'), rulesReviewed: $('rulesReviewed')
 }
 
-const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], audits: [], issues: [], rules: [], activeEmployeeId: null }
+const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], signingRequests: [], audits: [], issues: [], rules: [], activeEmployeeId: null }
 const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const emptyToNull = (value) => String(value ?? '').trim() || null
 const numberOrNull = (value) => value === '' || value == null ? null : Number(value)
@@ -47,12 +47,13 @@ async function load() {
       supabase.from('payroll_tax_declaration_versions').select('*').eq('tax_year', year).order('version_no', { ascending: false }),
       supabase.from('payroll_tax_declaration_children').select('*'),
       supabase.from('payroll_employee_documents').select('*').order('created_at', { ascending: false }),
+      supabase.from('payroll_signing_requests').select('*').order('created_at', { ascending: false }),
       supabase.from('payroll_card_audit').select('*').order('changed_at', { ascending: false }).limit(1000),
       supabase.rpc('payroll_card_compliance_issues', { p_year: year }),
       supabase.from('payroll_legislation_rules').select('*').eq('active', true).lte('valid_from', `${year}-12-31`).or(`valid_to.is.null,valid_to.gte.${year}-01-01`).order('valid_from', { ascending: false })
     ])
     for (const result of results) if (result.error) throw result.error
-    ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.audits, state.issues, state.rules] = results.map((result) => result.data || [])
+    ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.signingRequests, state.audits, state.issues, state.rules] = results.map((result) => result.data || [])
     renderOverview(); renderCompliance()
     if (state.activeEmployeeId) renderActiveCard()
     setState(`Načteno pro rok ${year}.`, 'success')
@@ -257,9 +258,17 @@ async function saveChild() {
 
 function renderDocuments() {
   const documents = documentsFor(state.activeEmployeeId)
-  el.documentList.innerHTML = documents.map((d) => `<article class="record-card ${d.lifecycle_state === 'signed' ? 'locked' : ''}"><div class="record-card-head"><div><h4>${esc(d.title)}</h4><p>${esc(documentLabel[d.document_type] || d.document_type)} · verze ${d.version_no} · ${dateTimeLabel(d.created_at)}</p></div><div class="record-actions"><span class="badge ${d.lifecycle_state === 'signed' ? 'signed' : 'waiting'}">${d.lifecycle_state === 'signed' ? '🔒 ' : ''}${esc(stateLabel[d.lifecycle_state] || d.lifecycle_state)}</span>${d.storage_path ? `<button class="btn small" data-open-document="${d.id}" type="button">Otevřít</button>` : ''}${d.lifecycle_state === 'prepared' ? `<button class="btn small primary" data-send-sign="${d.id}" type="button">Odeslat k podpisu</button>` : ''}</div></div><div class="record-body"><div class="data-point"><span>Účinnost</span><strong>${dateLabel(d.effective_from)}</strong></div><div class="data-point"><span>Šablona</span><strong>${esc(d.template_code || 'nahraný dokument')} ${esc(d.template_version || '')}</strong></div><div class="data-point"><span>Otisk souboru</span><strong>${d.file_sha256 ? `${esc(d.file_sha256.slice(0, 12))}…` : 'zatím chybí'}</strong></div><div class="data-point"><span>Podpis</span><strong>${d.signed_at ? dateTimeLabel(d.signed_at) : 'čeká'}</strong></div></div></article>`).join('') || '<div class="empty-state">V kartě zatím není žádný dokument.</div>'
+  el.documentList.innerHTML = documents.map((d) => { const request = state.signingRequests.find((row) => String(row.document_id) === String(d.id)); const deliveryPending = d.lifecycle_state === 'signed' && request?.document_regime === 'contract_conclusion' && request.delivery_status === 'pending'; return `<article class="record-card ${d.lifecycle_state === 'signed' ? 'locked' : ''}"><div class="record-card-head"><div><h4>${esc(d.title)}</h4><p>${esc(documentLabel[d.document_type] || d.document_type)} · verze ${d.version_no} · ${dateTimeLabel(d.created_at)}</p></div><div class="record-actions"><span class="badge ${d.lifecycle_state === 'signed' ? 'signed' : 'waiting'}">${d.lifecycle_state === 'signed' ? '🔒 ' : ''}${esc(stateLabel[d.lifecycle_state] || d.lifecycle_state)}</span>${deliveryPending ? '<span class="badge waiting">Čeká na doručení kopie</span>' : ''}${request?.delivery_status === 'sent' ? '<span class="badge signed">Kopie doručena</span>' : ''}${d.storage_path ? `<button class="btn small" data-open-document="${d.id}" type="button">Otevřít</button>` : ''}${d.lifecycle_state === 'prepared' ? `<button class="btn small primary" data-send-sign="${d.id}" type="button">Odeslat k podpisu</button>` : ''}${deliveryPending ? `<button class="btn small primary" data-record-delivery="${request.id}" type="button">Evidovat ručně odesláno</button>` : ''}</div></div><div class="record-body"><div class="data-point"><span>Účinnost</span><strong>${dateLabel(d.effective_from)}</strong></div><div class="data-point"><span>Šablona</span><strong>${esc(d.template_code || 'nahraný dokument')} ${esc(d.template_version || '')}</strong></div><div class="data-point"><span>Otisk souboru</span><strong>${d.file_sha256 ? `${esc(d.file_sha256.slice(0, 12))}…` : 'zatím chybí'}</strong></div><div class="data-point"><span>Podpis</span><strong>${d.signed_at ? dateTimeLabel(d.signed_at) : 'čeká'}</strong></div>${request?.delivery_email ? `<div class="data-point"><span>Soukromý e-mail pro kopii</span><strong>${esc(request.delivery_email)}</strong></div>` : ''}</div></article>` }).join('') || '<div class="empty-state">V kartě zatím není žádný dokument.</div>'
   document.querySelectorAll('[data-open-document]').forEach((b) => b.addEventListener('click', () => openDocument(b.dataset.openDocument)))
   document.querySelectorAll('[data-send-sign]').forEach((b) => b.addEventListener('click', () => sendForSignature(b.dataset.sendSign)))
+  document.querySelectorAll('[data-record-delivery]').forEach((b) => b.addEventListener('click', () => recordManualDelivery(b.dataset.recordDelivery)))
+}
+
+async function recordManualDelivery(requestId) {
+  if (!window.confirm('Potvrďte pouze tehdy, pokud jste podepsané PDF skutečně odeslali na uvedený soukromý e-mail zaměstnance.')) return
+  const { error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'record_manual_delivery', request_id: requestId } })
+  if (error) return setState(`Doručení se nepodařilo zapsat: ${error.message}`, 'error')
+  await load(); setState('Ruční odeslání podepsaného vyhotovení bylo evidováno.', 'success')
 }
 
 function openDocumentEditor(contractId = '') {
@@ -289,12 +298,11 @@ async function openDocument(id) {
 
 async function sendForSignature(documentId) {
   const document = state.documents.find((d) => String(d.id) === String(documentId)); if (!document) return
-  const consent = 'Potvrzuji, že jsem se seznámil(a) s obsahem dokumentu a projevuji vůli jej elektronicky podepsat.'
-  const { error: requestError } = await supabase.from('payroll_signing_requests').insert({ document_id: document.id, employee_id: document.employee_id, status: 'prepared', expires_at: new Date(Date.now() + 14 * 86400000).toISOString(), consent_text: consent })
-  if (requestError) return setState(`Žádost o podpis se nepodařilo vytvořit: ${requestError.message}`, 'error')
-  const { error } = await supabase.from('payroll_employee_documents').update({ lifecycle_state: 'sent_for_signature' }).eq('id', document.id)
-  if (error) return setState(`Dokument nelze odeslat: ${error.message}`, 'error')
-  await load(); setState('Žádost o podpis byla připravena. Odeslání zaměstnanci proběhne z podpisového portálu.', 'success')
+  const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'prepare_signing_request', document_id: document.id } })
+  if (error) return setState(`Žádost o podpis se nepodařilo připravit: ${error.message}`, 'error')
+  await load(); setState(data?.delivery_email
+    ? `Dokument čeká na podpis. Po podpisu je nutné doložit odeslání vyhotovení na ${data.delivery_email}.`
+    : 'Dokument čeká na podpis v mobilní aplikaci zaměstnance.', 'success')
 }
 
 async function uploadDocument(file) {
