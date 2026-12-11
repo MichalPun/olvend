@@ -9284,6 +9284,30 @@
         }
       }).filter((entry) => entry.shortage > 0)
     }
+    function getMobilePickPreparationShortfalls(row) {
+      if (!row?.route_plan_id || !['vehicle_order', 'vehicle_load'].includes(row.request_type)) return []
+      return (row.items || []).map((item) => {
+        const requested = getMobilePickStockQuantity({
+          ...item,
+          confirmed_quantity: null,
+          prepared_quantity: null
+        })
+        const prepared = getMobilePickStockQuantity({
+          ...item,
+          confirmed_quantity: null
+        })
+        const product = getMobilePickEffectiveProduct(item)
+        const unit = product?.base_unit || item.unit || 'ks'
+        return {
+          item,
+          product,
+          unit,
+          requested,
+          prepared,
+          shortfall: requested > prepared + 0.0001 ? Number((requested - prepared).toFixed(3)) : 0
+        }
+      }).filter((entry) => entry.shortfall > 0)
+    }
     function getMobilePickAddStockLabel(requestId, productId) {
       const row = getMobilePickRequestRows().find((candidate) => String(candidate.id) === String(requestId))
       const product = productsV13.find((candidate) => String(candidate.id) === String(productId))
@@ -9625,6 +9649,11 @@
           ? 'Propsat sklad'
           : flow.readyAction
         const shortages = isHistoricalDocument ? [] : getMobilePickShortages(row)
+        const preparationShortfalls = isHistoricalDocument ? [] : getMobilePickPreparationShortfalls(row)
+        const firstPreparationShortfall = preparationShortfalls[0] || null
+        const preparationShortfallLabel = firstPreparationShortfall
+          ? `Trasa nebude pokrytá · chybí ${formatQuantityValue(firstPreparationShortfall.shortfall, firstPreparationShortfall.unit)}${preparationShortfalls.length > 1 ? ` + ${preparationShortfalls.length - 1} položek` : ''}`
+          : ''
         const physicalWriteoff = row.request_type === 'vehicle_writeoff'
         const blocksReady = row.status !== 'confirmed' && row.status !== 'cancelled' && !pendingStockFinalization && (hasNoItems || (!physicalWriteoff && !['vehicle_order', 'vehicle_load'].includes(row.request_type) && shortages.length > 0))
         const requestedTotalLabel = getMobilePickTotalLabel(row.items, true)
@@ -9719,6 +9748,7 @@
                     <span class="mobile-pick-chip muted">${escapeHtml(requestedTotalLabel)} požadováno</span>
                     <span class="mobile-pick-chip ${checklistComplete ? 'good' : 'muted'}">✓ řádky ${escapeHtml(String(checklistPicked))}/${escapeHtml(String(checklistItems.length))}</span>
                     ${shortages.length ? `<span class="mobile-pick-chip muted">Nedostatek ${escapeHtml(String(shortages.length))}</span>` : ''}
+                    ${preparationShortfalls.length ? `<span class="mobile-pick-chip warn">${escapeHtml(preparationShortfallLabel)}</span>` : ''}
                   </div>
                 </div>
                 <div class="mobile-pick-card-actions">
@@ -9728,6 +9758,7 @@
                   ${awaitingOperatorReceipt ? '<span class="mobile-pick-chip good">Čeká na převzetí operátorkou</span>' : ''}
                   ${row.status !== 'cancelled' && !stockAlreadyApplied && (row.status !== 'confirmed' || needsStockApply) ? `<button class="btn secondary" type="button" data-mobile-pick-action="cancel" data-request-id="${escapeHtml(String(row.id))}">Zrušit</button>` : ''}
                   <span class="mobile-pick-meta-note">${row.created_at ? escapeHtml(new Date(row.created_at).toLocaleString('cs-CZ')) : 'Bez data'}${row.requested_for_date ? ` · ${escapeHtml(row.requested_for_date)}` : ''}</span>
+                  ${preparationShortfalls.length ? `<span class="mobile-pick-action-blocked">${escapeHtml(preparationShortfallLabel)}. Sklad může přípravu uzavřít, ale nejdřív musí potvrdit, že o nedostatku ví.</span>` : ''}
                   ${blocksReady ? `<span class="mobile-pick-action-blocked">${escapeHtml(hasNoItems ? 'Doklad nemá žádné položky. Přidej řádek nebo doklad zruš.' : 'Nejdřív uprav množství nebo odeber položky bez zásoby.')}</span>` : ''}
                 </div>
               </div>
@@ -10358,6 +10389,23 @@
         const request = mobileStockRequests.find((item) => String(item.id) === String(requestId))
         if (request) {
           request.items = getMobileRequestItems(requestId)
+          const preparationShortfalls = getMobilePickPreparationShortfalls(request)
+          if (preparationShortfalls.length) {
+            const details = preparationShortfalls.slice(0, 4).map((entry) =>
+              `${entry.product?.name || entry.item?.product_name || 'Položka'}: chybí ${formatQuantityValue(entry.shortfall, entry.unit)}`
+            )
+            if (preparationShortfalls.length > details.length) {
+              details.push(`a dalších ${preparationShortfalls.length - details.length} položek`)
+            }
+            const confirmed = window.confirm(
+              `POZOR: připravuješ méně, než potřebuje dnešní trasa.\n\n${details.join('\n')}\n\nTrasa nebude plně pokrytá. Opravdu chceš přípravu v tomto množství uzavřít?`
+            )
+            if (!confirmed) {
+              mobilePickOpenDetailIds.add(String(requestId))
+              setStockV13Status('Příprava zůstala otevřená. Doplň množství nebo znovu potvrď, že sklad vydá méně.', 'warning')
+              return
+            }
+          }
           const shortages = getMobilePickShortages(request)
           if (shortages.length && !['vehicle_order', 'vehicle_load'].includes(request.request_type)) {
             const first = shortages[0]
@@ -10366,7 +10414,12 @@
         }
         await updateMobilePickRequestStatus(requestId, 'ready')
         mobilePickOpenDetailIds.delete(String(requestId))
-        setStockV13Status('Požadavek je připravený k převzetí operátorem.', 'success')
+        setStockV13Status(
+          request && getMobilePickPreparationShortfalls(request).length
+            ? 'Příprava byla uzavřená s nižším množstvím. Trasa nemusí být plně pokrytá.'
+            : 'Požadavek je připravený k převzetí operátorem.',
+          request && getMobilePickPreparationShortfalls(request).length ? 'warning' : 'success'
+        )
       }
       if (action === 'confirm') {
         await saveMobilePickPreparedItems(requestId)
