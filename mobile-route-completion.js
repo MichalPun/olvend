@@ -53,7 +53,13 @@ export async function persistUnchangedCoffeeContainerStates({ detail, saveContai
       ? packageQuantity
       : 0
     if (capacity && finalQuantity > capacity + wholePackageTolerance + 0.011) {
-      throw new Error(`Zásobník ${container.container_code || container.product_name || ''} nelze dokončit: uložený fyzický stav a doplnění přesahují kapacitu.`)
+      const error = new Error(`Zásobník ${container.container_code || container.product_name || ''} nelze dokončit: uložený fyzický stav a doplnění přesahují kapacitu.`)
+      error.code = 'COFFEE_CONTAINER_CAPACITY_MISMATCH'
+      error.containerId = String(container.id || '')
+      error.actualBeforeQuantity = actualBefore
+      error.finalQuantity = finalQuantity
+      error.capacityQuantity = capacity
+      throw error
     }
     await saveContainerState(container, {
       actual_before_quantity: actualBefore,

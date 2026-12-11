@@ -43,6 +43,26 @@ await assert.rejects(() => persistUnchangedCoffeeContainerStates({
   saveContainerState: async () => {}
 }), /První načtení automatu není dokončené/, 'První návštěva nesmí hromadně převzít neznámé systémové nuly')
 
+await assert.rejects(
+  () => persistUnchangedCoffeeContainerStates({
+    detail: {
+      visitId: 1409,
+      containers: [{ id: 9, container_code: 'Z9', current_quantity: 332, capacity_quantity: 300, unit: 'ks' }],
+      draft: { containers: {} },
+      visitItems: []
+    },
+    saveContainerState: async () => {}
+  }),
+  (error) => (
+    error?.code === 'COFFEE_CONTAINER_CAPACITY_MISMATCH'
+    && error.containerId === '9'
+    && error.actualBeforeQuantity === 332
+    && error.finalQuantity === 332
+    && error.capacityQuantity === 300
+  ),
+  'Překročená kapacita musí vrátit konkrétní zásobník a hodnoty pro opravnou obrazovku'
+)
+
 const saves = []
 await persistUnchangedCoffeeContainerStates({
   detail,

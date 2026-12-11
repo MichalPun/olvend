@@ -7167,7 +7167,7 @@
     import {
       completeRouteVisitRecord,
       persistUnchangedCoffeeContainerStates
-    } from './mobile-route-completion.js?v=20261130-completion-refill-v3'
+    } from './mobile-route-completion.js?v=20261211-capacity-recovery-v4'
     import {
       persistCoffeeVisitItem,
       saveCoffeePreparationRecord,
@@ -19056,10 +19056,33 @@
         // fyzicky zkontrolovaných zásobníků, které nebylo potřeba měnit.
         // Databázová ochrana tak dostane úplný stav bez toho, aby operátorka
         // musela znovu rozklikávat každý beze změny ponechaný zásobník.
-        await persistUnchangedCoffeeContainerStates({
-          detail,
-          saveContainerState: (container, payload) => saveCoffeeContainerVisitItem(stop.id, container, payload)
-        })
+        try {
+          await persistUnchangedCoffeeContainerStates({
+            detail,
+            saveContainerState: (container, payload) => saveCoffeeContainerVisitItem(stop.id, container, payload)
+          })
+        } catch (error) {
+          if (error?.code === 'COFFEE_CONTAINER_CAPACITY_MISMATCH' && error.containerId) {
+            const blockedContainer = (detail.containers || []).find((container) => String(container.id) === String(error.containerId))
+            if (blockedContainer) {
+              detail.draft.extraContainerPickerOpen = true
+              detail.draft.extraContainerCorrectionOnly = true
+              detail.draft.extraContainerId = String(blockedContainer.id)
+              detail.draft.extraContainerPackages = 0
+              detail.draft.extraContainerBeforeQuantity = Number(error.actualBeforeQuantity ?? blockedContainer.current_quantity ?? 0)
+              persistMobileSnapshot()
+              renderRouteMachineScreen()
+              window.scrollTo({ top: 0, behavior: 'smooth' })
+              showMessage(
+                `${blockedContainer.product_name || blockedContainer.container_code || 'Zásobník'} je otevřený k opravě. Evidence ukazuje ${formatNumber(error.finalQuantity)} ${blockedContainer.unit || 'g'}, kapacita je ${formatNumber(error.capacityQuantity)} ${blockedContainer.unit || 'g'}. Nastav skutečný stav a ulož ho.`,
+                'error',
+                { scroll: false }
+              )
+              return
+            }
+          }
+          throw error
+        }
         await saveCoffeePreparation(stop.id, 'machine')
       }
       if (getMachineKind(getRouteStopMachine(stop)) === 'food') {
