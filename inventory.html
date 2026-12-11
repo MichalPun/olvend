@@ -5385,11 +5385,12 @@
       return ['ingredient', 'consumable', 'service_material'].includes(category)
         || usageType === 'recipe_consumption'
     }
-    function isAutoLoadPlannedRetailProduct(product) {
+    function isAutoLoadPlannedRouteStockProduct(product) {
       const category = normalizeText(product?.product_category || '')
       const kind = getProductKind(product)
-      return kind !== 'hot_drink'
-        && (['snack_ready', 'beverage_ready', 'water_product'].includes(category) || kind === 'water_product')
+      return isAutoLoadProductCandidate(product)
+        && kind !== 'hot_drink'
+        && category !== 'food_ready'
     }
     function getSelectedAutoLoadMachineIds() {
       const route = getSelectedAutoLoadRoute()
@@ -6113,11 +6114,11 @@
           Number(minRefillThreshold || 0)
         )
         const alwaysFillToCapacity = isAutoLoadWaterStockoutCandidate(product)
-        // Kusové zboží na naplánované trase se chystá podle celé fyzické
+        // Skladové položky na naplánované trase se chystají podle celé fyzické
         // mezery pozice. Nesmí se znovu ořezat jen proto, že prognóza označí
         // část navštívených automatů jako „zatím nekritickou“.
-        const fillPlannedRetailPosition = isAutoLoadPlannedRetailProduct(product)
-        const refillNow = fillPlannedRetailPosition
+        const fillPlannedRoutePosition = isAutoLoadPlannedRouteStockProduct(product)
+        const refillNow = fillPlannedRoutePosition
           || alwaysFillToCapacity
           || fullSwap
           || (sellThrough && projectedAtArrival + 0.0001 < fillableCapacityAtArrival)
@@ -6858,8 +6859,8 @@
           return normalizeText(a.product.name || '').localeCompare(normalizeText(b.product.name || ''), 'cs')
         })
     }
-    function assertAutoLoadRetailRouteCoverage(rows) {
-      const uncovered = (rows || []).filter((row) => isAutoLoadPlannedRetailProduct(row.product)
+    function assertAutoLoadPlannedRouteCoverage(rows) {
+      const uncovered = (rows || []).filter((row) => isAutoLoadPlannedRouteStockProduct(row.product)
         && Number(row.routeForecast?.skippedMachines || 0) > 0)
       if (!uncovered.length) return
       throw new Error(`Výpočet nepokrývá všechny pozice trasy (${uncovered.length} položek). Obnov data a přepočítej vychystání; doklad nelze předat skladu.`)
@@ -7095,7 +7096,7 @@
       syncAutoLoadApprovedInputs()
       const rows = autoLoadRows.filter((row) => row.approvedQty > 0)
       if (!rows.length) throw new Error('Není tu žádná položka k vychystání.')
-      assertAutoLoadRetailRouteCoverage(autoLoadRows)
+      assertAutoLoadPlannedRouteCoverage(autoLoadRows)
       rows.forEach((row) => assertAutoLoadProductAllowedForSelectedRoute(row.product, row.approvedQty))
       const vehicleId = Number(autoLoadVehicle?.value || 0)
       const warehouseId = Number(autoLoadWarehouse?.value || 0)

@@ -35,7 +35,7 @@ for (const name of [
   'getAutoLoadProfile',
   'isAutoLoadProductCandidate',
   'isAutoLoadCoffeeSupplyProduct',
-  'isAutoLoadPlannedRetailProduct',
+  'isAutoLoadPlannedRouteStockProduct',
   'getSelectedAutoLoadRoute',
   'getSelectedAutoLoadMachineIds',
   'selectedAutoLoadRouteHasCoffeeMachine',
@@ -43,7 +43,7 @@ for (const name of [
   'getAutoLoadDefaultStaleDays',
   'getAutoLoadDefaultProfile',
   'shouldIncludeAutoLoadProduct',
-  'assertAutoLoadRetailRouteCoverage'
+  'assertAutoLoadPlannedRouteCoverage'
 ]) {
   vm.runInContext(extract(name), context)
 }
@@ -97,13 +97,14 @@ const bottledDrink = {
 assert.equal(context.isAutoLoadProductCandidate(finishedDrink), false)
 assert.equal(context.shouldIncludeAutoLoadProduct(finishedDrink), false, 'active legacy profile must not re-enable a finished drink')
 assert.equal(context.getAutoLoadDefaultProfile(finishedDrink).active, false)
-assert.equal(context.isAutoLoadPlannedRetailProduct(snack), true)
-assert.equal(context.isAutoLoadPlannedRetailProduct(bottledDrink), true)
-assert.equal(context.isAutoLoadPlannedRetailProduct(food), false)
-assert.equal(context.isAutoLoadPlannedRetailProduct(finishedDrink), false)
-assert.doesNotThrow(() => context.assertAutoLoadRetailRouteCoverage([{ product: snack, routeForecast: { skippedMachines: 0 } }]))
+assert.equal(context.isAutoLoadPlannedRouteStockProduct(snack), true)
+assert.equal(context.isAutoLoadPlannedRouteStockProduct(bottledDrink), true)
+assert.equal(context.isAutoLoadPlannedRouteStockProduct(ingredient), true)
+assert.equal(context.isAutoLoadPlannedRouteStockProduct(food), false)
+assert.equal(context.isAutoLoadPlannedRouteStockProduct(finishedDrink), false)
+assert.doesNotThrow(() => context.assertAutoLoadPlannedRouteCoverage([{ product: snack, routeForecast: { skippedMachines: 0 } }]))
 assert.throws(
-  () => context.assertAutoLoadRetailRouteCoverage([{ product: snack, routeForecast: { skippedMachines: 2 } }]),
+  () => context.assertAutoLoadPlannedRouteCoverage([{ product: ingredient, routeForecast: { skippedMachines: 2 } }]),
   /nepokrývá všechny pozice trasy/
 )
 assert.throws(
@@ -124,9 +125,9 @@ assert.match(html, /directProduct && isAutoLoadProductCandidate\(directProduct\)
 assert.match(html, /if \(!isAutoLoadProductCandidate\(product\)\) return/)
 assert.match(html, /rows\.forEach\(\(row\) => assertAutoLoadProductAllowedForSelectedRoute/)
 assert.match(html, /filter\(\(product\) => !isAutoLoadCoffeeSupplyProduct\(product\) \|\| selectedAutoLoadRouteHasCoffeeMachine\(\)\)/)
-assert.match(html, /const fillPlannedRetailPosition = isAutoLoadPlannedRetailProduct\(product\)/)
-assert.match(html, /const refillNow = fillPlannedRetailPosition\s*\|\| alwaysFillToCapacity/)
-assert.match(html, /assertAutoLoadRetailRouteCoverage\(autoLoadRows\)/)
+assert.match(html, /const fillPlannedRoutePosition = isAutoLoadPlannedRouteStockProduct\(product\)/)
+assert.match(html, /const refillNow = fillPlannedRoutePosition\s*\|\| alwaysFillToCapacity/)
+assert.match(html, /assertAutoLoadPlannedRouteCoverage\(autoLoadRows\)/)
 
 const migration = fs.readFileSync(new URL('../database/fix_matcha_container_and_autoload_scope_20261209.sql', import.meta.url), 'utf8')
 assert.match(migration, /validate_coffee_container_stock_product_v73/)
@@ -139,4 +140,4 @@ assert.match(migration, /3 kg potřeba trasy \+ 2 kg provozní rezerva − 4 kg 
 assert.match(migration, /request_id = 728[\s\S]*product_id = v_matcha_product\.id/)
 assert.match(migration, /Hotový nápoj % nelze uložit do surovinového zásobníku/)
 
-console.log('OK: nakládka pokrývá kusové zboží celé trasy a blokuje hotové nápoje i kávové suroviny mimo kávovou trasu')
+console.log('OK: nakládka pokrývá všechny skladové položky celé trasy a blokuje hotové nápoje i kávové suroviny mimo kávovou trasu')
