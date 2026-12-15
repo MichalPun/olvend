@@ -223,6 +223,13 @@
       versionValue: APP_VERSION,
       versionNote: ""
     },
+    "spare-purchases.html": {
+      currentLabel: "Nákup náhradních dílů",
+      activeKey: "spare-purchases",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
     "issued-invoices.html": {
       currentLabel: "Vystavené faktury",
       activeKey: "sales-invoices",
@@ -439,6 +446,7 @@
           label: "Sklad",
           children: [
             { key: "inventory", href: "inventory.html", label: "Zásoby" },
+            { key: "spare-purchases", href: "spare-purchases.html", label: "Náhradní díly" },
             { key: "purchases-recurring", href: "purchases.html?view=recurring", label: "Stálé objednávky" },
             { key: "price-labels", href: "price-label-print.html?v=20261020-reprint-v9", label: "Tisk cenovek" }
           ]
