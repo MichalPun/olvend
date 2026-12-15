@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v335-payroll-contract-signing';
+const CACHE_NAME = 'olvend-v335-payroll-and-technician-signing';
 const APP_SHELL = [
   './',
   './index.html',

@@ -45,6 +45,7 @@ const common = { title:'<img onerror=alert(1)>', roles:got.roles, appUrl:'https:
 const noDate = signatureEmail(common);
 assert.ok(noDate.html.includes('&lt;img'));
 assert.ok(!noDate.html.includes('Podepište do'));
+assert.ok(noDate.text.includes('https://olvend.onrender.com/mobile.html?section=podpisy'));
 assert.ok(signatureEmail({...common,expiresAt:'2026-12-22T15:00:00Z'}).html.includes('16:00'));
 await db.close();
 console.log('Notification tests: all flows, per-recipient deduplication, delayed dequeue, cancellation and safe email rendering passed.');

@@ -4,11 +4,11 @@ const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
 
 export function signatureEmail({ title, name, roles, expiresAt, appUrl }) {
   const subject = 'V OLVENDU máte dokument k podpisu';
-  const url = new URL('mobile.html', appUrl.endsWith('/') ? appUrl : `${appUrl}/`).href;
+  const url = new URL('mobile.html?section=podpisy', appUrl.endsWith('/') ? appUrl : `${appUrl}/`).href;
   const limit = expiresAt ? new Date(expiresAt).toLocaleString('cs-CZ', {
     timeZone: 'Europe/Prague', dateStyle: 'medium', timeStyle: 'short',
   }) : '';
-  const message = 'Dokument najdete v mobilním OLVENDU v sekci Moje → K podpisu.';
+  const message = 'Dokument najdete v mobilním OLVENDU v sekci Moje → K podpisu a dokumenty.';
   const text = [`Dobrý den,`, '', subject + '.', title, '', ...roles, limit ? `Podepište do ${limit}` : '', '', message, url, '', 'OLMIKA s.r.o.'].join('\n');
   const html = `<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${subject}</title><body style="margin:0;background:#f2f4f7;color:#182230;font-family:Arial,Helvetica,sans-serif">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f2f4f7"><tr><td align="center" style="padding:28px 14px">
@@ -26,7 +26,7 @@ export function signatureEmail({ title, name, roles, expiresAt, appUrl }) {
     <p style="margin:11px 0 4px;font-size:12px;color:#425066;font-weight:bold">${roles.length === 1 ? 'Vaše podpisová role' : 'Vaše podpisové role'}</p>
     <ul style="margin:0;padding-left:19px;font-size:14px;line-height:1.55">${roles.map(role => `<li>${escape(role)}</li>`).join('')}</ul>
     ${limit ? `<p style="margin:11px 0 0;font-size:13px;color:#425066">Podepište do <strong>${escape(limit)}</strong></p>` : ''}</div>
-    <p style="margin:17px 0 18px;font-size:15px;line-height:1.55;color:#425066">Dokument najdete v mobilním OLVENDU v sekci <strong>Moje → K podpisu</strong>.</p>
+    <p style="margin:17px 0 18px;font-size:15px;line-height:1.55;color:#425066">Dokument najdete v mobilním OLVENDU v sekci <strong>Moje → K podpisu a dokumenty</strong>.</p>
     <a href="${escape(url)}" style="display:inline-block;background:#d5101a;color:#fff;border-radius:8px;padding:13px 19px;text-decoration:none;font-size:14px;font-weight:bold">Otevřít OLVEND&nbsp; →</a></td></tr>
     <tr><td style="padding:14px 26px;border-top:1px solid #e0e5ec;color:#536176;font-size:12px">Automatické oznámení od OLMIKA s.r.o.</td></tr>
     </table></td></tr></table></body></html>`;
