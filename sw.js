@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v333-route-stop-detail';
+const CACHE_NAME = 'olvend-v334-machine-card-light-location';
 const APP_SHELL = [
   './',
   './index.html',
