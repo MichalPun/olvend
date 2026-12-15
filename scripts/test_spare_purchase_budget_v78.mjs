@@ -43,12 +43,16 @@ await db.exec(`
   insert into stock_location_balances values (1,1,1,0),(2,1,0,0);
 `)
 await db.exec(await readFile(new URL('../database/spare_parts_purchase_budget_v78.sql', import.meta.url), 'utf8'))
+await db.exec(`create or replace function public.spare_purchase_month_v78() returns date language sql stable as $$
+  select current_setting('app.test_month')::date
+$$;`)
+await db.query("select set_config('app.test_month','2027-01-01',false)")
 
 async function actor(id) {
   await db.query("select set_config('app.employee_id',$1,false)", [id])
 }
 async function configure(limit, orderLimit = 3000) {
-  await db.query("select spare_purchase_configure_v78(spare_purchase_month_v78(),$1,$2,$3::uuid[],array[1]::bigint[],'Schválení vedení')",
+  await db.query("select spare_purchase_configure_v78(date '2027-01-01',date '2027-02-01',$1,$2,$3::uuid[],array[1]::bigint[],'Schválení vedení')",
     [limit, orderLimit, '{' + buyer + '}'])
 }
 async function submit(n, { product = 1, cost = 2000, quantity = 1, supplier = 1, purpose = 'stock', job = null, service = null } = {}) {
@@ -92,9 +96,9 @@ assert.deepEqual(await usage(),[2500,2000])
 await assert.rejects(() => db.query("select spare_purchase_decide_v78($1,'cancel','Přijato')", [stock.order_id]),/bez příjmu/)
 const noBudget = await submit(6,{product:2,cost:7600})
 assert.equal(noBudget.status,'draft')
-assert.match(noBudget.reasons.join(' '),/překročil měsíční rozpočet/)
+assert.match(noBudget.reasons.join(' '),/překročil strop rozpočtu za celé období/)
 await actor(manager)
-await assert.rejects(() => db.query("select spare_purchase_decide_v78($1,'release','Výjimka')",[noBudget.order_id]),/dostatečného měsíčního rozpočtu/)
+await assert.rejects(() => db.query("select spare_purchase_decide_v78($1,'release','Výjimka')",[noBudget.order_id]),/dostatečného rozpočtu pro celé období/)
 await configure(10500)
 await db.query("select spare_purchase_decide_v78($1,'release','Výjimka schválena')",[noBudget.order_id])
 assert.deepEqual(await usage(),[10100,2000])
@@ -112,5 +116,23 @@ assert.equal(rows[0].data.availability.find((row) => row.product_id===2).incomin
 assert.equal(rows[0].data.availability.find((row) => row.product_id===2).recorded,true)
 assert.equal(rows[0].data.budget.limit_net,10500)
 assert.equal(rows[0].data.changes.length,0)
+await actor(manager)
+await assert.rejects(() => db.query(
+  "select spare_purchase_configure_v78(date '2027-02-01',date '2027-03-01',10000,3000,$1::uuid[],array[1]::bigint[],'Překryv')",
+  ['{' + buyer + '}']), /již existuje jiný rozpočet/)
+await actor(buyer)
+await db.query("select set_config('app.test_month','2027-02-01',false)")
+const nextMonth = await submit(8, { product:2,cost:2000 })
+assert.equal(nextMonth.status,'ordered')
+const runout = await submit(9, { product:1,cost:6500 })
+assert.match(runout.reasons.join(' '),/překročil strop rozpočtu za celé období/)
+const february = (await db.query('select spare_purchase_workspace_v78(spare_purchase_month_v78()) data')).rows[0].data
+assert.equal(february.usage.committed,4500)
+assert.equal(february.month_usage.committed,2000)
+assert.equal(february.budget.month_start,'2027-01-01')
+assert.equal(february.budget.month_end,'2027-02-01')
+await actor(manager)
+await configure(12000)
+assert.equal((await db.query('select spare_purchase_workspace_v78(spare_purchase_month_v78()) data')).rows[0].data.budget.limit_net,12000)
 await db.close()
 console.log('Spare purchase budget integration checks passed.')

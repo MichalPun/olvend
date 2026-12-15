@@ -47,6 +47,8 @@ function renderBudget() {
   const limit = Number(budget.limit_net || 0)
   const balance = limit - committed
   const percent = limit ? committed / limit * 100 : 0
+  const displayedPeriod = budget.month_start && budget.month_end
+    ? `${budget.month_start.slice(0, 7)} až ${budget.month_end.slice(0, 7)} · ` : ''
   $('metrics').innerHTML = [
     [budget.confirmed_at ? 'Schválený rozpočet' : 'Navržený rozpočet', limit ? money.format(limit) : '—'],
     ['Objednáno', money.format(committed)],
@@ -59,15 +61,20 @@ function renderBudget() {
   if (!budget.confirmed_at) {
     $('budgetHint').textContent = 'Požadavky lze připravit. K objednání se uvolní až po evidenci schváleného rozpočtu.'
   } else {
-    const usage = `Vyčerpáno ${number.format(percent)} % · limit jedné objednávky ${money.format(budget.order_limit_net)}.`
+    const usage = `${displayedPeriod}Vyčerpáno ${number.format(percent)} % · limit jedné objednávky ${money.format(budget.order_limit_net)}.`
     $('budgetHint').textContent = balance <= 0
       ? `${usage} Další nákupy čekají na navýšení rozpočtu.`
       : percent >= 80 ? `${usage} Rozpočet se blíží stropu.` : usage
   }
+  $('monthSpend').textContent = `Vybraný měsíc · objednáno ${money.format(data.month_usage?.committed ?? 0)} · přijato ${money.format(data.month_usage?.received ?? 0)}`
   $('settings').hidden = !data.manager
-  $('budgetForm').hidden = `${$('month').value}-01` < data.current_month
+  $('budgetForm').hidden = (budget.month_end ?? `${$('month').value}-01`) < data.current_month
   if (data.manager) {
-    $('limit').value = budget.limit_net ?? 10000
+    $('budgetStart').value = budget.month_start?.slice(0, 7) ?? $('month').value
+    $('budgetEnd').value = budget.month_end?.slice(0, 7) ?? `${$('month').value.slice(0, 4)}-12`
+    $('budgetStart').readOnly = Boolean(budget.confirmed_at)
+    $('budgetEnd').readOnly = Boolean(budget.confirmed_at)
+    $('limit').value = budget.limit_net ?? ''
     $('orderLimit').value = budget.order_limit_net ?? 3000
     $('budgetReference').value = budget.approval_reference ?? ''
     options($('purchasers'), data.staff, { selected: budget.purchaser_ids ?? [] })
@@ -217,9 +224,11 @@ $('budgetForm').addEventListener('submit', async (event) => {
   const values = (id) => [...$(id).selectedOptions].map((option) => option.value)
   try {
     await rpc('spare_purchase_configure_v78', {
-      p_month: `${$('month').value}-01`, p_limit: Number($('limit').value), p_order_limit: Number($('orderLimit').value),
+      p_month: `${$('budgetStart').value}-01`, p_month_end: `${$('budgetEnd').value}-01`,
+      p_limit: Number($('limit').value), p_order_limit: Number($('orderLimit').value),
       p_purchasers: values('purchasers'), p_suppliers: values('budgetSuppliers').map(Number), p_reference: $('budgetReference').value
     })
+    $('month').value = $('budgetStart').value
     await load()
     message('Schválený rozpočet byl zapsán. Další požadavky se vyhodnotí podle aktuálního čerpání.')
   } catch (error) {

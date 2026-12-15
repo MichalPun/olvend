@@ -4,6 +4,7 @@ alter table public.purchase_orders add column if not exists spare_procurement bo
 
 create table if not exists public.spare_purchase_budgets (
   month_start date primary key check (extract(day from month_start) = 1),
+  month_end date not null check (extract(day from month_end) = 1 and month_end >= month_start),
   limit_net numeric(14,2) not null check (limit_net > 0),
   order_limit_net numeric(14,2) not null check (order_limit_net > 0 and order_limit_net <= limit_net),
   purchaser_ids uuid[] not null default '{}',
@@ -37,7 +38,7 @@ create table if not exists public.spare_purchase_requests (
   requested_by uuid not null references public.employees(id),
   submitted_at timestamptz not null default now(),
   pending_reasons text[] not null default '{}',
-  released_month date references public.spare_purchase_budgets(month_start),
+  released_month date,
   released_at timestamptz,
   released_by uuid references public.employees(id),
   decided_at timestamptz,
@@ -56,8 +57,8 @@ alter table public.spare_purchase_budget_changes enable row level security;
 alter table public.spare_purchase_requests enable row level security;
 revoke all on public.spare_purchase_budgets, public.spare_purchase_budget_changes, public.spare_purchase_requests from public, anon, authenticated;
 
-insert into public.spare_purchase_budgets (month_start, limit_net, order_limit_net)
-values ('2027-01-01', 10000, 3000), ('2027-02-01', 10000, 3000)
+insert into public.spare_purchase_budgets (month_start, month_end, limit_net, order_limit_net)
+values ('2027-01-01', '2027-02-01', 20000, 3000)
 on conflict (month_start) do nothing;
 
 create or replace function public.spare_purchase_month_v78()
@@ -65,7 +66,7 @@ returns date language sql stable set search_path=public,pg_temp as $$
   select date_trunc('month', now() at time zone 'Europe/Prague')::date
 $$;
 
-create or replace function public.spare_purchase_usage_v78(p_month date)
+create or replace function public.spare_purchase_usage_v78(p_from date, p_through date default null)
 returns table (committed numeric, received numeric)
 language sql stable set search_path=public,pg_temp as $$
   select coalesce(sum(r.amount_net), 0),
@@ -74,11 +75,11 @@ language sql stable set search_path=public,pg_temp as $$
       from public.purchase_order_items i where i.purchase_order_id=r.order_id
     )) filter (where o.status = 'received'), 0)
   from public.spare_purchase_requests r join public.purchase_orders o on o.id = r.order_id
-  where r.released_month = p_month and o.status in ('ordered','received')
+  where r.released_month between p_from and coalesce(p_through,p_from) and o.status in ('ordered','received')
 $$;
 
 create or replace function public.spare_purchase_configure_v78(
-  p_month date, p_limit numeric, p_order_limit numeric, p_purchasers uuid[], p_suppliers bigint[], p_reference text
+  p_month date, p_month_end date, p_limit numeric, p_order_limit numeric, p_purchasers uuid[], p_suppliers bigint[], p_reference text
 ) returns void language plpgsql security definer set search_path=public,pg_temp as $$
 declare
   v_actor uuid := public.current_employee_id();
@@ -89,8 +90,9 @@ begin
   if v_actor is null or not public.has_manager_access() then
     raise exception 'Rozpočet může evidovat pouze vedení.' using errcode='42501';
   end if;
-  if p_month is null or extract(day from p_month) <> 1 or p_month < public.spare_purchase_month_v78() then
-    raise exception 'Vyberte aktuální nebo budoucí kalendářní měsíc.';
+  if p_month is null or p_month_end is null or extract(day from p_month)<>1 or extract(day from p_month_end)<>1
+      or p_month_end<p_month or p_month_end<public.spare_purchase_month_v78() then
+    raise exception 'Vyberte platné rozpočtové období.';
   end if;
   if coalesce(p_limit, 0) <= 0 or coalesce(p_order_limit, 0) <= 0 or p_order_limit > p_limit
       or nullif(btrim(p_reference), '') is null or coalesce(cardinality(p_purchasers), 0) = 0
@@ -103,12 +105,20 @@ begin
     select 1 from public.purchase_suppliers s where s.id=x.id and s.active is not false)) then
     raise exception 'Rozpočet obsahuje neaktivního dodavatele nebo osobu bez aktivního účtu.';
   end if;
-  perform pg_advisory_xact_lock(78781, p_month - date '2000-01-01');
+  perform pg_advisory_xact_lock(78781, 0);
   select * into v_before from public.spare_purchase_budgets where month_start=p_month;
+  if (p_month<public.spare_purchase_month_v78() and v_before.confirmed_at is null)
+     or (v_before.confirmed_at is not null and v_before.month_end<>p_month_end) then
+    raise exception 'Potvrzené období lze upravit v jeho původních datech. Nové období nesmí začít v minulosti.';
+  end if;
+  if exists(select 1 from public.spare_purchase_budgets b
+    where b.month_start<>p_month and b.month_start<=p_month_end and b.month_end>=p_month) then
+    raise exception 'Na část zvoleného období již existuje jiný rozpočet.';
+  end if;
   insert into public.spare_purchase_budgets
-    (month_start,limit_net,order_limit_net,purchaser_ids,supplier_ids,approval_reference,confirmed_by,confirmed_at)
-  values (p_month,p_limit,p_order_limit,p_purchasers,p_suppliers,btrim(p_reference),v_actor,now())
-  on conflict (month_start) do update set limit_net=excluded.limit_net,order_limit_net=excluded.order_limit_net,
+    (month_start,month_end,limit_net,order_limit_net,purchaser_ids,supplier_ids,approval_reference,confirmed_by,confirmed_at)
+  values (p_month,p_month_end,p_limit,p_order_limit,p_purchasers,p_suppliers,btrim(p_reference),v_actor,now())
+  on conflict (month_start) do update set month_end=excluded.month_end,limit_net=excluded.limit_net,order_limit_net=excluded.order_limit_net,
     purchaser_ids=excluded.purchaser_ids,supplier_ids=excluded.supplier_ids,
     approval_reference=excluded.approval_reference,confirmed_by=excluded.confirmed_by,confirmed_at=excluded.confirmed_at
   returning * into v_after;
@@ -127,16 +137,18 @@ begin
   perform public.security_assert_active_employee();
   if v_actor is null then raise exception 'Přístup vyžaduje zaměstnanecký účet.' using errcode='42501'; end if;
   if p_month is null or extract(day from p_month) <> 1 then raise exception 'Vyberte kalendářní měsíc.'; end if;
-  select * into v_budget from public.spare_purchase_budgets where month_start=p_month;
+  select * into v_budget from public.spare_purchase_budgets where p_month between month_start and month_end;
   return jsonb_build_object(
     'manager',v_manager,'employee_id',v_actor,'current_month',v_today,
     'budget',case when v_manager then to_jsonb(v_budget) else
-      jsonb_build_object('limit_net',v_budget.limit_net,'order_limit_net',v_budget.order_limit_net,'confirmed_at',v_budget.confirmed_at) end,
-    'usage',(select to_jsonb(u) from public.spare_purchase_usage_v78(p_month) u),
+      jsonb_build_object('month_start',v_budget.month_start,'month_end',v_budget.month_end,
+        'limit_net',v_budget.limit_net,'order_limit_net',v_budget.order_limit_net,'confirmed_at',v_budget.confirmed_at) end,
+    'usage',(select to_jsonb(u) from public.spare_purchase_usage_v78(v_budget.month_start,v_budget.month_end) u),
+    'month_usage',(select to_jsonb(u) from public.spare_purchase_usage_v78(p_month) u),
     'changes',case when v_manager then coalesce((select jsonb_agg(jsonb_build_object(
       'date',c.changed_at,'limit_net',c.settings->'limit_net','before',c.previous_settings->'limit_net',
       'reference',c.settings->'approval_reference') order by c.id desc)
-      from public.spare_purchase_budget_changes c where c.month_start=p_month),'[]'::jsonb) else '[]'::jsonb end,
+      from public.spare_purchase_budget_changes c where c.month_start=v_budget.month_start),'[]'::jsonb) else '[]'::jsonb end,
     'staff',case when v_manager then coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',concat_ws(' ',name,surname)) order by surname,name)
       from public.employees where active is not false and auth_user_id is not null),'[]'::jsonb) else '[]'::jsonb end,
     'suppliers',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name) order by name)
@@ -192,21 +204,21 @@ declare
   v_order public.purchase_orders%rowtype;
   v_budget public.spare_purchase_budgets%rowtype;
 begin
-  perform pg_advisory_xact_lock(78781, v_month - date '2000-01-01');
+  perform pg_advisory_xact_lock(78781, 0);
   select * into strict v_request from public.spare_purchase_requests where order_id=p_order for update;
   select * into strict v_order from public.purchase_orders where id=p_order for update;
   if v_order.status <> 'draft' then raise exception 'Požadavek je již vyřízený.'; end if;
-  select * into v_budget from public.spare_purchase_budgets where month_start=v_month;
-  select committed into v_used from public.spare_purchase_usage_v78(v_month);
-  if v_budget.confirmed_at is null then v_reasons := array_append(v_reasons,'Rozpočet měsíce čeká na schválení.'); end if;
+  select * into v_budget from public.spare_purchase_budgets where v_month between month_start and month_end;
+  select committed into v_used from public.spare_purchase_usage_v78(v_budget.month_start,v_budget.month_end);
+  if v_budget.confirmed_at is null then v_reasons := array_append(v_reasons,'Rozpočet na toto období čeká na schválení.'); end if;
   if v_budget.limit_net is not null and v_used + v_request.amount_net > v_budget.limit_net then
-    v_reasons := array_append(v_reasons,'Nákup by překročil měsíční rozpočet.');
+    v_reasons := array_append(v_reasons,'Nákup by překročil strop rozpočtu za celé období.');
   end if;
   if p_review and (v_budget.confirmed_at is null or v_used + v_request.amount_net > v_budget.limit_net) then
-    raise exception 'Nejdřív doložte schválení dostatečného měsíčního rozpočtu.';
+    raise exception 'Nejdřív doložte schválení dostatečného rozpočtu pro celé období.';
   end if;
   if not coalesce(v_request.requested_by=any(v_budget.purchaser_ids),false) then
-    v_reasons := array_append(v_reasons,'Objednávající osoba není pověřená pro tento měsíc.');
+    v_reasons := array_append(v_reasons,'Objednávající osoba není pověřená pro toto období.');
   end if;
   if not coalesce(v_order.supplier_id=any(v_budget.supplier_ids),false) then
     v_reasons := array_append(v_reasons,'Dodavatel není ve schváleném rozpočtu.');
@@ -335,7 +347,7 @@ begin
      or (p_decision<>'retry' and nullif(btrim(p_note),'') is null) then
     raise exception 'Zadejte rozhodnutí a důvod.';
   end if;
-  perform pg_advisory_xact_lock(78781, public.spare_purchase_month_v78() - date '2000-01-01');
+  perform pg_advisory_xact_lock(78781, 0);
   select * into strict v_request from public.spare_purchase_requests where order_id=p_order for update;
   if p_decision='retry' then
     if v_actor<>v_request.requested_by and not public.has_manager_access() then
@@ -351,9 +363,6 @@ begin
     if v_actor<>v_request.requested_by and not public.has_manager_access() then
       raise exception 'Storno provádí žadatel nebo vedení.' using errcode='42501';
     end if;
-    if v_request.released_month is not null and v_request.released_month<>public.spare_purchase_month_v78() then
-      perform pg_advisory_xact_lock(78781, v_request.released_month - date '2000-01-01');
-    end if;
     update public.spare_purchase_requests set decided_at=now(),decided_by=v_actor,decision_note=btrim(p_note) where order_id=p_order;
     update public.purchase_orders set status='cancelled' where id=p_order and status in ('draft','ordered')
       and not exists(select 1 from public.purchase_order_items i where i.purchase_order_id=p_order and i.received_quantity>0);
@@ -368,7 +377,7 @@ begin
   select * into r from public.spare_purchase_requests where order_id=old.id;
   if not found then
     if new.status='ordered' and old.status='draft' and new.invoice_number is null and new.delivery_note_number is null
-      and exists(select 1 from public.spare_purchase_budgets where month_start=public.spare_purchase_month_v78() and confirmed_at is not null)
+      and exists(select 1 from public.spare_purchase_budgets where public.spare_purchase_month_v78() between month_start and month_end and confirmed_at is not null)
       and exists(select 1 from public.purchase_order_items i join public.products p on p.id=i.product_id
         where i.purchase_order_id=old.id and p.product_category='spare_part') then
       raise exception 'Objednávku náhradních dílů zadejte přes stránku Náhradní díly.';
@@ -407,7 +416,7 @@ begin
     select 1 from public.purchase_orders o join public.products p on p.id=new.product_id
     where o.id=v_new_order and o.status='ordered' and o.invoice_number is null and o.delivery_note_number is null
       and o.document_type<>'internal_receipt' and p.product_category='spare_part'
-      and exists(select 1 from public.spare_purchase_budgets where month_start=public.spare_purchase_month_v78() and confirmed_at is not null)
+      and exists(select 1 from public.spare_purchase_budgets where public.spare_purchase_month_v78() between month_start and month_end and confirmed_at is not null)
   ) then
     raise exception 'Objednávku náhradních dílů zadejte přes stránku Náhradní díly.';
   end if;
@@ -422,12 +431,12 @@ drop trigger if exists spare_purchase_protect_items_v78 on public.purchase_order
 create trigger spare_purchase_protect_items_v78 before insert or update or delete on public.purchase_order_items
 for each row execute function public.spare_purchase_protect_items_v78();
 
-revoke all on function public.spare_purchase_month_v78(),public.spare_purchase_usage_v78(date),
-  public.spare_purchase_configure_v78(date,numeric,numeric,uuid[],bigint[],text),public.spare_purchase_workspace_v78(date),
+revoke all on function public.spare_purchase_month_v78(),public.spare_purchase_usage_v78(date,date),
+  public.spare_purchase_configure_v78(date,date,numeric,numeric,uuid[],bigint[],text),public.spare_purchase_workspace_v78(date),
   public.spare_purchase_submit_v78(uuid,bigint,bigint,text,bigint,bigint,text,jsonb),public.spare_purchase_release_v78(bigint,boolean,text,bigint),
   public.spare_purchase_decide_v78(bigint,text,text,bigint),public.spare_purchase_protect_order_v78(),
   public.spare_purchase_protect_items_v78() from public,anon,authenticated;
-grant execute on function public.spare_purchase_configure_v78(date,numeric,numeric,uuid[],bigint[],text),
+grant execute on function public.spare_purchase_configure_v78(date,date,numeric,numeric,uuid[],bigint[],text),
   public.spare_purchase_workspace_v78(date),public.spare_purchase_submit_v78(uuid,bigint,bigint,text,bigint,bigint,text,jsonb),
   public.spare_purchase_decide_v78(bigint,text,text,bigint) to authenticated;
 
