@@ -192,6 +192,9 @@ async function prepareSigningRequest(admin: ReturnType<typeof createClient>, act
   if (!actor.can_manage_payroll) throw new Error('Přístup k přípravě podpisu byl odepřen.')
   const { data: document, error: documentError } = await admin.from('payroll_employee_documents').select('*').eq('id', body.document_id).single()
   if (documentError || !document) throw new Error(documentError?.message || 'Dokument nebyl nalezen.')
+  if (document.document_type === 'amendment' || /^HPP_.*Dodatek_02_/i.test(document.file_name || '')) {
+    throw new Error('Tento dodatek vystavte se samostatnými rolemi zaměstnance a zástupců OLMIKA.')
+  }
   if (document.lifecycle_state !== 'prepared') throw new Error('K podpisu lze předat pouze zkontrolovaný dokument ve stavu Připraveno.')
   if (RESTRICTED_DELIVERY_DOCUMENTS.has(document.document_type)) {
     throw new Error('Mzdový výměr nelze předat k obyčejnému podpisu v portálu. Vyžaduje samostatný režim doručení zaměstnavatelem podle § 334–335 zákoníku práce.')
@@ -239,6 +242,7 @@ async function prepareSigningRequest(admin: ReturnType<typeof createClient>, act
 async function signDocument(admin: ReturnType<typeof createClient>, actor: any, body: any, req: Request) {
   const { data: request, error: requestError } = await admin.from('payroll_signing_requests').select('*').eq('id', body.request_id).single()
   if (requestError) throw new Error(requestError.message)
+  if (request.role_signing) throw new Error('Tento dokument podepište v samostatné roli v mobilu.')
   if (String(request.employee_id) !== String(actor.id)) throw new Error('Podepsat lze pouze vlastní dokument.')
   if (!['prepared', 'sent', 'opened'].includes(request.status)) throw new Error('Žádost už není možné podepsat.')
   if (request.expires_at && new Date(request.expires_at).getTime() < Date.now()) throw new Error('Platnost žádosti o podpis vypršela.')
@@ -369,6 +373,207 @@ async function recordManualDelivery(admin: ReturnType<typeof createClient>, acto
   return { ...request, delivery_status: 'sent', delivered_at: deliveredAt, lifecycle_state: 'signed', file_name: null }
 }
 
+const payrollRoleLabels: Record<string, string> = {
+  employee: 'Jako zaměstnanec',
+  employer_chair: 'Za OLMIKA jako předseda sboru jednatelů',
+  employer_director: 'Za OLMIKA jako jednatel',
+}
+
+function payrollRoleConsent(step: any, request: any) {
+  const role = payrollRoleLabels[step.signer_role]
+  const base = `Dokument jsem otevřel(a), přečetl(a) a souhlasím s jeho obsahem. Podepisuji jej ${role[0].toLowerCase() + role.slice(1)}.`
+  return step.signer_role === 'employee'
+    ? `${base} Pro zaslání vyhotovení potvrzuji svou soukromou elektronickou adresu ${request.delivery_email}.`
+    : base
+}
+
+async function getRoleSigning(admin: ReturnType<typeof createClient>, actor: any, stepId: string) {
+  const { data: step, error } = await admin.from('payroll_signature_steps')
+    .select('id,request_id,signer_role,opened_at,signed_at,payroll_signing_requests(*,payroll_employee_documents(*))')
+    .eq('id', stepId).eq('employee_id', actor.id).maybeSingle()
+  const request = (step as any)?.payroll_signing_requests
+  const document = request?.payroll_employee_documents
+  if (error || !request?.role_signing || !document) throw new Error('Podpisový krok pro tento účet nebyl nalezen.')
+  return { step, request, document }
+}
+
+async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: any) {
+  const { data, error } = await admin.from('payroll_signature_steps')
+    .select('id,signer_role,signed_at,payroll_signing_requests(id,document_id,employee_id,status,expires_at,created_at,delivery_email,role_signing,payroll_employee_documents(id,title,document_type,file_sha256))')
+    .eq('employee_id', actor.id).limit(80)
+  if (error) throw new Error(error.message)
+  return (data || []).flatMap((step: any) => {
+    const request = step.payroll_signing_requests
+    const document = request?.payroll_employee_documents
+    if (!request?.role_signing || !document || !['sent', 'opened'].includes(request.status)) return []
+    if (!step.signed_at && new Date(request.expires_at).getTime() <= Date.now()) return []
+    return [{
+      id: step.id, document_id: document.id, document, role_signing: true,
+      status: step.signed_at ? 'signed' : 'sent', created_at: request.created_at,
+      signer_role: step.signer_role, role_label: payrollRoleLabels[step.signer_role],
+      consent_text: payrollRoleConsent(step, request),
+      document_regime: 'contract_conclusion',
+      delivery_email: step.signer_role === 'employee' ? request.delivery_email : null,
+      legal_notice: `Jeden ze tří podpisů. Podpis bude svázán s touto verzí dokumentu (${document.file_sha256?.slice(0, 16) || 'ověřený podpisovou službou'}…).`,
+    }]
+  })
+}
+
+async function openRoleSigning(admin: ReturnType<typeof createClient>, actor: any, stepId: string) {
+  const { step, request, document } = await getRoleSigning(admin, actor, stepId)
+  if (!['sent', 'opened'].includes(request.status) || step.signed_at || new Date(request.expires_at).getTime() <= Date.now()) {
+    throw new Error('Tento podpisový krok již nelze otevřít.')
+  }
+  const { data, error } = await admin.storage.from(document.storage_bucket).createSignedUrl(document.storage_path, 120)
+  if (error || !data?.signedUrl) throw new Error('Podepisované PDF se nepodařilo otevřít.')
+  const { error: openedError } = await admin.from('payroll_signature_steps').update({ opened_at: new Date().toISOString() })
+    .eq('id', step.id).eq('employee_id', actor.id).is('signed_at', null)
+  if (openedError) throw new Error(openedError.message)
+  return data.signedUrl
+}
+
+async function finishRoleSigning(admin: ReturnType<typeof createClient>, request: any, document: any) {
+  if (request.status === 'signed') return { lifecycle_state: 'signed', delivery_status: request.delivery_status }
+  const { data: steps, error } = await admin.from('payroll_signature_steps')
+    .select('signer_role,signed_at,evidence,signature_png').eq('request_id', request.id).order('signer_role')
+  if (error) throw new Error(error.message)
+  if (steps?.length !== 3 || steps.some(step => !step.signed_at)) return { lifecycle_state: 'sent_for_signature' }
+  const { data: file, error: fileError } = await admin.storage.from(document.storage_bucket).download(document.storage_path)
+  if (fileError || !file) throw new Error('Zdrojové PDF se nepodařilo načíst.')
+  const source = new Uint8Array(await file.arrayBuffer())
+  if (await hash(source) !== request.evidence.source_sha256) throw new Error('Obsah dokumentu neodpovídá původnímu otisku.')
+  const pdf = await PDFDocument.load(source, { updateMetadata: false })
+  pdf.registerFontkit(fontkit)
+  const fonts = await loadFonts()
+  const regular = await pdf.embedFont(fonts.regular, { subset: true })
+  const bold = await pdf.embedFont(fonts.bold, { subset: true })
+  const ink = rgb(0.09, 0.13, 0.18)
+  const accent = rgb(0.84, 0.06, 0.10)
+  const page = pdf.addPage([595.28, 841.89])
+  page.drawText('OLVEND / Podpisová doložka', { x: 45, y: 792, size: 23, font: bold, color: ink })
+  page.drawText(fit(regular, document.title, 500, 12), { x: 45, y: 759, size: 12, font: regular, color: ink })
+  page.drawText('SHA-256 původního dokumentu', { x: 45, y: 725, size: 9, font: bold, color: accent })
+  page.drawText(request.evidence.source_sha256, { x: 45, y: 706, size: 9, font: regular, color: ink })
+  let y = 665
+  for (const step of steps) {
+    const ev = step.evidence
+    const bytes = parsePngDataUrl(step.signature_png)
+    if (await hash(bytes) !== ev.signature_sha256 || ev.document_sha256 !== request.evidence.source_sha256) {
+      throw new Error('Kontrolní otisk podpisového záznamu nesouhlasí.')
+    }
+    const signature = await pdf.embedPng(bytes)
+    const scale = Math.min(167 / signature.width, 59 / signature.height)
+    page.drawText(payrollRoleLabels[step.signer_role], { x: 45, y, size: 13, font: bold, color: accent })
+    page.drawText(`${ev.signer_name}  ·  ${new Date(step.signed_at).toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' })}`, { x: 45, y: y - 22, size: 11, font: bold, color: ink })
+    page.drawText('Ruční podpis, ověřený účet a výslovný souhlas', { x: 45, y: y - 43, size: 9, font: regular, color: ink })
+    page.drawText(`Záznam ${ev.step_id}`, { x: 45, y: y - 60, size: 8, font: regular, color: ink })
+    page.drawText(`SHA-256 podpisu ${ev.signature_sha256}`, { x: 45, y: y - 77, size: 8, font: regular, color: ink })
+    page.drawImage(signature, { x: 381, y: y - 65, width: signature.width * scale, height: signature.height * scale })
+    y -= 133
+  }
+  const path = `${request.employee_id}/${request.id}-signed.pdf`
+  const fileName = `${cleanName(document.file_name.replace(/\.pdf$/i, ''))}-podepsano.pdf`
+  let signedBytes = await pdf.save({ useObjectStreams: false })
+  const { error: uploadError } = await admin.storage.from(document.storage_bucket).upload(path, signedBytes, { contentType: 'application/pdf', upsert: false })
+  if (uploadError) {
+    const { data: existing } = await admin.storage.from(document.storage_bucket).download(path)
+    if (!existing) throw new Error(uploadError.message)
+    signedBytes = new Uint8Array(await existing.arrayBuffer())
+  }
+  const { data: finalized, error: finishError } = await admin.rpc('payroll_finalize_role_signing', {
+    p_request_id: request.id, p_path: path, p_sha256: await hash(signedBytes), p_file_name: fileName,
+  })
+  if (finishError) throw new Error(finishError.message)
+  if (!finalized) return { lifecycle_state: 'signed', delivery_status: 'pending' }
+  try {
+    const result = await retrySignedDelivery(admin, { can_manage_payroll: true, id: request.updated_by }, { request_id: request.id })
+    return { lifecycle_state: 'signed', delivery_status: result.delivery_status }
+  } catch (error) {
+    return { lifecycle_state: 'signed', delivery_status: 'failed', delivery_warning: String(error) }
+  }
+}
+
+async function signRoleDocument(req: Request, admin: ReturnType<typeof createClient>, actor: any, body: any) {
+  const { step, request, document } = await getRoleSigning(admin, actor, String(body.step_id))
+  if (!step.signed_at) {
+    if (body.consent !== true || body.document_opened !== true || !step.opened_at) {
+      throw new Error('Otevřete PDF a potvrďte souhlas v konkrétní podpisové roli.')
+    }
+    const normalize = (value: string) => value.normalize('NFC').trim().toLocaleLowerCase('cs-CZ').replace(/\s+/g,' ')
+    if (normalize(String(body.signer_name || '')) !== normalize(employeeName(actor))) {
+      throw new Error('Uveďte jméno podle přihlášeného účtu.')
+    }
+    const { error } = await admin.rpc('payroll_accept_role_signature', {
+      p_step_id: step.id, p_actor: actor.id, p_source_sha256: request.evidence.source_sha256,
+      p_png: body.signature_data, p_evidence: {
+        signer_name: employeeName(actor), auth_user_id: actor.auth_user_id, consent_text: payrollRoleConsent(step, request),
+        ip: (req.headers.get('x-forwarded-for') || '').split(',')[0].trim(), user_agent: req.headers.get('user-agent') || '',
+        signature_sha256: await hash(parsePngDataUrl(body.signature_data)),
+      },
+    })
+    if (error) throw new Error(error.message)
+  }
+  return await finishRoleSigning(admin, request, document)
+}
+
+async function roleSigningOptions(admin: ReturnType<typeof createClient>, actor: any, documentId: string) {
+  if (!actor.can_manage_payroll) throw new Error('Přístup k přípravě podpisu byl odepřen.')
+  const { data: document, error: documentError } = await admin.from('payroll_employee_documents')
+    .select('employee_id,contract_id,document_type,lifecycle_state').eq('id', documentId).single()
+  if (documentError || !document || document.lifecycle_state !== 'prepared' || !document.contract_id
+    || !['employment_contract', 'dpp'].includes(document.document_type)) {
+    throw new Error('Pracovní smlouva nebo dohoda není připravena k podpisu.')
+  }
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Prague' })
+  const { data: authorities, error } = await admin.from('approval_authorities_v71')
+    .select('employee_id,authority_role,employees!inner(id,name,surname,active,auth_user_id)')
+    .lte('active_from', today).or(`active_to.is.null,active_to.gte.${today}`)
+  if (error) throw new Error(error.message)
+  const eligible = (authorities || []).filter((row: any) => row.employees.active !== false && row.employees.auth_user_id)
+  const chair = eligible.find(row => row.authority_role === 'chair')
+  if (!chair) throw new Error('Předseda sboru jednatelů nemá aktivní účet pro podpis.')
+  const directors = eligible.filter(row => row.authority_role === 'director' && row.employee_id !== document.employee_id)
+    .map((row: any) => ({ id: row.employee_id, name: employeeName(row.employees) }))
+  if (!directors.length) throw new Error('Pro tuto smlouvu není dostupný druhý jednatel s účtem pro podpis.')
+  const requiresApproval = (authorities || []).some(row => row.employee_id === document.employee_id)
+  let approvals: any[] = []
+  if (requiresApproval) {
+    const { data, error: approvalError } = await admin.from('payroll_completed_board_approvals')
+      .select('id,case_number,title')
+      .or(`subject_employee_id.is.null,subject_employee_id.eq.${document.employee_id}`)
+      .order('completed_at', { ascending: false }).limit(50)
+    if (approvalError) throw new Error(approvalError.message)
+    approvals = data || []
+  }
+  return { chair: employeeName((chair as any).employees), directors, requires_approval: requiresApproval, approvals }
+}
+
+async function prepareRoleSigning(admin: ReturnType<typeof createClient>, actor: any, body: any) {
+  if (!actor.can_manage_payroll) throw new Error('Přístup k přípravě podpisu byl odepřen.')
+  const { data: document, error } = await admin.from('payroll_employee_documents')
+    .select('id,employee_id,contract_id,document_type,effective_from,title,storage_bucket,storage_path').eq('id', body.document_id).single()
+  if (error || document.storage_bucket !== 'payroll-employee-documents' || !document.storage_path) {
+    throw new Error('Zdroj dokumentu nebyl nalezen.')
+  }
+  const { data: file, error: fileError } = await admin.storage.from(document.storage_bucket).download(document.storage_path)
+  if (fileError || !file) throw new Error('PDF dokumentu nebylo možné načíst.')
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  await PDFDocument.load(bytes, { updateMetadata: false })
+  const isNewContract = ['employment_contract', 'dpp'].includes(document.document_type)
+  if (isNewContract && body.approval_reference && body.approval_confirmed !== true) {
+    throw new Error('Potvrďte, že zápis valné hromady schvaluje tuto verzi dokumentu.')
+  }
+  const { data: requestId, error: prepareError } = await admin.rpc('payroll_prepare_role_signing', {
+    p_document_id: document.id, p_contract_id: isNewContract ? document.contract_id : body.contract_id, p_actor: actor.id,
+    p_director: body.director_id, p_source_path: document.storage_path, p_source_sha256: await hash(bytes),
+    p_effective_from: isNewContract ? document.effective_from : body.effective_from,
+    p_title: isNewContract ? document.title : String(body.title || ''),
+    p_approval_reference: String(body.approval_reference || ''),
+  })
+  if (prepareError) throw new Error(prepareError.message)
+  return { request_id: requestId }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
@@ -376,6 +581,11 @@ Deno.serve(async (req) => {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
     const actor = await actorFor(req, admin); if (!actor) return json({ error: 'Přístup odepřen.' }, 403)
     const body = await req.json()
+    if (body.action === 'role_signing_options') return json(await roleSigningOptions(admin, actor, String(body.document_id)))
+    if (body.action === 'prepare_role_signing') return json(await prepareRoleSigning(admin, actor, body))
+    if (body.action === 'list_role_signing') return json({ steps: await listRoleSigning(admin, actor) })
+    if (body.action === 'open_role_signing') return json({ url: await openRoleSigning(admin, actor, String(body.step_id)) })
+    if (body.action === 'sign_role_document') return json(await signRoleDocument(req, admin, actor, body))
     let document = null
     if (body.action === 'sign_document') document = await signDocument(admin, actor, body, req)
     else if (body.action === 'prepare_signing_request') document = await prepareSigningRequest(admin, actor, body)

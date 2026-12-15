@@ -260,7 +260,7 @@ async function saveProfileForm() {
 
 function renderTax() {
   const tax = taxFor(state.activeEmployeeId)
-  el.taxPanel.innerHTML = tax ? `<article class="tax-summary"><div><h4>25 5457 · vzor ${esc(tax.form_version)} · verze ${tax.version_no}</h4><p>${esc(stateLabel[tax.status] || tax.status)} · období ${tax.tax_year}${tax.signed_at ? ` · podepsáno ${dateTimeLabel(tax.signed_at)}` : ''}</p></div><div class="record-actions">${tax.status === 'draft' ? `<button class="btn small" id="editTaxBtn" type="button">Upravit</button>` : ''}${tax.document_id ? `<button class="btn small" data-open-document="${tax.document_id}" type="button">Otevřít PDF</button>` : ''}${tax.status === 'prepared' ? `<button class="btn small primary" id="sendTaxSignBtn" type="button">Odeslat k podpisu</button>` : ''}</div></article>` : '<div class="empty-state">Pro zvolený rok zatím není připravené Prohlášení poplatníka.</div>'
+  el.taxPanel.innerHTML = tax ? `<article class="tax-summary"><div><h4>25 5457 · vzor ${esc(tax.form_version)} · verze ${tax.version_no}</h4><p>${esc(stateLabel[tax.status] || tax.status)} · období ${tax.tax_year}${tax.signed_at ? ` · podepsáno ${dateTimeLabel(tax.signed_at)}` : ''}</p></div><div class="record-actions">${tax.status === 'draft' ? `<button class="btn small" id="editTaxBtn" type="button">Upravit</button>` : ''}${tax.document_id ? `<button class="btn small" data-open-document="${tax.document_id}" type="button">Otevřít PDF</button>` : ''}${tax.status === 'prepared' ? `<button class="btn small primary" id="sendTaxSignBtn" type="button">${['employment_contract', 'dpp'].includes(d.document_type) ? 'Nastavit podpisy' : 'Odeslat k podpisu'}</button>` : ''}</div></article>` : '<div class="empty-state">Pro zvolený rok zatím není připravené Prohlášení poplatníka.</div>'
   const children = tax ? state.children.filter((c) => String(c.declaration_version_id) === String(tax.id)) : []
   el.childList.innerHTML = children.map((child) => `<article class="record-card"><div class="record-card-head"><div><h4>${esc(child.full_name)}</h4><p>${esc(child.national_id || dateLabel(child.birth_date))}</p></div><span class="badge">${child.claimed ? `${child.claim_order || '—'}. dítě` : 'neuplatňuje se'}</span></div><div class="record-body"><div class="data-point"><span>Měsíce</span><strong>${esc((child.months || []).join(', ') || 'neuvedeno')}</strong></div><div class="data-point"><span>ZTP/P</span><strong>${child.ztp_p ? 'Ano' : 'Ne'}</strong></div><div class="data-point"><span>Zletilé dítě</span><strong>${child.adult_child ? 'Ano' : 'Ne'}</strong></div></div></article>`).join('') || '<div class="empty-state">Žádné vyživované dítě není evidováno.</div>'
   $('editTaxBtn')?.addEventListener('click', () => openTaxEditor(tax)); $('sendTaxSignBtn')?.addEventListener('click', () => sendForSignature(tax.document_id)); document.querySelectorAll('[data-open-document]').forEach((b) => b.addEventListener('click', () => openDocument(b.dataset.openDocument)))
@@ -361,8 +361,90 @@ async function openDocument(id) {
   window.open(data.signedUrl, '_blank', 'noopener')
 }
 
+const roleSigningDialog = $('roleSigningDialog')
+const roleSigningForm = $('roleSigningForm')
+const roleSigningStatus = $('roleSigningStatus')
+const roleSigningSubmit = roleSigningForm.querySelector('button[type="submit"]')
+const roleSigningDirector = roleSigningForm.elements.director_id
+const roleSigningReference = roleSigningForm.elements.approval_reference
+const roleSigningConfirmed = roleSigningForm.elements.approval_confirmed
+
+async function signingServiceError(error) {
+  const details = await error.context?.json?.().catch(() => null)
+  return details?.error || error.message
+}
+
+async function openRoleSigningDialog(document) {
+  roleSigningForm.reset()
+  roleSigningForm.dataset.documentId = document.id
+  $('roleSigningDocument').textContent = document.title
+  $('roleSigningEmployee').textContent = fullName(employeeFor(document.employee_id))
+  $('roleSigningChair').textContent = '—'
+  $('roleSigningApproval').hidden = true
+  roleSigningDirector.replaceChildren()
+  roleSigningReference.replaceChildren()
+  roleSigningReference.required = false
+  roleSigningConfirmed.required = false
+  roleSigningSubmit.disabled = true
+  roleSigningStatus.textContent = 'Načítám podpisující a schvalovací podklady…'
+  roleSigningDialog.showModal()
+  try {
+    const { data, error } = await supabase.functions.invoke('payroll-document-generator', {
+      body: { action: 'role_signing_options', document_id: document.id },
+    })
+    if (!roleSigningDialog.open || roleSigningForm.dataset.documentId !== document.id) return
+    if (error) throw new Error(await signingServiceError(error))
+    $('roleSigningChair').textContent = data.chair
+    roleSigningDirector.replaceChildren(...data.directors.map(person => new Option(person.name, person.id)))
+    if (data.directors.length > 1) roleSigningDirector.prepend(new Option('Vyberte jednatele', '', true, true))
+    $('roleSigningApproval').hidden = !data.requires_approval
+    roleSigningReference.required = data.requires_approval
+    roleSigningConfirmed.required = data.requires_approval
+    if (data.requires_approval) {
+      roleSigningReference.replaceChildren(new Option('Vyberte dokončený spis', '', true, true),
+        ...data.approvals.map(item => new Option(`#${item.case_number} · ${item.title}`, item.id)))
+      if (!data.approvals.length) {
+        roleSigningStatus.textContent = 'K předání vyberte dokončený spis valné hromady s podepsaným zápisem. Zatím žádný takový spis není k dispozici.'
+        return
+      }
+    }
+    roleSigningStatus.textContent = ''
+    roleSigningSubmit.disabled = false
+  } catch (error) {
+    roleSigningStatus.textContent = error.message
+  }
+}
+
+$('closeRoleSigningBtn').addEventListener('click', () => roleSigningDialog.close())
+$('cancelRoleSigningBtn').addEventListener('click', () => roleSigningDialog.close())
+roleSigningForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  if (roleSigningSubmit.disabled) return
+  const documentId = roleSigningForm.dataset.documentId
+  roleSigningSubmit.disabled = true
+  roleSigningStatus.textContent = 'Předávám dokument podpisujícím…'
+  try {
+    const { error } = await supabase.functions.invoke('payroll-document-generator', {
+      body: {
+        action: 'prepare_role_signing', document_id: documentId,
+        director_id: roleSigningDirector.value, approval_reference: roleSigningReference.value,
+        approval_confirmed: roleSigningConfirmed.checked,
+      },
+    })
+    if (error) throw new Error(await signingServiceError(error))
+    if (roleSigningForm.dataset.documentId === documentId) roleSigningDialog.close()
+    await load()
+    setState('Dokument byl předán do mobilní aplikace ke třem samostatným podpisům.', 'success')
+  } catch (error) {
+    if (roleSigningForm.dataset.documentId === documentId) roleSigningStatus.textContent = error.message
+  } finally {
+    if (roleSigningForm.dataset.documentId === documentId) roleSigningSubmit.disabled = false
+  }
+})
+
 async function sendForSignature(documentId) {
   const document = state.documents.find((d) => String(d.id) === String(documentId)); if (!document) return
+  if (['employment_contract', 'dpp'].includes(document.document_type)) return openRoleSigningDialog(document)
   const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'prepare_signing_request', document_id: document.id } })
   if (error) return setState(`Žádost o podpis se nepodařilo připravit: ${error.message}`, 'error')
   await load(); setState(data?.delivery_email

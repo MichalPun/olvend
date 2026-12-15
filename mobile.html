@@ -6931,6 +6931,7 @@
 
       <section class="screen" data-screen="more">
         <div class="personal-dashboard">
+          <a class="approved-back" id="returnToTechnician" href="./technician-mobile.html" hidden>← Zpět do technického režimu</a>
           <div class="personal-dashboard-title"><span><small>Osobní zóna</small><h2>Moje</h2></span><span id="personalDashboardDate">dnes</span></div>
           <section class="personal-dashboard-profile">
             <div class="personal-dashboard-profile-top">
@@ -7315,6 +7316,10 @@
     const mobileUrlParams = new URLSearchParams(location.search)
     const technicianRouteEmbedded = window.parent !== window && mobileUrlParams.get('workspace') === 'technician-route'
     const operatorRouteStopId = mobileUrlParams.get('operator_stop_id')
+    const fromTechnician = mobileUrlParams.get('from') === 'technik'
+    const personalSection = mobileUrlParams.get('section')
+    const requestedPersonalScreen = personalSection === 'moje' ? 'more' : personalSection === 'podpisy' ? 'payslips' : null
+    const personalStartupScreen = technicianRouteEmbedded || operatorRouteStopId ? null : requestedPersonalScreen
     const operatorRouteReturn = mobileUrlParams.get('operator_return') === '1'
     if (operatorRouteStopId) document.body.classList.add('operator-route-deep-link')
     if(technicianRouteEmbedded)document.body.classList.add('technician-route-embedded')
@@ -10306,6 +10311,7 @@
     }
 
     function signingDocumentFor(request) {
+      if (request?.role_signing) return request.document
       return state.employeeDocuments.find((item) => String(item.id) === String(request?.document_id))
     }
 
@@ -10349,7 +10355,7 @@
       if (els.signingRequestsLabel) els.signingRequestsLabel.textContent = `${pendingCount} ${pendingCount === 1 ? 'dokument' : pendingCount > 1 && pendingCount < 5 ? 'dokumenty' : 'dokumentů'}`
       const payrollPendingHtml = pending.map((request) => {
         const document = signingDocumentFor(request)
-        return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(document?.title || 'Personální dokument')}</h3><p>${escapeHtml(signingDocumentTypeLabel(document?.document_type))} · připraveno ${escapeHtml(new Date(request.created_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status">Čeká na podpis</span></div><button class="primary-btn" type="button" data-mobile-sign-request="${escapeHtml(String(request.id))}">Zkontrolovat a podepsat</button></article>`
+        return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(document?.title || 'Personální dokument')}</h3><p>${escapeHtml(request.role_label || signingDocumentTypeLabel(document?.document_type))} · připraveno ${escapeHtml(new Date(request.created_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status">Čeká na podpis</span></div><button class="primary-btn" type="button" data-mobile-sign-request="${escapeHtml(String(request.id))}">Zkontrolovat a podepsat</button></article>`
       }).join('')
       const approvalPendingHtml = pendingApprovals.map((step) => {
         const approvalCase = approvalCaseForStep(step)
@@ -10361,7 +10367,10 @@
         const signedDocument = approvalSignedDocumentForCase(step.case_id)
         return `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(approvalCase?.title || 'Schvalovaný dokument')}</h3><p>${escapeHtml(approvalTypeLabel(approvalCase?.case_type))} · podepsáno ${escapeHtml(new Date(step.acted_at).toLocaleDateString('cs-CZ'))}</p></div><span class="mobile-signing-card-status" style="color:#067647;background:#ecfdf3">Podepsáno</span></div><button class="secondary-btn" type="button" data-mobile-approval-case="${escapeHtml(String(step.case_id))}">${signedDocument ? 'Otevřít PDF s vloženým podpisem' : 'Vytvořit podepsané PDF'}</button></article>`
       }).join('')
-      const pendingHtml = `${approvalPendingHtml}${payrollPendingHtml}`
+      const roleProgressHtml = state.signingRequests.filter((request) => request.role_signing && request.status === 'signed').map((request) =>
+        `<article class="mobile-signing-card"><div class="mobile-signing-card-head"><div><h3>${escapeHtml(signingDocumentFor(request)?.title || 'Personální dokument')}</h3><p>${escapeHtml(request.role_label)} · podpis uložen</p></div></div><button class="secondary-btn" type="button" data-mobile-role-finalize="${escapeHtml(request.id)}">Zkontrolovat dokončení</button></article>`
+      ).join('')
+      const pendingHtml = `${approvalPendingHtml}${payrollPendingHtml}${roleProgressHtml}`
       const signedHtml = `${signedApprovalHtml}${signedPayrollHtml}`
       els.mobileSigningList.innerHTML = `${pendingHtml || '<div class="card"><strong>Nic nečeká na podpis.</strong><p style="margin:8px 0 0;color:var(--muted)">Nový dokument se zde objeví automaticky po vystavení.</p></div>'}${signedHtml ? `<div class="approved-section-head"><h3>Podepsané dokumenty</h3><span>neměnné PDF</span></div>${signedHtml}` : ''}`
       if (els.personalDocumentCount) els.personalDocumentCount.textContent = String(state.payslips.length + state.employeeDocuments.length + state.approvalDocuments.length)
@@ -10471,11 +10480,13 @@
       state.activeSigningRequestId = request.id
       state.activeApprovalStepId = null
       state.activeSigningMode = 'payroll'
-      els.mobileSigningTitle.textContent = employeeDocument.title
+      els.mobileSigningTitle.textContent = request.role_label ? `${employeeDocument.title} · ${request.role_label}` : employeeDocument.title
       els.mobileSigningConsentText.textContent = request.consent_text || 'Potvrzuji, že jsem dokument přečetl(a) a souhlasím s jeho obsahem.'
       els.mobileSigningLegal.textContent = request.legal_notice || 'Podpis bude spojen s vaším přihlášeným účtem, časem a kontrolním otiskem dokumentu.'
       els.mobileSigningDelivery.hidden = !request.delivery_email
-      els.mobileSigningDelivery.textContent = request.delivery_email ? `Po podpisu vám OLVEND automaticky odešle konečné podepsané vyhotovení na soukromý e-mail ${request.delivery_email}.` : ''
+      els.mobileSigningDelivery.textContent = request.delivery_email ? request.role_signing
+        ? `Po dokončení všech podpisů vám OLVEND odešle vyhotovení na soukromý e-mail ${request.delivery_email}.`
+        : `Po podpisu vám OLVEND automaticky odešle konečné podepsané vyhotovení na soukromý e-mail ${request.delivery_email}.` : ''
       els.mobileSigningConsent.checked = false
       els.mobileSigningName.value = ''
       state.mobileSigningDocumentOpened = false
@@ -10548,20 +10559,54 @@
       await openApprovalDocument(signedDocument.id)
     }
 
+    async function openMobileRolePdf(stepId) {
+      const tab = window.open('about:blank', '_blank')
+      if (!tab) throw new Error('Povolte otevření PDF v nové kartě.')
+      tab.opener = null
+      try {
+        const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'open_role_signing', step_id: stepId } })
+        if (error || !data?.url) throw error || new Error('Podepisované PDF není dostupné.')
+        tab.location.replace(data.url)
+      } catch (error) {
+        tab.close()
+        throw error
+      }
+    }
+
+    async function finishMobileRoleSigning(button) {
+      const restore = setButtonBusy(button, 'Kontroluji…')
+      try {
+        const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'sign_role_document', step_id: button.dataset.mobileRoleFinalize } })
+        if (error) throw error
+        await loadEmployeeSigning()
+        renderSigningRequests()
+        showMessage(data?.lifecycle_state === 'signed' ? 'Všechny podpisy jsou uložené.' : 'Dokument čeká na další podpisy.', 'success')
+      } finally { restore() }
+    }
+
     async function signEmployeeDocument() {
       const request = activeSigningRequest()
       if (!request || els.mobileSigningConfirm.disabled) return
       const signatureData = mobileSignatureData()
       const restore = setButtonBusy(els.mobileSigningConfirm, 'Podepisuji…')
       try {
-        const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'sign_document', request_id: request.id, signer_name: els.mobileSigningName.value.trim(), consent: true, document_opened: state.mobileSigningDocumentOpened, signature_data: signatureData, device_info: mobileSigningDeviceInfo() } })
+        const signingAction = request.role_signing ? { action: 'sign_role_document', step_id: request.id } : { action: 'sign_document', request_id: request.id }
+        const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { ...signingAction, signer_name: els.mobileSigningName.value.trim(), consent: true, document_opened: state.mobileSigningDocumentOpened, signature_data: signatureData, device_info: mobileSigningDeviceInfo() } })
         if (error) throw error
         closeMobileSigning()
         await loadEmployeeSigning()
         renderSigningRequests()
+        if (request.role_signing && data?.lifecycle_state !== 'signed') {
+          showMessage(`Podpis v roli ${request.role_label} byl uložen. Dokument čeká na ostatní podpisy.`, 'success')
+          return
+        }
+        if (request.role_signing && data?.delivery_status === 'pending') {
+          showMessage('Všechny podpisy byly uloženy. Vyhotovení čeká na odeslání zaměstnanci.', 'success')
+          return
+        }
         showMessage(request.document_regime === 'contract_conclusion'
           ? data?.delivery_status === 'sent'
-            ? `Dokument byl podepsán a jeho vyhotovení bylo odesláno na ${request.delivery_email}.`
+            ? 'Dokument byl podepsán a vyhotovení bylo odesláno zaměstnanci.'
             : 'Dokument byl podepsán a uzamčen. Automatické odeslání kopie se nepodařilo; mzdová účtárna jej odešle znovu.'
           : 'Dokument byl podepsán a uzamčen v personálním spisu.', data?.delivery_status === 'failed' ? 'error' : 'success')
       } finally { restore() }
@@ -13332,6 +13377,7 @@
     }
 
     function getStartupScreen() {
+      if (personalStartupScreen) return personalStartupScreen
       if(technicianRouteEmbedded)return 'vehicle'
       if (isShiftRunning() && hasUnfinishedAssignedRoute()) return 'vehicle'
       return 'today'
@@ -17397,7 +17443,8 @@
 
       const authUser = sessionData?.session?.user
       if (!authUser) {
-        window.location.href = 'index.html'
+        window.location.href = personalStartupScreen === 'payslips' ? 'index.html?next=podpisy'
+          : personalStartupScreen === 'more' && fromTechnician ? 'index.html?next=moje-technika' : 'index.html'
         return false
       }
 
@@ -17859,17 +17906,17 @@
         return
       }
       state.setupWarnings = state.setupWarnings.filter((message) => !message.startsWith('Personální dokumenty:'))
-      const [requests, documents] = await Promise.all([
+      const [requests, documents, roleRequests] = await Promise.all([
         supabase.from('payroll_signing_requests').select('*').order('created_at', { ascending: false }).limit(50),
         supabase.from('payroll_employee_documents').select('*').order('created_at', { ascending: false }).limit(50),
+        supabase.functions.invoke('payroll-document-generator', { body: { action: 'list_role_signing' } }),
       ])
       if (requests.error || documents.error) {
-        state.signingRequests = []
-        state.employeeDocuments = []
         state.setupWarnings.push(`Personální dokumenty: ${requests.error?.message || documents.error?.message}`)
-        return
       }
-      state.signingRequests = requests.data || []
+      if (roleRequests.error) state.setupWarnings.push('Personální dokumenty: samostatné podpisové role se nepodařilo načíst.')
+      const roleSteps = roleRequests.data?.steps || []
+      state.signingRequests = [...(requests.data || []).filter((request) => !request.role_signing), ...roleSteps]
       state.employeeDocuments = documents.data || []
     }
 
@@ -26226,6 +26273,8 @@
         const documentButton = event.target.closest('[data-mobile-signed-document]')
         const approvalButton = event.target.closest('[data-mobile-approval-step]')
         const approvalCaseButton = event.target.closest('[data-mobile-approval-case]')
+        const finalizeRoleButton = event.target.closest('[data-mobile-role-finalize]')
+        if (finalizeRoleButton) finishMobileRoleSigning(finalizeRoleButton).catch(handleError)
         if (requestButton) openMobileSigning(requestButton.dataset.mobileSignRequest)
         if (documentButton) openEmployeeDocument(documentButton.dataset.mobileSignedDocument).catch(handleError)
         if (approvalButton) openMobileApprovalSigning(approvalButton.dataset.mobileApprovalStep)
@@ -26238,6 +26287,8 @@
             const approvalDocument = approvalDocumentForStep(activeApprovalStep())
             if (!approvalDocument) throw new Error('PDF dokument není dostupný.')
             await openApprovalDocument(approvalDocument.id)
+          } else if (activeSigningRequest()?.role_signing) {
+            await openMobileRolePdf(activeSigningRequest().id)
           } else {
             const employeeDocument = signingDocumentFor(activeSigningRequest())
             if (!employeeDocument) throw new Error('PDF dokument není dostupný.')
@@ -27099,16 +27150,24 @@
       try {
         const hasUser = await hydrateCurrentUser()
         if (!hasUser) return
+        if (fromTechnician && isTechnicianEmployee()) document.getElementById('returnToTechnician').hidden = false
+        if (personalStartupScreen) {
+          openScreen(personalStartupScreen)
+          await Promise.allSettled([loadEmployeeSigning(), loadApprovalSigning(), loadPayslips()])
+          renderEmployee()
+          renderSigningRequests()
+          renderPayslips()
+        }
         await reloadData()
         if (navigator.onLine && getCombinedOfflineRequestCount()) await syncPendingOfflineChanges({ announce:false, reload:false })
         if(operatorRouteStopId)await openRouteStop(operatorRouteStopId)
-        else openScreen(getStartupScreen())
+        else if (!personalStartupScreen) openScreen(getStartupScreen())
         exposeOperatorFoodEngine()
         exposeOperatorCoffeeEngine()
         if (window.olvendOperatorFoodEngine || window.olvendOperatorCoffeeEngine) {
           window.parent?.postMessage({ type: 'olvend-operator-food-engine-ready', stopId: String(operatorRouteStopId) }, location.origin)
         }
-        showStartupMessage()
+        if (!personalStartupScreen) showStartupMessage()
         if (!navigator.onLine) showConnectivityState()
         window.setInterval(() => {
           if (isShiftRunning()) renderShiftState()

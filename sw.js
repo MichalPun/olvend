@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v334-machine-card-light-location';
+const CACHE_NAME = 'olvend-v335-payroll-and-technician-signing';
 const APP_SHELL = [
   './',
   './index.html',
