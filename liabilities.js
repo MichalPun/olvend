@@ -48,7 +48,6 @@ function renderMetrics(){
   $('metricOrdered').textContent=money(ordered);$('metricOrderedNote').textContent=`${integer(liabilities.filter(r=>Number(r.ordered_amount)>.01).length)} dokladů čeká na banku`
   $('metricOrderable').textContent=money(orderable);$('metricOrderableNote').textContent=`${integer(liabilities.filter(r=>Number(r.orderable_remaining_amount)>.01).length)} dokladů bez příkazu`
   $('metricBank').textContent=money(confirmed);$('metricBankNote').textContent=`${integer(liabilities.filter(r=>Number(r.bank_confirmed_amount)>.01).length)} závazků s bankovním důkazem`
-  $('metricAccounting').textContent=integer(liabilities.filter(r=>r.accounting_status==='prepared').length)
 }
 function renderLiabilities(){
   const q=$('searchInput').value.trim().toLowerCase(),status=$('statusFilter').value,category=$('categoryFilter').value

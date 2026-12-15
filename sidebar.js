@@ -223,9 +223,44 @@
       versionValue: APP_VERSION,
       versionNote: ""
     },
+    "finance.html": {
+      currentLabel: "Finance",
+      activeKey: "finance-overview",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
+    "received-invoices.html": {
+      currentLabel: "Doklady",
+      activeKey: "finance-documents",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
+    "finance-ai.html": {
+      currentLabel: "Doklady",
+      activeKey: "finance-documents",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
     "issued-invoices.html": {
       currentLabel: "Vystavené faktury",
-      activeKey: "sales-invoices",
+      activeKey: "finance-documents",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
+    "liabilities.html": {
+      currentLabel: "Platby",
+      activeKey: "finance-payments",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
+    "payment-orders.html": {
+      currentLabel: "Platby",
+      activeKey: "finance-payments",
       versionLabel: "Aktuální verze",
       versionValue: APP_VERSION,
       versionNote: ""
@@ -466,13 +501,8 @@
           label: "Finance",
           children: [
             { key: "finance-overview", href: "finance.html", label: "Přehled" },
-            { key: "received-invoices", href: "received-invoices.html", label: "Přijaté faktury" },
-            { key: "finance-inbox", href: "received-invoices.html?view=inbox", label: "Doklady z e-mailu" },
-            { key: "sales-invoices", href: "issued-invoices.html", label: "Vystavené faktury" },
-            { key: "bank-unmatched", href: "liabilities.html?tab=bank&state=review_all", label: "Nespárované platby" },
-            { key: "liabilities", href: "liabilities.html", label: "Závazky a příkazy" },
-            { key: "budget", href: "budget.html", label: "Rozpočet" },
-            { key: "accountant-portal", href: "accountant-portal.html", label: "Předání účetní" }
+            { key: "finance-documents", href: "received-invoices.html", label: "Doklady" },
+            { key: "finance-payments", href: "liabilities.html", label: "Platby" }
           ]
         },
         {
@@ -640,7 +670,7 @@
     'logistics-management': 'routes', routes: 'routes', controlling: 'tasks', operations: 'routes', fleet: 'routes',
     'stock-management': 'stock', inventory: 'stock', 'operational-requests': 'stock', 'purchases-recurring': 'stock',
     'technical-management': 'tools', 'technical-jobs': 'tools', 'service-requests': 'tools', 'machine-calibration': 'tools', 'qr-labels': 'machine',
-    'finance-management': 'finance', 'finance-overview': 'finance', 'finance-ai': 'finance', 'received-invoices': 'finance', liabilities: 'finance', 'payment-orders': 'finance', 'finance-settings': 'settings', 'accountant-portal': 'finance', 'sales-invoices': 'finance', 'purchases-overview': 'finance', 'cash-collection': 'finance', budget: 'reports',
+    'finance-management': 'finance', 'finance-overview': 'finance', 'finance-documents': 'finance', 'finance-payments': 'finance', 'finance-ai': 'finance', 'received-invoices': 'finance', liabilities: 'finance', 'payment-orders': 'finance', 'finance-settings': 'settings', 'accountant-portal': 'finance', 'sales-invoices': 'finance', 'purchases-overview': 'finance', 'cash-collection': 'finance', budget: 'reports',
     'management-work': 'tasks', approvals: 'tasks', tasks: 'tasks', mail: 'mail',
     'management-people': 'people', hr: 'people', 'hr-planning': 'people', 'meeting-calendar': 'calendar', employees: 'people',
     'management-reports': 'reports', reporty: 'reports', payroll: 'payroll',

@@ -64,7 +64,7 @@ function renderMetrics() {
   $('metricNew').textContent = intakeRows.filter((r)=>r.status==='needs_review').length; $('metricReview').textContent = rows.filter((r) => r.status === 'approval').length
   $('metricReady').textContent = money(rows.filter((r) => r.status === 'ready_for_payment').reduce((s,r) => s + Number(r.operational_remaining_amount ?? r.money_remaining_amount ?? r.total_amount), 0))
   $('metricOverdue').textContent = money(rows.filter((r) => Number(r.operational_remaining_amount ?? r.money_remaining_amount ?? 0) > .01 && daysTo(r.due_date) < 0).reduce((s,r) => s + Number(r.operational_remaining_amount ?? r.money_remaining_amount ?? 0), 0))
-  $('metricAccountant').textContent = rows.filter((r) => ['prepared','downloaded','booked','returned'].includes(r.accounting_status)).length
+  $('metricPaid').textContent = rows.filter((r) => r.payment_status === 'paid').length
 }
 
 function renderInvoiceTabCounts(){
@@ -75,7 +75,6 @@ function renderInvoiceTabCounts(){
   $('invoiceTabApprovalCount').textContent=integer(count((row)=>row.status==='approval'))
   $('invoiceTabPaymentCount').textContent=integer(count((row)=>['ready_for_payment','in_payment_batch'].includes(row.status)))
   $('invoiceTabPaidCount').textContent=integer(count((row)=>row.payment_status==='paid'))
-  $('invoiceTabAccountingCount').textContent=integer(count((row)=>['prepared','downloaded','booked','returned'].includes(row.accounting_status)))
 }
 
 function matchesIntakeTab(row){
@@ -370,7 +369,7 @@ $('openApprovalInvoices').addEventListener('click',()=>setInvoiceTab('approval')
 $('intakeIgnoreBtn').addEventListener('click',()=>reviewIntake('ignore').catch((error)=>setStatus(error.message,'error')));$('intakeReopenBtn').addEventListener('click',()=>reviewIntake('reopen').catch((error)=>setStatus(error.message,'error')));$('intakeAttachBtn').addEventListener('click',()=>reviewIntake('attach').catch((error)=>setStatus(error.message,'error')));$('intakeCreateBtn').addEventListener('click',()=>reviewIntake('create').catch((error)=>setStatus(error.message,'error')))
 $('drawerApprove').addEventListener('click',() => { if (!activeRow) return; const row=activeRow; closeDrawer(); updateInvoice(row.id,{status:'ready_for_payment',approved_at:new Date().toISOString()},`${row.internal_number} je připravena k platbě.`).catch((error)=>setStatus(error.message,'error')) })
 $('drawerReturn').addEventListener('click',() => { if (!activeRow) return; const row=activeRow; closeDrawer(); updateInvoice(row.id,{status:'rejected'},`${row.internal_number} byla vrácena k doplnění.`).catch((error)=>setStatus(error.message,'error')) })
-$('batchBtn').addEventListener('click',openBatch); $('newBatchTopBtn').addEventListener('click',openBatch); $('batchClose').addEventListener('click',closeBatch); $('batchCancel').addEventListener('click',closeBatch); $('batchCreate').addEventListener('click',() => createBatch().catch((error) => setStatus(error.message,'error')))
+$('batchBtn').addEventListener('click',openBatch); $('newBatchTopBtn')?.addEventListener('click',openBatch); $('batchClose').addEventListener('click',closeBatch); $('batchCancel').addEventListener('click',closeBatch); $('batchCreate').addEventListener('click',() => createBatch().catch((error) => setStatus(error.message,'error')))
 $('moneyImportBtn').addEventListener('click',openMoneyImport);$('moneyImportClose').addEventListener('click',closeMoneyImport);$('moneyImportCancel').addEventListener('click',closeMoneyImport);$('moneyImportModal').addEventListener('click',(event)=>{if(event.target===$('moneyImportModal'))closeMoneyImport()});$('moneyXmlFile').addEventListener('change',previewMoneyFile);$('moneyImportRun').addEventListener('click',runMoneyImport)
 $('approveBtn').addEventListener('click',async() => { const ids=[...selected];if(!ids.length)return;try{if(preview){rows.filter((row)=>selected.has(row.id)).forEach((row)=>{row.status='ready_for_payment'})}else{const {error}=await supabase.from('finance_received_invoices').update({status:'ready_for_payment',approved_at:new Date().toISOString(),updated_at:new Date().toISOString()}).in('id',ids);if(error)throw error;await load()}selected.clear();renderAll();setStatus(`${ids.length} doklady byly schváleny.`,'success')}catch(error){setStatus(error.message,'error')}})
 $('assignBtn').addEventListener('click',() => setStatus('Hromadné přiřazení bude navázané na seznam odpovědných osob.','success'))
