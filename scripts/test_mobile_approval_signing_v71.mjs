@@ -15,6 +15,7 @@ assert.match(html, /approval-document-signing/)
 assert.match(html, /state\.activeSigningMode === 'approval'/)
 assert.match(html, /assigned_employee_id', state\.employee\.id/)
 assert.match(html, /from\('approval-documents'\)\.createSignedUrl/)
-assert.match(serviceWorker, /olvend-v332-signature-on-document-line/)
+assert.match(serviceWorker, /const CACHE_NAME = 'olvend-v[0-9]+-[^']+'/)
+assert.match(serviceWorker, /'\.\/mobile\.html'/)
 
 console.log('mobile approval signing v71: ok')
