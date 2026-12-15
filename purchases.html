@@ -239,6 +239,7 @@
         <nav class="purchase-view-switch" aria-label="Část nákupů">
           <a id="receivedDocumentsViewLink" href="purchases.html?view=received">Přijaté doklady</a>
           <a id="recurringOrdersViewLink" href="purchases.html?view=recurring">Stálé objednávky</a>
+          <a href="spare-purchases.html">Náhradní díly</a>
         </nav>
 
         <section class="panel utility-panel" id="purchaseSettingsSection" hidden>
@@ -3497,6 +3498,10 @@
     function openReceiptModal(orderId, { readOnly = false, editOnly = false, pendingEdit = false } = {}) {
       const order = orders.find((item) => String(item.id) === String(orderId))
       if (!order) return
+      if (order.spare_procurement && pendingEdit) {
+        setStatus('Množství a cenu řízeného nákupu lze změnit novým požadavkem v sekci Náhradní díly.', 'error')
+        return
+      }
       currentReceiptOrder = order
       currentReceiptReadonly = readOnly
       currentReceiptEditOnly = editOnly
@@ -3514,7 +3519,7 @@
       receiptDocumentType.disabled = readOnly
       receiptSupplierId.disabled = !pendingEdit
       receiptWarehouseField.hidden = pendingEdit
-      receiptWarehouseId.disabled = readOnly || pendingEdit
+      receiptWarehouseId.disabled = readOnly || pendingEdit || order.spare_procurement
       receiptDeliveryDate.disabled = readOnly
       receiptDeliveryNote.disabled = readOnly
       receiptInvoiceNumber.disabled = readOnly
@@ -3536,6 +3541,8 @@
         const quantityDataAttribute = pendingEdit
           ? `data-ordered-index="${index}"`
           : `data-received-index="${index}"`
+        const quantityStep = order.spare_procurement ? '0.001' : '1'
+        const displayedQuantity = order.spare_procurement ? String(defaultReceiptQuantity) : defaultReceiptQuantity.toFixed(0)
         const expiryBlock = showExpiryFields ? `
           <div class="receipt-expiry-grid">
             <div>
@@ -3558,7 +3565,7 @@
               </div>
               <div class="field">
                 <label>${pendingEdit ? 'Objednané množství' : readOnly ? 'Přijato na sklad' : 'Skutečně přijato'}</label>
-                <input type="number" step="1" min="0" ${quantityDataAttribute} value="${escapeHtml(defaultReceiptQuantity.toFixed(0))}" ${readOnly || editOnly ? 'disabled' : ''} />
+                <input type="number" step="${quantityStep}" min="0" ${quantityDataAttribute} value="${escapeHtml(displayedQuantity)}" ${readOnly || editOnly ? 'disabled' : ''} />
               </div>
             </div>
             ${expiryBlock}
@@ -3921,6 +3928,9 @@
       if (!currentReceiptOrder) throw new Error('Chybí objednávka k přijetí.')
       const warehouseId = Number(receiptWarehouseId.value || 0)
       if (!warehouseId) throw new Error('Vyber sklad pro příjem.')
+      if (currentReceiptOrder.spare_procurement && warehouseId !== Number(getWarehouseIdForStockLocation(currentReceiptOrder.received_stock_location_id))) {
+        throw new Error('Vybraný sklad musí odpovídat schválené objednávce dílů.')
+      }
       const stockLocationId = await ensureWarehouseLocation(warehouseId)
       const lines = Array.from(receiptLineItems.querySelectorAll('[data-received-index]')).map((input) => ({
         index: Number(input.dataset.receivedIndex),
@@ -3933,6 +3943,9 @@
       lines.forEach((line) => {
         if (line.received <= 0) return
         const item = currentReceiptOrder.items[line.index]
+        if (currentReceiptOrder.spare_procurement && line.received > Number(item.ordered_quantity)) {
+          throw new Error('Přijaté množství převyšuje schválenou objednávku. Ověř dodávku před příjmem.')
+        }
         const product = productForReceiptItem(item)
         if (!productNeedsExpiry(product)) return
         const allocations = line.expiryAllocations.filter((allocation) => allocation.quantity > 0)
@@ -4036,6 +4049,9 @@
       if (documentType === 'delivery_note' && !receiptDeliveryNote.value.trim()) throw new Error('Doplň číslo dodacího listu.')
       const warehouseId = Number(receiptWarehouseId.value || 0)
       if (!warehouseId) throw new Error('Vyber sklad pro příjem.')
+      if (currentReceiptOrder.spare_procurement && warehouseId !== Number(getWarehouseIdForStockLocation(currentReceiptOrder.received_stock_location_id))) {
+        throw new Error('Změnu skladu u přijatých dílů zapiš jako skladový převod.')
+      }
       const stockLocationId = await moveReceiptToWarehouse(currentReceiptOrder, warehouseId)
       currentReceiptOrder = { ...currentReceiptOrder, received_stock_location_id: stockLocationId }
       currentReceiptMovementMap = new Map()
@@ -5401,6 +5417,11 @@
         console.warn('Purchase document series database settings unavailable', error)
       }
       await loadPage()
+      const requestedOrder = new URLSearchParams(location.search).get('order')
+      if (requestedOrder && /^\d+$/.test(requestedOrder)) {
+        const order = orders.find((row) => String(row.id) === requestedOrder)
+        if (order) openOrderRow(requestedOrder, order.status)
+      }
     }
 
     initPurchasesPage()
