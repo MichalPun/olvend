@@ -37,6 +37,8 @@ assert.deepEqual(domain.getRouteStops(plans[1]).map((stop) => stop.id), ['s1', '
 assert.equal(domain.getRouteStopStatus(stops[0]), 'completed')
 assert.equal(domain.isRouteStopClosed(stops[0]), true)
 assert.deepEqual(domain.getCurrentRouteLocationStops(plans[1]).map((stop) => stop.id), ['s3', 's2'])
+assert.deepEqual(domain.getRouteLocationStops(plans[1], stops[1]).map((stop) => stop.id), ['s3', 's2'],
+  'Detail lokality musí zachovat všechny automaty stejného místa')
 assert.equal(domain.isCurrentRouteLocationStop(plans[1], stops[1]), true)
 assert.equal(domain.findRouteStop('s2').stop.id, 's2')
 
@@ -44,6 +46,17 @@ visits.push({ id: 10, route_plan_stop_id: 's2', route_plan_id: 'p1', machine_id:
 assert.equal(domain.getRouteStopStatus(stops[1]), 'arrived')
 assert.deepEqual(domain.getRouteStops(plans[1]).map((stop) => stop.id), ['s1', 's2', 's3'],
   'Rozpracovaná zastávka se nesmí přeřadit pod nově schválený automat')
+
+stops[1].status = 'done'
+stops[1].completed_at = '2026-10-21T09:10:00Z'
+stops[2].status = 'done'
+stops[2].completed_at = '2026-10-21T09:20:00Z'
+assert.deepEqual(domain.getRouteLocationStops(plans[1], stops[1]).map((stop) => stop.id), ['s2', 's3'],
+  'Detail lokality musí zůstat dostupný i po dokončení posledního automatu')
+delete stops[1].completed_at
+delete stops[2].completed_at
+stops[1].status = 'pending'
+stops[2].status = 'pending'
 
 visits.push(
   { id: 12, route_plan_stop_id: 's2', route_plan_id: 'p1', machine_id: 'm2', status: 'arrived', arrived_at: '2026-10-21T08:40:00Z' },

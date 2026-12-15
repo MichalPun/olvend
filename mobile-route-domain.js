@@ -99,8 +99,13 @@ export function createRouteDomain({
     const stops = getRouteStops(plan)
     const firstOpen = stops.find((stop) => !isRouteStopClosed(stop))
     if (!firstOpen) return []
-    const locationKey = getRouteStopLocationKey(firstOpen)
-    return stops.filter((stop) => !isRouteStopClosed(stop) && getRouteStopLocationKey(stop) === locationKey)
+    return getRouteLocationStops(plan, firstOpen).filter((stop) => !isRouteStopClosed(stop))
+  }
+
+  function getRouteLocationStops(plan, anchorStop) {
+    if (!plan || !anchorStop) return []
+    const locationKey = getRouteStopLocationKey(anchorStop)
+    return getRouteStops(plan).filter((stop) => getRouteStopLocationKey(stop) === locationKey)
   }
 
   function isCurrentRouteLocationStop(plan, stop) {
@@ -119,6 +124,7 @@ export function createRouteDomain({
     findRouteStop,
     getAssignedRoutePlan,
     getCurrentRouteLocationStops,
+    getRouteLocationStops,
     getRouteStopLocationKey,
     getRouteStops,
     getRouteStopStatus,
