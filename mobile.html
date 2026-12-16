@@ -10831,7 +10831,8 @@
       const vehicle = state.vehicles.find((item) => String(item.id) === String(vehicleId))
       if (!vehicle?.warehouse_id) return
       const warehouseLocationId = await ensureStockLocation('warehouse', vehicle.warehouse_id, `Sklad ${vehicle.warehouse_id}`)
-      const records = await getBalanceRecords(warehouseLocationId, product.id)
+      const records = (await getBalanceRecords(warehouseLocationId, product.id))
+        .filter((record) => isStockBatchEligibleForVehicleLoad(record, product))
       records.forEach((record) => {
         if (!record.batch_id) return
         const option = document.createElement('option')
@@ -11481,7 +11482,8 @@
       item.quantity = next
       item.stock_quantity_base_units = Number((next * factor).toFixed(3))
       if (item.available_batches) {
-        item.expiry_allocations = buildFreshExpiryAllocations(item.available_batches, item.stock_quantity_base_units)
+        const product = state.products.find((row) => String(row.id) === String(item.product_id || ''))
+        item.expiry_allocations = buildFreshExpiryAllocations(item.available_batches, item.stock_quantity_base_units, product)
         item.batch_id = item.expiry_allocations[0]?.batch_id || null
         item.expiry_date = item.expiry_allocations[0]?.expiry_date || null
         item.batch_code = item.expiry_allocations[0]?.batch_code || null
@@ -11500,10 +11502,17 @@
       setStockDraftItemQuantity(index, Number(item.quantity || 0) + Number(direction || 0))
     }
 
-    function buildFreshExpiryAllocations(records, requestedQuantity) {
+    function isStockBatchEligibleForVehicleLoad(record, product) {
+      if (!isFoodExpiryTracked(product)) return true
+      const expiry = normalizeFoodExpiryDate(record?.expiry_date)
+      if (!expiry) return false
+      return isBagetteProduct(product) ? expiry > todayIso : expiry >= todayIso
+    }
+
+    function buildFreshExpiryAllocations(records, requestedQuantity, product = null) {
       let remaining = Number(requestedQuantity || 0)
       const allocations = []
-      ;(records || []).forEach((record) => {
+      ;(records || []).filter((record) => isStockBatchEligibleForVehicleLoad(record, product)).forEach((record) => {
         if (remaining <= 0.0001) return
         const quantity = Math.min(remaining, Number(record.quantity_on_hand || 0))
         if (quantity <= 0) return
@@ -11914,7 +11923,8 @@
         available_batches: warehouseLocationId ? await getBalanceRecords(warehouseLocationId, row.product_id) : []
       })))
       preparedRows.forEach((row) => {
-        const expiryAllocations = buildFreshExpiryAllocations(row.available_batches, row.quantity)
+        const product = state.products.find((item) => String(item.id) === String(row.product_id || ''))
+        const expiryAllocations = buildFreshExpiryAllocations(row.available_batches, row.quantity, product)
         const availableQuantity = Number(state.freshWarehouseAvailability[String(row.product_id)] || 0)
         const negativeWarehouseAfterLoad = Math.max(0, Number((Number(row.quantity || 0) - availableQuantity).toFixed(3)))
         const existing = state.stockDraftItems.find((item) => String(item.product_id) === String(row.product_id))
@@ -24679,14 +24689,17 @@
 
     async function moveStockPreservingBatches({ productId, quantity, fromStockLocationId, toStockLocationId, movementType, referenceId, note, allowNegative = false, selectedBatchId = null, selectedExpiryDate = null, selectedExpiryOnly = false }) {
       const movements = []
-      const allSourceRecords = fromStockLocationId ? await getBalanceRecords(fromStockLocationId, productId) : []
+      const product = state.products.find((item) => String(item.id) === String(productId))
+      const rawSourceRecords = fromStockLocationId ? await getBalanceRecords(fromStockLocationId, productId) : []
+      const allSourceRecords = movementType === 'load_vehicle'
+        ? rawSourceRecords.filter((record) => isStockBatchEligibleForVehicleLoad(record, product))
+        : rawSourceRecords
       const persistedBatchId = /^\d+$/.test(String(selectedBatchId || '')) ? Number(selectedBatchId) : null
       const normalizedSelectedExpiry = normalizeFoodExpiryDate(selectedExpiryDate)
       const expiryMatchedRecords = normalizedSelectedExpiry
         ? allSourceRecords.filter((record) => normalizeFoodExpiryDate(record.expiry_date) === normalizedSelectedExpiry)
         : []
       if (normalizedSelectedExpiry && selectedExpiryOnly && !expiryMatchedRecords.length) {
-        const product = state.products.find((item) => String(item.id) === String(productId))
         throw new Error(`Pro ${product?.name || 'produkt'} není v evidenci automatu šarže s fyzicky ověřenou expirací ${formatFoodExpiryDateInput(normalizedSelectedExpiry)}. Přesun je zablokovaný, aby se nepohnula jiná šarže.`)
       }
       const sourceRecords = persistedBatchId
@@ -24728,7 +24741,6 @@
       }
       if (remaining > 0.0001) {
         if (!allowNegative) {
-          const product = state.products.find((item) => String(item.id) === String(productId))
           const available = Number((Number(quantity || 0) - remaining).toFixed(3))
           throw new Error(`Na zdrojovém místě není dost kusů pro ${product?.name || 'položku'} (dostupné ${available.toFixed(3)}, požadováno ${Number(quantity || 0).toFixed(3)}).`)
         }
@@ -26599,7 +26611,8 @@
           if (item.skipped) {
             item.quantity = Number(item.previous_quantity || 1)
             item.stock_quantity_base_units = Number((item.quantity * Number(item.unit_factor || 1)).toFixed(3))
-            item.expiry_allocations = buildFreshExpiryAllocations(item.available_batches, item.stock_quantity_base_units)
+            const product = state.products.find((row) => String(row.id) === String(item.product_id || ''))
+            item.expiry_allocations = buildFreshExpiryAllocations(item.available_batches, item.stock_quantity_base_units, product)
             item.skipped = false
             item.skip_reason = null
           } else {

@@ -10,6 +10,7 @@ for (const file of ['inventory.html', 'mobile.html']) {
     addBalanceToBatch:()=>{throw Error('No mutation before atomic save');},
     productsV13:[{id:1,name:'Test'}],state:{products:[{id:1,name:'Test'}],employee:{id:1}},
     normalizeFoodExpiryDate:()=>null,
+    isStockBatchEligibleForVehicleLoad:()=>true,
   });
   vm.runInContext(html.slice(start,end),context);
   const args={productId:1,quantity:12,fromStockLocationId:1,toStockLocationId:2,movementType:'load_vehicle',referenceType:'mobile_stock_request',referenceId:'rollback-test',applyBalances:false};
