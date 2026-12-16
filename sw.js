@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v335-payroll-and-technician-signing';
+const CACHE_NAME = 'olvend-v336-location-flow';
 const APP_SHELL = [
   './',
   './index.html',

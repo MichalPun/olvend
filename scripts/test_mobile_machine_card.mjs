@@ -29,6 +29,6 @@ assert.match(openWorkBody, /activeRouteMachineView = 'work'/)
 assert.match(html, /\.route-stop-detail-hero \{[^}]*background:#fff;/)
 assert.match(html, /\.route-stop-detail-footer \{[^}]*background:#fff;/)
 assert.match(html, /\.machine-card-hero \{[^}]*background:linear-gradient/)
-assert.match(sw, /olvend-v334-machine-card-light-location/)
+assert.match(sw, /olvend-v336-location-flow/)
 
 console.log('mobile machine card and light location checks passed')
