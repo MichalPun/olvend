@@ -75,6 +75,11 @@ assert.match(css, /\.record-card\.locked/)
 assert.match(generator, /5457_28\.pdf/)
 assert.match(generator, /MFin 25 5457/)
 assert.match(generator, /generate_employment_document/)
+const employmentDraftGenerator = generator.split('async function prepareEmploymentDraft(')[1]?.split('async function prepareSigningRequest(')[0] || ''
+assert.match(employmentDraftGenerator, /\}, bytes, `\$\{code\}/, 'automatic drafts must upload the rendered PDF bytes')
+assert.match(generator, /template_code === informationTemplate/)
+assert.match(js, /payroll_review_employment_information/)
+
 assert.match(generator, /record_state !== 'locked'/)
 assert.match(generator, /file_sha256/)
 assert.match(generator, /sign_document/)

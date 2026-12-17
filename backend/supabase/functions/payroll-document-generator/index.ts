@@ -280,7 +280,7 @@ async function prepareEmploymentDraft(
       lifecycle_state: 'draft', effective_from: source.valid_from, effective_to: source.valid_to,
       template_code: draft.template, template_version: '1.0',
       generated_data: { source_fingerprint: fingerprint }, updated_by: actor.id,
-    }, `${code}_${cleanName(model.label)}_${cleanName(model.name)}_v${edition}.pdf`)
+    }, bytes, `${code}_${cleanName(model.label)}_${cleanName(model.name)}_v${edition}.pdf`)
   } catch (error) {
     if ((error as { code?: string }).code !== '23505') throw error
     const { data: raced, error: raceError } = await admin.from('payroll_employee_documents')
