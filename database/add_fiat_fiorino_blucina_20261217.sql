@@ -56,7 +56,7 @@ begin
       'diesel',
       4.4,
       'coffee_only',
-      'static:./assets/vehicle-images/fiat-fiorino-red-zfa22500006e67072.png',
+      'https://raw.githubusercontent.com/MichalPun/olvend/d70d7cc05a5beee66a3cc9d457f583b12cebb5d8/assets/vehicle-images/fiat-fiorino-red-zfa22500006e67072.png',
       null
     )
     returning id into v_vehicle_id;
@@ -71,7 +71,7 @@ begin
       fuel_type = 'diesel',
       target_consumption_l_100km = 4.4,
       service_scope = 'coffee_only',
-      image_path = 'static:./assets/vehicle-images/fiat-fiorino-red-zfa22500006e67072.png',
+      image_path = 'https://raw.githubusercontent.com/MichalPun/olvend/d70d7cc05a5beee66a3cc9d457f583b12cebb5d8/assets/vehicle-images/fiat-fiorino-red-zfa22500006e67072.png',
       mojio_vehicle_id = null,
       active = true,
       note = 'VIN ' || v_vin ||
