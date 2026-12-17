@@ -107,6 +107,96 @@ export function describeContractDraft(source, code) {
   }
 }
 
+const scheduleDescriptions = {
+  regular: 'rovnoměrně',
+  irregular: 'nerovnoměrně',
+  individual: 'podle individuálního rozvrhu',
+}
+
+export function missingEmploymentInformationFields(source) {
+  const missing = missingContractDraftFields(source)
+  if (!filled(source.collective_agreement)) missing.push('kolektivní smlouva a její smluvní strany, nebo údaj, že se žádná nevztahuje')
+  if (!filled(source.social_security_authority)) missing.push('orgán sociálního zabezpečení')
+  if (!['bank', 'cash'].includes(source.payment_method)) missing.push('způsob výplaty v osobní kartě')
+  if (source.kind === 'dpp' && (!isNumber(source.expected_weekly_hours) || source.expected_weekly_hours <= 0 ||
+      source.expected_weekly_hours > Math.min(40, source.dpp_max_hours || 40))) {
+    missing.push('předpokládaný počet hodin DPP týdně')
+  }
+  if (source.kind === 'hpp') {
+    if (!Object.hasOwn(scheduleDescriptions, source.work_pattern)) missing.push('způsob rozvržení pracovní doby')
+    if (source.work_pattern === 'irregular') {
+      const limit = /^(?:žádná|žádný|ne|bez kolektivní smlouvy)$/i.test(source.collective_agreement?.trim() || '') ? 26 : 52
+      if (!Number.isInteger(Number(source.averaging_weeks)) || source.averaging_weeks < 1 || source.averaging_weeks > limit) {
+        missing.push(`vyrovnávací období v rozsahu 1 až ${limit} týdnů`)
+      }
+    }
+  }
+  return missing
+}
+
+export function describeEmploymentInformation(source, code) {
+  const missing = missingEmploymentInformationFields(source)
+  if (missing.length) throw new Error('Doplňte: ' + missing.join(', '))
+  const contract = describeContractDraft(source, code)
+  const dpp = source.kind === 'dpp'
+  const section = dpp ? '§ 77a' : '§ 37'
+  const label = dpp ? 'Informace o podmínkách DPP' : 'Informace o obsahu pracovního poměru'
+  const job = [
+    `Druh sjednané práce je „${source.job_title}“. Místem výkonu práce je ${source.workplace}.`,
+    source.work_description?.trim(),
+    `Podmínky platí od ${contract.starts}. Pracovní vztah je sjednán ${contract.duration}.`,
+    !dpp && source.probation_until
+      ? `Zkušební doba je sjednaná do ${date(source.probation_until)}. Její podmínky, případné prodloužení a zrušení pracovního poměru ve zkušební době upravují § 35 a § 66 zákoníku práce.`
+      : null,
+  ].filter(Boolean)
+  const workTime = dpp ? [
+    `Předpokládaný rozsah pracovní doby je ${source.expected_weekly_hours} hodin týdně. Sjednané roční maximum činí ${source.dpp_max_hours} hodin a do zákonného limitu 300 hodin se počítá práce na všech DPP u OLMIKY podle § 75 zákoníku práce.`,
+    'Směny rozvrhuje zaměstnavatel písemně podle provozní potřeby a seznamuje s nimi zaměstnance alespoň 3 dny předem, pokud nebyla sjednána jiná doba (§ 74 odst. 2 zákoníku práce). Vyrovnávací období podle § 76 odst. 3 se vztahuje na DPČ.',
+  ] : [
+    `Týdenní pracovní doba tohoto úvazku činí ${source.weekly_hours} hodin a rozvrhuje se ${scheduleDescriptions[source.work_pattern]}.`,
+    source.work_pattern === 'irregular' ? `Vyrovnávací období trvá ${source.averaging_weeks} týdnů.` : null,
+    'Stanovená týdenní pracovní doba, rozvrh směn a seznámení s rozvrhem se řídí § 79 až 84 zákoníku práce. Rozsah a podmínky nařízené i dohodnuté práce přesčas stanoví § 93 zákoníku práce.',
+  ].filter(Boolean)
+  workTime.push('Přestávky v práci a případnou přiměřenou dobu na oddech a jídlo upravuje § 88 zákoníku práce. Minimální denní a týdenní odpočinek stanoví § 90 až 92 zákoníku práce.')
+  const pay = [
+    `${dpp ? 'Odměna z dohody' : 'Mzda'} sjednaná pro tento vztah činí ${contract.amount}. Splatnost a výplatu upravují ${dpp ? '§ 141, § 142 a § 144' : '§ 141 a § 142'} zákoníku práce. Pravidelný termín je ${source.payday_day}. den následujícího kalendářního měsíce, případně jeho poslední den u kratšího měsíce.`,
+    source.payment_method === 'bank'
+      ? 'Výplata probíhá bezhotovostně na účet určený zaměstnancem podle § 142 zákoníku práce.'
+      : 'Výplata probíhá v hotovosti na pracovišti v pracovní době, není-li dohodnuto jiné místo nebo jiná doba podle § 142 odst. 4 zákoníku práce.',
+  ]
+  const leave = []
+  if (dpp) {
+    leave.push('Při nepřetržitém trvání dohody alespoň 28 kalendářních dnů se pro nárok na dovolenou posuzuje také splnění alespoň čtyřnásobku fiktivní týdenní pracovní doby. Pro tento výpočet činí fiktivní týdenní pracovní doba 20 hodin (§ 77 odst. 8 a § 213 zákoníku práce).')
+  } else if (isNumber(source.vacation_hours) && source.vacation_hours >= 4 * source.weekly_hours) {
+    leave.push(`Evidovaná dovolená za celý rok při uvedeném úvazku činí ${source.vacation_hours} hodin. Délka skutečného nároku se stanoví podle započitatelné doby.`)
+  }
+  leave.push('Roční výměru v týdnech, určení nároku v hodinách a pravidla čerpání stanoví § 211 až 223 zákoníku práce.')
+  const ending = dpp
+    ? 'Pokud není sjednán jiný postup, lze právní vztah skončit písemnou dohodou ke sjednanému dni nebo písemnou výpovědí doručenou druhé straně. Výpovědní doba činí 15 dnů a začíná dnem doručení. Okamžité zrušení lze sjednat jen ze zákonných důvodů (§ 77 odst. 5 a 6 zákoníku práce).'
+    : 'Pracovní poměr se rozvazuje způsobem podle § 48 až 73a zákoníku práce. Výpověď vyžaduje písemnou formu a doručení. Běh, délku výpovědní doby a výjimky stanoví zejména § 50 a § 51 zákoníku práce.'
+  const collective = /^(?:žádná|žádný|ne|bez kolektivní smlouvy)$/i.test(source.collective_agreement.trim())
+    ? 'Na tento vztah se nevztahuje kolektivní smlouva.'
+    : `Kolektivní smlouva a její smluvní strany: ${source.collective_agreement.trim()}`
+  return {
+    ...contract, label, shortLabel: dpp ? 'DPP' : 'HPP',
+    subtitle: `Písemná informace zaměstnavatele podle ${section} zákoníku práce`,
+    intro: `Příloha k dokumentu ${code}. Podmínky jsou převzaty z evidovaného pracovního vztahu.`,
+    information: true,
+    sections: [
+      ['Práce, místo výkonu a trvání', job],
+      ['Pracovní doba, rozvrh a odpočinek', workTime],
+      [dpp ? 'Odměna, splatnost a výplata' : 'Mzda, splatnost a výplata', pay],
+      ['Dovolená', leave],
+      ['Skončení pracovního vztahu', [ending, source.notice_terms?.trim()].filter(Boolean)],
+      ['Odborný rozvoj, kolektivní smlouva a pojištění', [
+        source.development?.trim() || 'Odborný rozvoj, pokud jej zaměstnavatel zabezpečuje, se řídí § 227 až 235 zákoníku práce.',
+        collective,
+        `Orgán sociálního zabezpečení pro tento vztah: ${source.social_security_authority.trim()}. Pojistné se odvádí při splnění podmínek účasti na pojištění.`,
+      ]],
+    ],
+  }
+}
+
 export async function renderContractDraft(model, { PDFDocument, rgb, fontkit, fonts, logo, company }) {
   const doc = await PDFDocument.create()
   doc.registerFontkit(fontkit)
@@ -212,21 +302,21 @@ export async function renderContractDraft(model, { PDFDocument, rgb, fontkit, fo
   }
 
   newPage()
-  text(model.legal === '§ 34' ? 'HPP' : 'DPP', left, y, 10, bold, red)
+  text(model.shortLabel || (model.legal === '§ 34' ? 'HPP' : 'DPP'), left, y, 10, bold, red)
   y -= 28
   writeLines(model.label, { size: 26, font: bold })
-  writeLines(model.position, { size: 12, color: muted })
+  writeLines(model.subtitle || model.position, { size: 12, color: muted })
   y -= 15
-  cells([['DOKUMENT', model.code], ['VYDÁNÍ', '1.0'], ['ZAČÁTEK', model.starts]], neutral)
+  cells([[model.information ? 'SOUVISEJÍCÍ SMLOUVA' : 'DOKUMENT', model.code], ['VYDÁNÍ', model.edition || '1.0'], ['ZAČÁTEK', model.starts]], neutral)
   text('SMLUVNÍ STRANY', left, y, 9, bold, red)
   y -= 10
   party('ZAMĚSTNAVATEL', company.name, [company.registeredAddress, 'IČO ' + company.ico, 'Krajský soud v Brně, oddíl C, vložka 90740'])
-  party('ZAMĚSTNANEC', model.name, ['Datum narození ' + model.birthDate, model.address])
+  party('ZAMĚSTNANEC', model.name, model.information ? [model.position] : ['Datum narození ' + model.birthDate, model.address])
   y -= 18
   text('SJEDNANÉ PODMÍNKY', left, y, 9, bold, red)
   y -= 9
   cells([['HRUBÁ ODMĚNA', model.amount], ['DOBA TRVÁNÍ', model.duration]], rosy)
-  writeLines(`Zaměstnavatel a zaměstnanec uzavírají tento dokument podle ${model.legal} zákoníku práce.`)
+  writeLines(model.intro || `Zaměstnavatel a zaměstnanec uzavírají tento dokument podle ${model.legal} zákoníku práce.`)
   y -= 13
 
   for (const [index, [heading, paragraphs]] of model.sections.entries()) {
@@ -243,18 +333,20 @@ export async function renderContractDraft(model, { PDFDocument, rgb, fontkit, fo
     y -= 9
   }
 
-  room(82)
-  y -= 35
-  rule(left, left + 205, y, muted)
-  rule(right - 205, right, y, muted)
-  text('Za zaměstnavatele', left, y - 15, 9, regular, muted)
-  text('Zaměstnanec', right - 205, y - 15, 9, regular, muted)
+  if (!model.information) {
+    room(82)
+    y -= 35
+    rule(left, left + 205, y, muted)
+    rule(right - 205, right, y, muted)
+    text('Za zaměstnavatele', left, y - 15, 9, regular, muted)
+    text('Zaměstnanec', right - 205, y - 15, 9, regular, muted)
+  }
 
   const pages = doc.getPages()
   for (const [index, target] of pages.entries()) {
     page = target
     rule(left, right, 45)
-    text(`${company.name}  ·  ${model.code}  ·  vydání 1.0`, left, 30, 8.5, regular, muted)
+    text(`${company.name}  ·  ${model.code}  ·  vydání ${model.edition || '1.0'}`, left, 30, 8.5, regular, muted)
     const count = `${index + 1} / ${pages.length}`
     text(count, right - regular.widthOfTextAtSize(count, 8.5), 30, 8.5, regular, muted)
   }

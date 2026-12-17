@@ -1,7 +1,10 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1'
-import { describeContractDraft, draftTypes, missingContractDraftFields, renderContractDraft } from './contract-draft.mjs'
+import {
+  describeContractDraft, describeEmploymentInformation, draftTypes, missingContractDraftFields,
+  missingEmploymentInformationFields, renderContractDraft,
+} from './contract-draft.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -195,12 +198,20 @@ async function buildEmploymentDocument(admin: ReturnType<typeof createClient>, b
   return await insertDocument(admin, { employee_id: body.employee_id, contract_id: contract.id, document_type: body.document_type, title: body.title || `${title} - ${employeeName(employee)}`, version_no: contract.version_no, lifecycle_state: 'prepared', effective_from: body.effective_from || contract.valid_from, effective_to: contract.valid_to, template_code: `OLVEND-${body.document_type}`, template_version: '2027.1', generated_data: { contract_snapshot: contract, employer: COMPANY } }, bytes, fileName)
 }
 
+const informationTemplate = 'olmika_employment_info_v1'
+const draftDocuments = [
+  { kind: 'contract', template: 'olmika_contract_v1', snapshot: 'payroll_contract_draft_snapshot',
+    fields: missingContractDraftFields, describe: describeContractDraft },
+  { kind: 'information', template: informationTemplate, snapshot: 'payroll_employment_information_snapshot',
+    fields: missingEmploymentInformationFields, describe: describeEmploymentInformation },
+]
+
 async function prepareContractDrafts(admin: ReturnType<typeof createClient>, actor: any, body: any) {
   let query = admin.from('payroll_employment_contracts').select('id')
     .eq('employee_id', body.employee_id).eq('generate_contract_draft', true)
     .eq('current_version', true).is('parent_contract_id', null)
     .in('employment_kind', ['hpp', 'dpp']).in('record_state', ['draft', 'locked'])
-    .is('signed_on', null).neq('status', 'ended')
+    .neq('status', 'ended')
   if (body.contract_id) query = query.eq('id', body.contract_id)
   const { data: contracts, error: contractsError } = await query
   if (contractsError) throw new Error(contractsError.message)
@@ -216,65 +227,83 @@ async function prepareContractDrafts(admin: ReturnType<typeof createClient>, act
 
   const results = []
   for (const { id } of contracts || []) {
-    const { data: snapshot, error: sourceError } = await admin.rpc('payroll_contract_draft_snapshot', { p_contract_id: id })
-    if (sourceError) throw new Error(sourceError.message)
-    if (!snapshot) continue
-    const { source, fingerprint } = snapshot
-    const type = draftTypes[source.kind as keyof typeof draftTypes].documentType
-    const { data: documents, error: documentsError } = await admin.from('payroll_employee_documents')
-      .select('id,template_code,generated_data,lifecycle_state,created_at')
-      .eq('contract_id', id).eq('document_type', type).in('lifecycle_state', ['draft','prepared','sent_for_signature','signed'])
-    if (documentsError) throw new Error(documentsError.message)
-    if (documents?.some((d) => d.template_code !== 'olmika_contract_v1' || ['sent_for_signature','signed'].includes(d.lifecycle_state))) {
-      results.push({ contract_id: id, status: 'existing' })
-      continue
+    for (const draft of draftDocuments) {
+      const result = await prepareEmploymentDraft(admin, actor, id, draft, getAssets)
+      if (result) results.push({ contract_id: id, kind: draft.kind, ...result })
     }
-    const missing = missingContractDraftFields(source)
-    if (missing.length) {
-      results.push({ contract_id: id, status: 'incomplete', missing })
-      continue
-    }
-    const previous = documents?.find((d) => d.generated_data?.source_fingerprint === fingerprint)
-    if (previous) {
-      results.push({ contract_id: id, status: 'unchanged', document_id: previous.id })
-      continue
-    }
-    const { data: code, error: codeError } = await admin.rpc('payroll_reserve_contract_document_number', { p_contract_id: id })
-    if (codeError) throw new Error(codeError.message)
-    const model = describeContractDraft(source, code)
-    const bytes = await renderContractDraft(model, { PDFDocument, rgb, fontkit, ...await getAssets(), company: COMPANY })
-    let document
-    try {
-      document = await insertDocument(admin, {
-        employee_id: source.employee_id, contract_id: id, document_type: type,
-        title: `${code} · ${model.label} · vydání 1.0`, version_no: 1,
-        lifecycle_state: 'draft', effective_from: source.valid_from, effective_to: source.valid_to,
-        template_code: 'olmika_contract_v1', template_version: '1.0',
-        generated_data: { source_fingerprint: fingerprint }, updated_by: actor.id,
-      }, `${code}_${cleanName(model.label)}_${cleanName(model.name)}_v1.0.pdf`)
-    } catch (error) {
-      if ((error as { code?: string }).code !== '23505') throw error
-      const { data: raced, error: raceError } = await admin.from('payroll_employee_documents')
-        .select('id').eq('contract_id', id).eq('template_code', 'olmika_contract_v1')
-        .eq('generated_data->>source_fingerprint', fingerprint)
-        .in('lifecycle_state', ['draft','prepared','sent_for_signature','signed']).maybeSingle()
-      if (raceError || !raced) throw error
-      results.push({ contract_id: id, status: 'unchanged', document_id: raced.id })
-      continue
-    }
-    const { error: supersedeError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'superseded' })
-      .eq('contract_id', id).eq('template_code', 'olmika_contract_v1')
-      .in('lifecycle_state', ['draft','prepared']).lt('created_at', document.created_at)
-    if (supersedeError) console.error('Could not supersede an earlier contract draft', supersedeError.code)
-    results.push({ contract_id: id, status: 'generated', document_id: document.id })
   }
   return { results }
+}
+
+async function prepareEmploymentDraft(
+  admin: ReturnType<typeof createClient>, actor: any, id: string, draft: typeof draftDocuments[number],
+  getAssets: () => Promise<{ fonts: Awaited<ReturnType<typeof loadFonts>>, logo: Uint8Array }>,
+) {
+  const { data: snapshot, error: sourceError } = await admin.rpc(draft.snapshot, { p_contract_id: id })
+  if (sourceError) throw new Error(sourceError.message)
+  if (!snapshot) return null
+  const { source, fingerprint } = snapshot
+  const information = draft.kind === 'information'
+  const type = information ? 'other' : draftTypes[source.kind as keyof typeof draftTypes].documentType
+  let query = admin.from('payroll_employee_documents')
+    .select('id,template_code,generated_data,lifecycle_state,created_at,version_no,note')
+    .eq('contract_id', id).eq('document_type', type)
+  query = information ? query.eq('template_code', draft.template) : query.in('lifecycle_state', ['draft','prepared','sent_for_signature','signed'])
+  const { data: documents, error: documentsError } = await query
+  if (documentsError) throw new Error(documentsError.message)
+  if (!information && documents?.some((d) => d.template_code !== draft.template || ['sent_for_signature','signed'].includes(d.lifecycle_state))) {
+    return { status: 'existing' }
+  }
+  const active = documents?.filter((d) => ['draft','prepared'].includes(d.lifecycle_state)) || []
+  const missing = draft.fields(source)
+  if (missing.length) {
+    if (information && active.length) {
+      const { error } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'superseded' })
+        .in('id', active.map((d) => d.id)).in('lifecycle_state', ['draft','prepared'])
+      if (error) throw new Error(error.message)
+    }
+    return { status: 'incomplete', missing }
+  }
+  const previous = active.find((d) => d.generated_data?.source_fingerprint === fingerprint)
+  if (previous) return { status: 'unchanged', document_id: previous.id }
+  const { data: code, error: codeError } = await admin.rpc('payroll_reserve_contract_document_number', { p_contract_id: id })
+  if (codeError) throw new Error(codeError.message)
+  const model = draft.describe(source, code)
+  const version = information ? Math.max(0, ...(documents || []).filter((d) => d.note).map((d) => d.version_no)) + 1 : 1
+  const edition = `${version}.0`
+  const bytes = await renderContractDraft({ ...model, edition }, { PDFDocument, rgb, fontkit, ...await getAssets(), company: COMPANY })
+  let document
+  try {
+    document = await insertDocument(admin, {
+      employee_id: source.employee_id, contract_id: id, document_type: type,
+      title: `${code} · ${model.label} · vydání ${edition}`, version_no: version,
+      lifecycle_state: 'draft', effective_from: source.valid_from, effective_to: source.valid_to,
+      template_code: draft.template, template_version: '1.0',
+      generated_data: { source_fingerprint: fingerprint }, updated_by: actor.id,
+    }, `${code}_${cleanName(model.label)}_${cleanName(model.name)}_v${edition}.pdf`)
+  } catch (error) {
+    if ((error as { code?: string }).code !== '23505') throw error
+    const { data: raced, error: raceError } = await admin.from('payroll_employee_documents')
+      .select('id').eq('contract_id', id).eq('template_code', draft.template)
+      .eq('generated_data->>source_fingerprint', fingerprint)
+      .in('lifecycle_state', ['draft','prepared','sent_for_signature','signed']).maybeSingle()
+    if (raceError || !raced) throw error
+    return { status: 'unchanged', document_id: raced.id }
+  }
+  const { error: supersedeError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'superseded' })
+    .eq('contract_id', id).eq('template_code', draft.template)
+    .in('lifecycle_state', ['draft','prepared']).lt('created_at', document.created_at)
+  if (supersedeError) console.error('Could not supersede an earlier employment draft', supersedeError.code)
+  return { status: 'generated', document_id: document.id }
 }
 
 async function prepareSigningRequest(admin: ReturnType<typeof createClient>, actor: any, body: any) {
   if (!actor.can_manage_payroll) throw new Error('Přístup k přípravě podpisu byl odepřen.')
   const { data: document, error: documentError } = await admin.from('payroll_employee_documents').select('*').eq('id', body.document_id).single()
   if (documentError || !document) throw new Error(documentError?.message || 'Dokument nebyl nalezen.')
+  if (document.template_code === informationTemplate) {
+    throw new Error('Zkontrolovanou písemnou informaci zaměstnanci samostatně předejte.')
+  }
   if (document.document_type === 'amendment' || /^HPP_.*Dodatek_02_/i.test(document.file_name || '')) {
     throw new Error('Tento dodatek vystavte se samostatnými rolemi zaměstnance a zástupců OLMIKA.')
   }
@@ -634,7 +663,7 @@ async function roleSigningOptions(admin: ReturnType<typeof createClient>, actor:
 async function prepareRoleSigning(admin: ReturnType<typeof createClient>, actor: any, body: any) {
   if (!actor.can_manage_payroll) throw new Error('Přístup k přípravě podpisu byl odepřen.')
   const { data: document, error } = await admin.from('payroll_employee_documents')
-    .select('id,employee_id,contract_id,document_type,effective_from,title,storage_bucket,storage_path').eq('id', body.document_id).single()
+    .select('id,employee_id,contract_id,document_type,template_code,effective_from,title,storage_bucket,storage_path').eq('id', body.document_id).single()
   if (error || document.storage_bucket !== 'payroll-employee-documents' || !document.storage_path) {
     throw new Error('Zdroj dokumentu nebyl nalezen.')
   }
@@ -642,6 +671,7 @@ async function prepareRoleSigning(admin: ReturnType<typeof createClient>, actor:
   if (fileError || !file) throw new Error('PDF dokumentu nebylo možné načíst.')
   const bytes = new Uint8Array(await file.arrayBuffer())
   await PDFDocument.load(bytes, { updateMetadata: false })
+  if (document.template_code === informationTemplate) throw new Error('Písemná informace se neposílá k podpisu smlouvy.')
   const isNewContract = ['employment_contract', 'dpp'].includes(document.document_type)
   if (isNewContract && body.approval_reference && body.approval_confirmed !== true) {
     throw new Error('Potvrďte, že zápis valné hromady schvaluje tuto verzi dokumentu.')
