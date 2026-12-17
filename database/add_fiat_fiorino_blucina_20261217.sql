@@ -104,6 +104,48 @@ begin
       'Sklad vozidla · výchozí umístění BLUČINA · založeno 17. 12. 2026.'
     );
   end if;
+
+  -- Vozidlo zatím nemá GPS. Pro mapu flotily proto udržujeme pouze ruční,
+  -- výslovně offline parkovací bod na souřadnicích skladu Blučina.
+  insert into public.vehicle_live_positions (
+    mojio_vehicle_id,
+    vehicle_name,
+    is_online,
+    is_parked,
+    latitude,
+    longitude,
+    address,
+    issue_count,
+    diagnostic_codes,
+    source_updated_at,
+    ingested_at,
+    vehicle_id
+  ) values (
+    'manual:vehicle:' || v_vehicle_id,
+    'Fiat Fiorino',
+    false,
+    true,
+    49.0531848,
+    16.6270199,
+    'Blučina 627 · ruční poloha · bez GPS',
+    0,
+    '[]'::jsonb,
+    now(),
+    now(),
+    v_vehicle_id
+  )
+  on conflict (mojio_vehicle_id) do update set
+    vehicle_name = excluded.vehicle_name,
+    is_online = false,
+    is_parked = true,
+    latitude = excluded.latitude,
+    longitude = excluded.longitude,
+    address = excluded.address,
+    issue_count = 0,
+    diagnostic_codes = '[]'::jsonb,
+    source_updated_at = now(),
+    ingested_at = now(),
+    vehicle_id = excluded.vehicle_id;
 end;
 $$;
 
