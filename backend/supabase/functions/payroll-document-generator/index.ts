@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1'
+import { describeContractDraft, draftTypes, missingContractDraftFields, renderContractDraft } from './contract-draft.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -97,7 +98,10 @@ async function insertDocument(admin: ReturnType<typeof createClient>, payload: R
   const { data, error } = await admin.from('payroll_employee_documents').insert({
     ...payload, storage_bucket: 'payroll-employee-documents', storage_path: path, mime_type: 'application/pdf', file_name: fileName, file_sha256: digest,
   }).select().single()
-  if (error) { await admin.storage.from('payroll-employee-documents').remove([path]); throw new Error(error.message) }
+  if (error) {
+    await admin.storage.from('payroll-employee-documents').remove([path])
+    throw Object.assign(new Error(error.message), { code: error.code })
+  }
   return data
 }
 
@@ -167,6 +171,9 @@ async function buildEmploymentDocument(admin: ReturnType<typeof createClient>, b
   ])
   if (employeeError || profileError || contractError) throw new Error(employeeError?.message || profileError?.message || contractError?.message)
   if (contract.record_state !== 'locked') throw new Error('Dokument lze vytvářet pouze z uzamčeného pracovního vztahu.')
+  if (contract.generate_contract_draft && draftTypes[contract.employment_kind as keyof typeof draftTypes]?.documentType === body.document_type) {
+    throw new Error('Pro tento úvazek použijte automaticky připravený návrh v Dokumentech.')
+  }
   const typeNames: Record<string, string> = { employment_contract: 'PRACOVNÍ SMLOUVA', dpp: 'DOHODA O PROVEDENÍ PRÁCE', dpc: 'DOHODA O PRACOVNÍ ČINNOSTI', amendment: 'DODATEK K PRACOVNÍMU VZTAHU', wage_notice: 'MZDOVÝ VÝMĚR', termination: 'DOHODA O UKONČENÍ PRACOVNÍHO VZTAHU' }
   const title = typeNames[body.document_type] || 'PERSONÁLNÍ DOKUMENT'
   const doc = await PDFDocument.create(); doc.registerFontkit(fontkit); const fonts = await loadFonts(); const regular = await doc.embedFont(fonts.regular, { subset: true }); const bold = await doc.embedFont(fonts.bold, { subset: true })
@@ -186,6 +193,82 @@ async function buildEmploymentDocument(admin: ReturnType<typeof createClient>, b
   doc.setTitle(`${title} - ${employeeName(employee)}`); doc.setAuthor(COMPANY.name); doc.setSubject(`Pracovní vztah ${contract.id}`)
   const bytes = await doc.save({ useObjectStreams: false }); const fileName = `${cleanName(title)}-${cleanName(employeeName(employee))}-v${contract.version_no}.pdf`
   return await insertDocument(admin, { employee_id: body.employee_id, contract_id: contract.id, document_type: body.document_type, title: body.title || `${title} - ${employeeName(employee)}`, version_no: contract.version_no, lifecycle_state: 'prepared', effective_from: body.effective_from || contract.valid_from, effective_to: contract.valid_to, template_code: `OLVEND-${body.document_type}`, template_version: '2027.1', generated_data: { contract_snapshot: contract, employer: COMPANY } }, bytes, fileName)
+}
+
+async function prepareContractDrafts(admin: ReturnType<typeof createClient>, actor: any, body: any) {
+  let query = admin.from('payroll_employment_contracts').select('id')
+    .eq('employee_id', body.employee_id).eq('generate_contract_draft', true)
+    .eq('current_version', true).is('parent_contract_id', null)
+    .in('employment_kind', ['hpp', 'dpp']).in('record_state', ['draft', 'locked'])
+    .is('signed_on', null).neq('status', 'ended')
+  if (body.contract_id) query = query.eq('id', body.contract_id)
+  const { data: contracts, error: contractsError } = await query
+  if (contractsError) throw new Error(contractsError.message)
+
+  let assets: Promise<{ fonts: Awaited<ReturnType<typeof loadFonts>>, logo: Uint8Array }> | undefined
+  const getAssets = () => assets ??= Promise.all([
+    loadFonts(),
+    fetch(`${APP_URL}/assets/olmika-payroll-logo.png`).then(async (response) => {
+      if (!response.ok) throw new Error('Logo OLMIKA pro personální PDF se nepodařilo načíst.')
+      return new Uint8Array(await response.arrayBuffer())
+    }),
+  ]).then(([fonts, logo]) => ({ fonts, logo }))
+
+  const results = []
+  for (const { id } of contracts || []) {
+    const { data: snapshot, error: sourceError } = await admin.rpc('payroll_contract_draft_snapshot', { p_contract_id: id })
+    if (sourceError) throw new Error(sourceError.message)
+    if (!snapshot) continue
+    const { source, fingerprint } = snapshot
+    const type = draftTypes[source.kind as keyof typeof draftTypes].documentType
+    const { data: documents, error: documentsError } = await admin.from('payroll_employee_documents')
+      .select('id,template_code,generated_data,lifecycle_state,created_at')
+      .eq('contract_id', id).eq('document_type', type).in('lifecycle_state', ['draft','prepared','sent_for_signature','signed'])
+    if (documentsError) throw new Error(documentsError.message)
+    if (documents?.some((d) => d.template_code !== 'olmika_contract_v1' || ['sent_for_signature','signed'].includes(d.lifecycle_state))) {
+      results.push({ contract_id: id, status: 'existing' })
+      continue
+    }
+    const missing = missingContractDraftFields(source)
+    if (missing.length) {
+      results.push({ contract_id: id, status: 'incomplete', missing })
+      continue
+    }
+    const previous = documents?.find((d) => d.generated_data?.source_fingerprint === fingerprint)
+    if (previous) {
+      results.push({ contract_id: id, status: 'unchanged', document_id: previous.id })
+      continue
+    }
+    const { data: code, error: codeError } = await admin.rpc('payroll_reserve_contract_document_number', { p_contract_id: id })
+    if (codeError) throw new Error(codeError.message)
+    const model = describeContractDraft(source, code)
+    const bytes = await renderContractDraft(model, { PDFDocument, rgb, fontkit, ...await getAssets(), company: COMPANY })
+    let document
+    try {
+      document = await insertDocument(admin, {
+        employee_id: source.employee_id, contract_id: id, document_type: type,
+        title: `${code} · ${model.label} · vydání 1.0`, version_no: 1,
+        lifecycle_state: 'draft', effective_from: source.valid_from, effective_to: source.valid_to,
+        template_code: 'olmika_contract_v1', template_version: '1.0',
+        generated_data: { source_fingerprint: fingerprint }, updated_by: actor.id,
+      }, `${code}_${cleanName(model.label)}_${cleanName(model.name)}_v1.0.pdf`)
+    } catch (error) {
+      if ((error as { code?: string }).code !== '23505') throw error
+      const { data: raced, error: raceError } = await admin.from('payroll_employee_documents')
+        .select('id').eq('contract_id', id).eq('template_code', 'olmika_contract_v1')
+        .eq('generated_data->>source_fingerprint', fingerprint)
+        .in('lifecycle_state', ['draft','prepared','sent_for_signature','signed']).maybeSingle()
+      if (raceError || !raced) throw error
+      results.push({ contract_id: id, status: 'unchanged', document_id: raced.id })
+      continue
+    }
+    const { error: supersedeError } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'superseded' })
+      .eq('contract_id', id).eq('template_code', 'olmika_contract_v1')
+      .in('lifecycle_state', ['draft','prepared']).lt('created_at', document.created_at)
+    if (supersedeError) console.error('Could not supersede an earlier contract draft', supersedeError.code)
+    results.push({ contract_id: id, status: 'generated', document_id: document.id })
+  }
+  return { results }
 }
 
 async function prepareSigningRequest(admin: ReturnType<typeof createClient>, actor: any, body: any) {
@@ -581,6 +664,10 @@ Deno.serve(async (req) => {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
     const actor = await actorFor(req, admin); if (!actor) return json({ error: 'Přístup odepřen.' }, 403)
     const body = await req.json()
+    if (body.action === 'prepare_contract_drafts') {
+      if (!actor.can_manage_payroll) return json({ error: 'Přístup k mzdovým dokumentům byl odepřen.' }, 403)
+      return json(await prepareContractDrafts(admin, actor, body))
+    }
     if (body.action === 'role_signing_options') return json(await roleSigningOptions(admin, actor, String(body.document_id)))
     if (body.action === 'prepare_role_signing') return json(await prepareRoleSigning(admin, actor, body))
     if (body.action === 'list_role_signing') return json({ steps: await listRoleSigning(admin, actor) })
