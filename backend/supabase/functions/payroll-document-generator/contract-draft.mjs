@@ -48,6 +48,12 @@ export function missingContractDraftFields(source) {
 }
 
 const countryNames = new Intl.DisplayNames(['cs'], { type: 'region' })
+function countryLabel(value) {
+  const code = value.trim().toUpperCase()
+  if (code === 'CZ' || code === 'CZE') return 'Česká republika'
+  return /^(?:[A-Z]{2}|[0-9]{3})$/.test(code) ? countryNames.of(code) : value.trim()
+}
+
 const date = (value) => new Date(value + 'T12:00:00Z').toLocaleDateString('cs-CZ', { timeZone: 'UTC' })
 const currency = new Intl.NumberFormat('cs-CZ', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
 const monthPay = { monthly: 'měsíčně', hourly: 'za odpracovanou hodinu', task: 'za dokončení sjednaného úkolu' }
@@ -90,7 +96,7 @@ export function describeContractDraft(source, code) {
   ].filter(Boolean)
   return {
     ...type, code, name: source.name, position: source.job_title, starts, duration, amount,
-    address: `${source.street}, ${source.postal_code} ${source.city}, ${countryNames.of(source.country_code)}`,
+    address: `${source.street}, ${source.postal_code} ${source.city}, ${countryLabel(source.country_code)}`,
     birthDate: date(source.birth_date),
     sections: [
       [isDpp ? 'Sjednaná práce a místo výkonu' : 'Druh práce, nástup a místo výkonu', work],
