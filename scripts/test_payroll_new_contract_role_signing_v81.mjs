@@ -13,7 +13,7 @@ await db.exec(`
   create role anon; create role authenticated; create role service_role;
   create table employees(id uuid primary key, role text, permissions jsonb, active boolean, auth_user_id uuid, email text);
   create table approval_authorities_v71(employee_id uuid, authority_role text, active_from date, active_to date);
-  create table approval_cases_v71(id uuid, case_number bigint, title text, case_type text, policy_code text,
+  create table approval_cases_v71(id uuid primary key, case_number bigint, title text, case_type text, policy_code text,
     state text, completed_at timestamptz, subject_employee_id uuid);
   create table approval_case_documents_v71(id uuid, case_id uuid, document_kind text, sha256 text, mime_type text, locked_at timestamptz);
   create table approval_steps_v71(case_id uuid, document_id uuid, status text, document_sha256_at_action text,
@@ -110,5 +110,82 @@ const amendmentRequest = (await db.query(prepare, prepareParams(uuid(31), uuid(3
 const amendmentSteps = (await db.query('select signer_role,employee_id from payroll_signature_steps where request_id=$1', [amendmentRequest])).rows
 assert.deepEqual(Object.fromEntries(amendmentSteps.map(step => [step.signer_role, step.employee_id])),
   { employee: chair, employer_chair: chair, employer_director: otherDirector })
+// A signed meeting record can be attached without altering its original case type.
+await db.exec(`
+  alter table approval_cases_v71 add column metadata jsonb;
+  alter table approval_steps_v71 add column id uuid default gen_random_uuid();
+  alter table approval_steps_v71 add column step_kind text;
+  alter table approval_steps_v71 add column signature_evidence_id uuid;
+  alter table payroll_employee_documents add column effective_to date;
+  create table approval_signature_evidence_v72(id uuid primary key default gen_random_uuid(), case_id uuid,
+    step_id uuid, document_id uuid, employee_id uuid, document_sha256 text, used_at timestamptz, revoked_at timestamptz);
+`)
+await db.exec(await readFile(new URL('../database/payroll_signed_minutes_release_v86.sql', import.meta.url), 'utf8'))
+const minutes = uuid(40), minutesSource = uuid(41), minutesSigned = uuid(42)
+const ending = uuid(43), originalContract = uuid(44), renewal = uuid(45), renewedContract = uuid(46)
+const approvalSha = 'f'.repeat(64), renewalSha = '1'.repeat(64)
+await db.exec(`
+  insert into approval_cases_v71 values ('${minutes}',43,'Podepsaný zápis','other','expense_tier_1',
+    'completed',now(),null,jsonb_build_object('signed_bundle_document_id','${minutesSigned}'));
+  insert into approval_case_documents_v71 values
+    ('${minutesSource}','${minutes}','primary','${meetingHash}','application/pdf',now()),
+    ('${minutesSigned}','${minutes}','signed_bundle','${approvalSha}','application/pdf',now());
+  insert into approval_steps_v71(case_id,document_id,status,document_sha256_at_action,
+    assigned_employee_id,acted_by_employee_id,acted_at,step_kind)
+  values ('${minutes}','${minutesSource}','signed','${meetingHash}','${chair}','${chair}',now(),'sign'),
+    ('${minutes}','${minutesSource}','signed','${meetingHash}','${otherDirector}','${otherDirector}',now(),'sign');
+  with inserted as (
+    insert into approval_signature_evidence_v72(case_id,step_id,document_id,employee_id,document_sha256,used_at)
+    select case_id,id,document_id,assigned_employee_id,document_sha256_at_action,now()
+    from approval_steps_v71 where case_id='${minutes}' returning *
+  )
+  update approval_steps_v71 s set signature_evidence_id=i.id from inserted i where s.id=i.step_id;
+`)
+await addDocument({ contract: originalContract, document: ending, person: employee, kind: 'dpp', type: 'termination' })
+await addDocument({ contract: renewedContract, document: renewal, person: employee, kind: 'dpp', type: 'dpp' })
+await db.exec(`
+  update payroll_employee_documents set effective_from=null,effective_to='2026-12-31' where id='${ending}';
+  update payroll_employee_documents set file_sha256='${renewalSha}' where id='${renewal}';
+  insert into payroll_minutes_signature_releases(document_id,case_id,minutes_sha256,signed_pdf_sha256,source_sha256,
+    appendix,director_employee_id,prerequisite_document_id,confirmed_by)
+  values ('${ending}','${minutes}','${meetingHash}','${approvalSha}','${sha}','B8','${otherDirector}',null,'${chair}'),
+    ('${renewal}','${minutes}','${meetingHash}','${approvalSha}','${renewalSha}','B9','${otherDirector}','${ending}','${chair}');
+`)
+const endParams = prepareParams(ending, originalContract, otherDirector, minutes).with(6, '2026-12-31')
+const renewParams = prepareParams(renewal, renewedContract, otherDirector, minutes).with(5, renewalSha)
+await assert.rejects(() => db.query(prepare, renewParams), /Nejdřív musí být podepsána/)
+await assert.rejects(() => db.query(prepare, endParams.with(3, employee)), /neodpovídají schválené příloze/)
+await db.exec(`update approval_signature_evidence_v72 set revoked_at=now() where case_id='${minutes}' and employee_id='${chair}'`)
+await assert.rejects(() => db.query(prepare, endParams), /neodpovídají schválené příloze/)
+await db.exec(`update approval_signature_evidence_v72 set revoked_at=null where case_id='${minutes}'`)
+await db.exec(`
+  update employees set email='member@olmika.cz' where id='${employee}';
+  update payroll_employee_profiles set personal_email='member@olmika.cz' where employee_id='${employee}';
+`)
+await assert.rejects(() => db.query(prepare, endParams), /soukromou adresu/)
+await db.exec(`
+  update employees set email='member@gmail.com' where id='${employee}';
+  update payroll_employee_profiles set personal_email='member@gmail.com' where employee_id='${employee}';
+`)
+const endRequest = (await db.query(prepare, endParams)).rows[0].id
+const endSteps = (await db.query('select * from payroll_signature_steps where request_id=$1', [endRequest])).rows
+assert.equal(endSteps.length, 3)
+await db.query('update payroll_signature_steps set opened_at=now() where request_id=$1', [endRequest])
+const finishEnding = () => db.query('select payroll_finalize_role_signing($1,$2,$3,$4) as completed',
+  [endRequest, `${employee}/${endRequest}-signed.pdf`, approvalSha, 'signed.pdf'])
+for (const [index, step] of endSteps.entries()) {
+  await db.query('select payroll_accept_role_signature($1,$2,$3,$4,$5)',
+    [step.id, step.employee_id, sha, 'x'.repeat(660), JSON.stringify({ signature_sha256: String(index).repeat(64) })])
+  assert.equal((await db.query('select count(*)::int as total from payroll_signing_requests where document_id=$1', [renewal])).rows[0].total, 0)
+}
+assert.equal((await finishEnding()).rows[0].completed, true)
+assert.equal((await finishEnding()).rows[0].completed, false)
+const renewalRequests = (await db.query('select status,evidence from payroll_signing_requests where document_id=$1', [renewal])).rows
+assert.equal(renewalRequests.length, 1)
+assert.equal(renewalRequests[0].status, 'sent')
+assert.equal(renewalRequests[0].evidence.approval_appendix, 'B9')
+assert.equal(renewalRequests[0].evidence.source_sha256, renewalSha)
+assert.deepEqual((await db.query('select document_type,lifecycle_state from payroll_employee_documents where id=$1', [ending])).rows[0],
+  { document_type: 'termination', lifecycle_state: 'signed' })
 await db.close()
 console.log('HPP a DPP: kontrola spisu valné hromady, tři podpisy, uzamčení PDF a kompatibilita dodatku prošly.')
