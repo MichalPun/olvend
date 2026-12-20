@@ -63,6 +63,9 @@ async function sendSignedCopy(request: any, document: any, signedBytes: Uint8Arr
   if (!resendApiKey || !emailFrom) throw new Error('Na serveru chybí konfigurace e-mailové služby.')
   if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error('V žádosti chybí platný soukromý e-mail zaměstnance.')
   const fileName = cleanName(String(document.file_name || document.title || 'podepsany-dokument').replace(/\.pdf$/i, '')) + '-podepsano.pdf'
+  const withdrawalNotice = document.document_type === 'termination'
+    ? ''
+    : ' Do 7 dnů ode dne jeho doručení můžete od dokumentu písemně odstoupit, pokud jste ještě nezačal(a) plnit.'
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -74,7 +77,7 @@ async function sendSignedCopy(request: any, document: any, signedBytes: Uint8Arr
       from: emailFrom,
       to: [email],
       subject: `Podepsané vyhotovení: ${document.title}`,
-      html: `<p>Dobrý den,</p><p>v příloze zasíláme konečné podepsané vyhotovení dokumentu <strong>${htmlEscape(document.title)}</strong>, který jste elektronicky uzavřel(a) v zaměstnaneckém portálu OLVEND.</p><p>Dokument si prosím uschovejte. Do 7 dnů ode dne jeho doručení můžete od dokumentu písemně odstoupit, pokud jste ještě nezačal(a) plnit.</p><p>S pozdravem<br>${htmlEscape(COMPANY.name)}</p>`,
+      html: `<p>Dobrý den,</p><p>v příloze zasíláme konečné podepsané vyhotovení dokumentu <strong>${htmlEscape(document.title)}</strong>, který jste elektronicky uzavřel(a) v zaměstnaneckém portálu OLVEND.</p><p>Dokument si prosím uschovejte.${withdrawalNotice}</p><p>S pozdravem<br>${htmlEscape(COMPANY.name)}</p>`,
       attachments: [{ filename: fileName, content: bytesToBase64(signedBytes), content_type: 'application/pdf' }],
     }),
   })
@@ -495,7 +498,7 @@ function payrollRoleConsent(step: any, request: any) {
   const role = payrollRoleLabels[step.signer_role]
   const base = `Dokument jsem otevřel(a), přečetl(a) a souhlasím s jeho obsahem. Podepisuji jej ${role[0].toLowerCase() + role.slice(1)}.`
   return step.signer_role === 'employee'
-    ? `${base} Pro zaslání vyhotovení potvrzuji svou soukromou elektronickou adresu ${request.delivery_email}.`
+    ? `${base} Pro zaslání vyhotovení tímto písemně sděluji svou soukromou elektronickou adresu, která není v dispozici zaměstnavatele ${request.delivery_email}.`
     : base
 }
 
