@@ -1,5 +1,13 @@
 begin;
 
+-- The existing mobile finalizer records this method after all three signatures.
+alter table public.payroll_employee_documents
+  drop constraint if exists payroll_employee_documents_signature_method_check,
+  add constraint payroll_employee_documents_signature_method_check
+    check (signature_method is null or signature_method in (
+      'paper_upload','portal_confirmation','qualified_electronic','external','drawn_signature_authenticated_portal'
+    ));
+
 -- Keep the signed approval case intact. Bind each reviewed PDF to its actual
 -- appendix and to both versions of the minutes covered by the audit trail.
 create table public.payroll_minutes_signature_releases (
