@@ -471,16 +471,61 @@ async function saveChild() {
   await load()
 }
 
+function signedCopyDelivery(request) {
+  if (request?.document_regime !== 'contract_conclusion' || request.status !== 'signed') return null
+  const delivery = request.evidence?.delivery || {}
+  if (request.delivery_status === 'failed') return { label: 'Odeslání e-mailu se nezdařilo', tone: 'waiting' }
+  if (request.delivery_status === 'pending') return { label: 'Čeká na odeslání kopie', tone: 'waiting' }
+  if (request.delivery_status !== 'sent') return null
+  if (request.delivery_provider_id === 'manual-confirmation') return { label: 'Ruční odeslání evidováno', tone: 'waiting' }
+  const events = {
+    delivered: ['Doručeno na poštovní server příjemce', 'signed'],
+    opened: ['Doručeno · Resend zaznamenal otevření', 'signed'],
+    clicked: ['Doručeno · Resend zaznamenal kliknutí', 'signed'],
+    complained: ['Doručeno · označeno jako spam', 'waiting'],
+    delivery_delayed: ['Doručení se zpozdilo', 'waiting'],
+    bounced: ['Nedoručeno · poštovní server zprávu odmítl', 'waiting'],
+    failed: ['Nedoručeno · Resend hlásí chybu odeslání', 'waiting'],
+    suppressed: ['Nedoručeno · Resend odeslání potlačil', 'waiting'],
+    canceled: ['Odeslání bylo zrušeno', 'waiting'],
+  }
+  const [label, tone] = events[delivery.provider_event] || ['Odesláno · doručení nepotvrzeno', 'waiting']
+  return { label, tone, checkedAt: delivery.checked_at }
+}
+
 function renderDocuments() {
   const documents = documentsFor(state.activeEmployeeId)
-  el.documentList.innerHTML = documents.map((d) => { const information = d.template_code === informationTemplate; const reviewPending = (information || d.template_code === autoContractTemplate) && d.lifecycle_state === 'draft'; const request = state.signingRequests.find((row) => String(row.document_id) === String(d.id)); const deliveryNeedsAction = d.lifecycle_state === 'signed' && request?.document_regime === 'contract_conclusion' && ['pending', 'failed'].includes(request.delivery_status); const deliveryFailed = request?.delivery_status === 'failed'; return `<article class="record-card ${d.lifecycle_state === 'signed' ? 'locked' : ''}"><div class="record-card-head"><div><h4>${esc(d.title)}</h4><p>${esc(information ? 'Písemná informace' : documentLabel[d.document_type] || d.document_type)} · verze ${d.version_no} · ${dateTimeLabel(d.created_at)}</p></div><div class="record-actions"><span class="badge ${d.lifecycle_state === 'signed' ? 'signed' : 'waiting'}">${d.lifecycle_state === 'signed' ? '🔒 ' : ''}${esc(reviewPending ? 'Ke kontrole' : information && d.lifecycle_state === 'prepared' ? 'Zkontrolováno' : stateLabel[d.lifecycle_state] || d.lifecycle_state)}</span>${deliveryNeedsAction ? `<span class="badge waiting">${deliveryFailed ? 'E-mail se nepodařil' : 'Čeká na doručení kopie'}</span>` : ''}${request?.delivery_status === 'sent' ? '<span class="badge signed">Kopie odeslána</span>' : ''}${d.storage_path ? `<button class="btn small" data-open-document="${d.id}" type="button">Otevřít</button>` : ''}${reviewPending ? `<button class="btn small primary" data-approve-contract-draft="${d.id}" type="button">${information ? 'Potvrdit kontrolu PDF' : 'Schválit PDF k podpisu'}</button>` : ''}${!information && d.lifecycle_state === 'prepared' ? `<button class="btn small primary" data-send-sign="${d.id}" type="button">Odeslat k podpisu</button>` : ''}${deliveryNeedsAction ? `<button class="btn small primary" data-retry-delivery="${request.id}" type="button">Odeslat kopii e-mailem</button><button class="btn small" data-record-delivery="${request.id}" type="button">Evidovat ručně odesláno</button>` : ''}</div></div><div class="record-body"><div class="data-point"><span>Účinnost</span><strong>${dateLabel(d.effective_from)}</strong></div><div class="data-point"><span>Šablona</span><strong>${esc(d.template_code || 'nahraný dokument')} ${esc(d.template_version || '')}</strong></div><div class="data-point"><span>Otisk souboru</span><strong>${d.file_sha256 ? `${esc(d.file_sha256.slice(0, 12))}…` : 'zatím chybí'}</strong></div>${information ? '' : `<div class="data-point"><span>Podpis</span><strong>${d.signed_at ? dateTimeLabel(d.signed_at) : 'čeká'}</strong></div>`}${request?.delivery_email ? `<div class="data-point"><span>Soukromý e-mail pro kopii</span><strong>${esc(request.delivery_email)}</strong></div>` : ''}</div></article>` }).join('') || '<div class="empty-state">V kartě zatím není žádný dokument.</div>'
+  el.documentList.innerHTML = documents.map((d) => { const information = d.template_code === informationTemplate; const reviewPending = (information || d.template_code === autoContractTemplate) && d.lifecycle_state === 'draft'; const request = state.signingRequests.find((row) => String(row.document_id) === String(d.id)); const deliveryNeedsAction = d.lifecycle_state === 'signed' && request?.document_regime === 'contract_conclusion' && ['pending', 'failed'].includes(request.delivery_status); const copyDelivery = signedCopyDelivery(request); const checkDelivery = copyDelivery && request.delivery_status === 'sent' && /^[0-9a-f-]{36}$/i.test(request.delivery_provider_id || ''); return `<article class="record-card ${d.lifecycle_state === 'signed' ? 'locked' : ''}"><div class="record-card-head"><div><h4>${esc(d.title)}</h4><p>${esc(information ? 'Písemná informace' : documentLabel[d.document_type] || d.document_type)} · verze ${d.version_no} · ${dateTimeLabel(d.created_at)}</p></div><div class="record-actions"><span class="badge ${d.lifecycle_state === 'signed' ? 'signed' : 'waiting'}">${d.lifecycle_state === 'signed' ? '🔒 ' : ''}${esc(reviewPending ? 'Ke kontrole' : information && d.lifecycle_state === 'prepared' ? 'Zkontrolováno' : stateLabel[d.lifecycle_state] || d.lifecycle_state)}</span>${copyDelivery ? `<span class="badge ${copyDelivery.tone}">${esc(copyDelivery.label)}</span>` : ''}${checkDelivery ? `<button class="btn small" data-verify-delivery="${request.id}" type="button">Ověřit doručení</button>` : ''}${d.storage_path ? `<button class="btn small" data-open-document="${d.id}" type="button">Otevřít</button>` : ''}${reviewPending ? `<button class="btn small primary" data-approve-contract-draft="${d.id}" type="button">${information ? 'Potvrdit kontrolu PDF' : 'Schválit PDF k podpisu'}</button>` : ''}${!information && d.lifecycle_state === 'prepared' ? `<button class="btn small primary" data-send-sign="${d.id}" type="button">Odeslat k podpisu</button>` : ''}${deliveryNeedsAction ? `<button class="btn small primary" data-retry-delivery="${request.id}" type="button">Odeslat kopii e-mailem</button><button class="btn small" data-record-delivery="${request.id}" type="button">Evidovat ručně odesláno</button>` : ''}</div></div><div class="record-body"><div class="data-point"><span>Účinnost</span><strong>${dateLabel(d.effective_from)}</strong></div><div class="data-point"><span>Šablona</span><strong>${esc(d.template_code || 'nahraný dokument')} ${esc(d.template_version || '')}</strong></div><div class="data-point"><span>Otisk souboru</span><strong>${d.file_sha256 ? `${esc(d.file_sha256.slice(0, 12))}…` : 'zatím chybí'}</strong></div>${information ? '' : `<div class="data-point"><span>Podpis</span><strong>${d.signed_at ? dateTimeLabel(d.signed_at) : 'čeká'}</strong></div>`}${request?.delivery_email ? `<div class="data-point"><span>Soukromý e-mail pro kopii</span><strong>${esc(request.delivery_email)}</strong></div>` : ''}${copyDelivery?.checkedAt ? `<div class="data-point"><span>Stav doručení ověřen</span><strong>${esc(dateTimeLabel(copyDelivery.checkedAt))}</strong></div>` : ''}</div></article>` }).join('') || '<div class="empty-state">V kartě zatím není žádný dokument.</div>'
   document.querySelectorAll('[data-open-document]').forEach((b) => b.addEventListener('click', () => openDocument(b.dataset.openDocument)))
   document.querySelectorAll('[data-approve-contract-draft]').forEach((button) => {
     button.addEventListener('click', () => approveContractDraft(button.dataset.approveContractDraft, button))
   })
   document.querySelectorAll('[data-send-sign]').forEach((b) => b.addEventListener('click', () => sendForSignature(b.dataset.sendSign)))
+  el.documentList.querySelectorAll('[data-verify-delivery]').forEach((button) => {
+    button.addEventListener('click', () => verifyDocumentDelivery(button))
+  })
   document.querySelectorAll('[data-retry-delivery]').forEach((b) => b.addEventListener('click', () => retryAutomaticDelivery(b.dataset.retryDelivery)))
   document.querySelectorAll('[data-record-delivery]').forEach((b) => b.addEventListener('click', () => recordManualDelivery(b.dataset.recordDelivery)))
+}
+
+async function verifyDocumentDelivery(button) {
+  button.disabled = true
+  setState('Ověřuji stav doručení u e-mailové služby…')
+  try {
+    const { error } = await supabase.functions.invoke('payroll-document-generator', {
+      body: { action: 'verify_signed_delivery', request_id: button.dataset.verifyDelivery },
+    })
+    if (error) {
+      const details = await error.context?.json?.().catch(() => null)
+      throw new Error(details?.error || error.message)
+    }
+    await load()
+    setState('Stav doručení byl aktualizován.', 'success')
+  } catch (error) {
+    setState(error.message, 'error')
+  } finally {
+    button.disabled = false
+  }
 }
 
 async function retryAutomaticDelivery(requestId) {
