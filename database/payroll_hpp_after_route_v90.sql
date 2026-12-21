@@ -98,7 +98,7 @@ grant execute on function public.payroll_hpp_after_route_v90(bigint,boolean) to 
 create view public.payroll_attendance_sources_v90 with (security_invoker=true) as
 select d.id,d.employee_id,d.attendance_date,d.day_type,d.status,d.approval_status,
   d.payable_minutes,d.actual_start,d.actual_end,d.break_minutes,
-  h.contract_id as hpp_contract_id,h.started_at as hpp_started_at,
+  h.route_id as hpp_route_id,h.contract_id as hpp_contract_id,h.started_at as hpp_started_at,
   case when r.id is not null and d.actual_start<=h.started_at and d.actual_end>=h.started_at
       and b.valid and b.whole_break_minutes=d.break_minutes
       and d.adjustment_minutes=0

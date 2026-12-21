@@ -40,7 +40,7 @@ function dataFor(response: any) {
 }
 
 const MEAL_TAX_RULE = 'MEAL_TAX_LIMIT_2027'
-const allowanceColumns = 'id,attendance_date,day_type,payable_minutes,status,approval_status,actual_start,actual_end,break_minutes,hpp_contract_id,hpp_started_at,hpp_payable_minutes,hpp_break_minutes'
+const allowanceColumns = 'id,attendance_date,day_type,payable_minutes,status,approval_status,actual_start,actual_end,break_minutes,hpp_route_id,hpp_contract_id,hpp_started_at,hpp_payable_minutes,hpp_break_minutes'
 
 async function mealRules(from: string,to: string) {
   return dataFor(await db.from('payroll_legislation_rules').select('valid_from,valid_to,parameters,authority_url,source_version')
@@ -213,6 +213,12 @@ async function prepare(employeeId: string, month: string, input: any, actorId: s
         && entry.work_date===row.attendance_date && entry.contract_id===row.hpp_contract_id &&
         entry.assigned_minutes===row.hpp_payable_minutes)))) {
     throw new Error('Zkontrolujte hodiny HPP po návratu z trasy a přiřaďte je k úvazku.')
+  }
+  const operatorDppIds = new Set(contracts.filter((contract: any) => contract.employment_kind === 'dpp' &&
+    /\boper[aá]tor/i.test(contract.job_title || '')).map((contract: any) => contract.id))
+  if (splitAttendance.some((row: any) => !routeTime.some((entry: any) => entry.source_id === row.hpp_route_id &&
+      entry.work_date === row.attendance_date && operatorDppIds.has(entry.contract_id)))) {
+    throw new Error('Přiřaďte trasu před začátkem HPP k DPP operátora.')
   }
   const {meal,mealAllocations} = payrollMealFacts2027(attendance,allocations,contracts)
   if (meal.missing.length) throw new Error('Doplňte skutečný začátek a konec směn pro stravenkový paušál.')
