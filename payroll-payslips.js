@@ -33,8 +33,10 @@ function setView(name) {
   const payslips = name === 'payslips'
   document.querySelectorAll('[data-payroll-source]').forEach((node) => { node.hidden = payslips })
   el.view.hidden = !payslips
-  el.sourceTab.classList.toggle('active', !payslips)
-  el.payslipsTab.classList.toggle('active', payslips)
+  const activeTab = payslips ? el.payslipsTab : el.sourceTab
+  const inactiveTab = payslips ? el.sourceTab : el.payslipsTab
+  activeTab.setAttribute('aria-current', 'page')
+  inactiveTab.removeAttribute('aria-current')
   if (payslips) refresh().catch(showFatal)
 }
 
@@ -320,9 +322,13 @@ document.addEventListener('olvend-payroll-loaded', (event) => {
   state.selectedEmployeeId = null
   if (!el.view.hidden) refresh().catch(showFatal)
 })
-el.sourceTab.addEventListener('click', () => setView('source'))
-el.payslipsTab.addEventListener('click', () => setView('payslips'))
-el.openButton.addEventListener('click', () => setView('payslips'))
+function syncViewToUrl() {
+  setView(location.hash === '#payslips' ? 'payslips' : 'source')
+}
+
+window.addEventListener('hashchange', syncViewToUrl)
+el.openButton.addEventListener('click', () => { location.hash = 'payslips' })
+syncViewToUrl()
 el.reload.addEventListener('click', () => refresh().catch(showFatal))
 el.list.addEventListener('click', (event) => {
   const button = event.target.closest('[data-payslip-employee]')

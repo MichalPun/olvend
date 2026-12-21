@@ -525,6 +525,7 @@
             { key: "hr-planning", href: "hr-planning.html", label: "Plán směn" },
             { key: "meeting-calendar", href: "meeting-calendar.html", label: "Kalendář a schůzky" },
             { key: "employees", href: "employees.html", label: "Zaměstnanci" },
+            { key: "payroll", href: "payroll-run.html", label: "Mzdy" },
             { key: "payroll-cards", href: "payroll-cards.html", label: "Mzdové karty" }
           ]
         },
@@ -534,7 +535,6 @@
           label: "Reporty",
           children: [
             { key: "reporty", href: "reporty.html", label: "Přehled reportů" },
-            { key: "payroll", href: "payroll.html", label: "Mzdy" },
             { key: "report-attendance", href: "report-attendance.html", label: "Docházka" },
             { key: "report-shift-overview", href: "report-shift-overview.html", label: "Směny" },
             { key: "report-routes-daily", href: "report-routes-daily.html", label: "Denní trasy" },
@@ -724,7 +724,7 @@
   function renderMobileLinks() {
     return navGroups.map((group) => {
       const flattenedItems = flattenNavItems(group.items);
-      const managementMobileKeys = ["approvals", "tasks", "hr", "hr-planning", "employees", "reporty", "settings"];
+      const managementMobileKeys = ["approvals", "tasks", "hr", "hr-planning", "employees", "payroll", "payroll-cards", "reporty", "settings"];
       const filteredItems = group.key === "management"
         ? flattenedItems.filter((item) => !item.soon && managementMobileKeys.includes(item.key))
         : flattenedItems.filter((item) => !item.soon || ["home", "shift", "machines", "inventory", "purchases", "sales-invoices", "budget", "suppliers", "warehouses", "service", "fleet", "hr", "settings"].includes(item.key));
@@ -2117,6 +2117,13 @@
   const mobileShell = document.querySelector(".mobile-nav-shell");
   if (mobileShell) {
     mobileShell.innerHTML = renderMobileShell();
+    if (mobileShell.hasAttribute("data-payroll-mobile-menu")) {
+      const toggle = mobileShell.querySelector(".mobile-nav-toggle");
+      toggle.addEventListener("click", () => {
+        const expanded = mobileShell.classList.toggle("open");
+        toggle.setAttribute("aria-expanded", String(expanded));
+      });
+    }
   }
 
   const mobileGlobalNav = document.querySelector(".mobile-global-nav");
