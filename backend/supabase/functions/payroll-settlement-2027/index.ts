@@ -1,4 +1,4 @@
-import { allocateTaxableMeals2027, calculateMealAllowance2027, mealTaxLimitForPeriod, proposedMealShifts2027, regularSickReview2027, sickHealthMinimum2027 } from '../_shared/payroll/payroll-allowances-2027.mjs'
+import { allocateTaxableMeals2027, calculateMealAllowance2027, mealTaxLimitForPeriod, payrollMealFacts2027, regularSickReview2027, sickHealthMinimum2027 } from '../_shared/payroll/payroll-allowances-2027.mjs'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { PDFDocument, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
 import fontkit from 'https://esm.sh/@pdf-lib/fontkit@1.1.1'
@@ -40,7 +40,7 @@ function dataFor(response: any) {
 }
 
 const MEAL_TAX_RULE = 'MEAL_TAX_LIMIT_2027'
-const allowanceColumns = 'id,attendance_date,day_type,payable_minutes,status,approval_status,actual_start,actual_end,break_minutes'
+const allowanceColumns = 'id,attendance_date,day_type,payable_minutes,status,approval_status,actual_start,actual_end,break_minutes,hpp_route_id,hpp_contract_id,hpp_started_at,hpp_payable_minutes,hpp_break_minutes'
 
 async function mealRules(from: string,to: string) {
   return dataFor(await db.from('payroll_legislation_rules').select('valid_from,valid_to,parameters,authority_url,source_version')
@@ -66,7 +66,7 @@ async function saveMealRule(input: any,actorId: string) {
 async function allowanceFacts(employeeId: string,from: string,to: string) {
   const lookback=new Date(Date.parse(from+'T00:00:00Z')-15*86_400_000).toISOString().slice(0,10)
   const [shifts,absences,rules]=await Promise.all([
-    db.from('attendance_days').select(allowanceColumns).eq('employee_id',employeeId)
+    db.from('payroll_attendance_sources_v90').select(allowanceColumns).eq('employee_id',employeeId)
       .gte('attendance_date',lookback).lte('attendance_date',to).order('attendance_date').then(dataFor),
     db.from('hr_requests').select('id,status,date_from,date_to,request_type,start_time,end_time').eq('employee_id',employeeId)
       .lte('date_from',to).gte('date_to',lookback).in('status',['pending','approved']).order('date_from').order('id').then(dataFor),
@@ -205,10 +205,25 @@ async function prepare(employeeId: string, month: string, input: any, actorId: s
   if (sick?.days.some(day=>allocations.some((row:any)=>row.work_date===day.date))) {
     throw new Error('Dny pracovní neschopnosti se překrývají s přiřazenou docházkou, trasou nebo dovolenou.')
   }
-  const meal = proposedMealShifts2027(facts.shifts.filter((row:any)=>row.attendance_date>=from))
+  const attendance = facts.shifts.filter((row:any)=>row.attendance_date>=from)
+  const splitAttendance = attendance.filter((row:any)=>row.hpp_started_at)
+  if (splitAttendance.some((row:any)=>row.hpp_payable_minutes == null || !['closed','approved'].includes(row.status) ||
+      !['not_required','approved'].includes(row.approval_status) || (row.hpp_payable_minutes > 0 &&
+      !allocations.some((entry:any)=>entry.source_type==='attendance' && entry.source_id===row.id
+        && entry.work_date===row.attendance_date && entry.contract_id===row.hpp_contract_id &&
+        entry.assigned_minutes===row.hpp_payable_minutes)))) {
+    throw new Error('Zkontrolujte hodiny HPP po návratu z trasy a přiřaďte je k úvazku.')
+  }
+  const operatorDppIds = new Set(contracts.filter((contract: any) => contract.employment_kind === 'dpp' &&
+    /\boper[aá]tor/i.test(contract.job_title || '')).map((contract: any) => contract.id))
+  if (splitAttendance.some((row: any) => !routeTime.some((entry: any) => entry.source_id === row.hpp_route_id &&
+      entry.work_date === row.attendance_date && operatorDppIds.has(entry.contract_id)))) {
+    throw new Error('Přiřaďte trasu před začátkem HPP k DPP operátora.')
+  }
+  const {meal,mealAllocations} = payrollMealFacts2027(attendance,allocations,contracts)
   if (meal.missing.length) throw new Error('Doplňte skutečný začátek a konec směn pro stravenkový paušál.')
   if (meal.shifts.length && input.mealReviewed !== true) throw new Error('Potvrďte kontrolu směn a nároku na cestovní stravné.')
-  const mealAllowance = calculateMealAllowance2027(meal.shifts,allocations,mealTaxLimitForPeriod(facts.rules,from,to),input.mealTravelDates ?? [],input.otherMealRelief ?? [])
+  const mealAllowance = calculateMealAllowance2027(meal.shifts,mealAllocations,mealTaxLimitForPeriod(facts.rules,from,to),input.mealTravelDates ?? [],input.otherMealRelief ?? [])
   const prepared = contracts.map((contract: any) => {
     const row = input.rows.find((entry: any) => entry.id === contract.id)
     if (!row) throw new Error('Chybí měsíční údaje k pracovnímu vztahu.')

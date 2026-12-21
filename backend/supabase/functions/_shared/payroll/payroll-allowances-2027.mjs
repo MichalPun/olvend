@@ -66,6 +66,29 @@ export function proposedMealShifts2027(attendance) {
   return {shifts,missing}
 }
 
+export function attendanceForPayroll2027(row) {
+  if (!row.hpp_started_at) return row
+  return { ...row, actual_start: row.hpp_started_at, payable_minutes: row.hpp_payable_minutes, break_minutes: row.hpp_break_minutes }
+}
+
+export function payrollMealFacts2027(attendance, allocations, contracts) {
+  const hppIds = new Set(contracts.filter(row => row.employment_kind === 'hpp').map(row => row.id))
+  const selectedAttendance = []
+  const selectedAllocations = []
+  for (const shift of attendance) {
+    const day = shift.attendance_date
+    const attendanceSource = allocations.find(row => row.source_type === 'attendance' &&
+      row.work_date === day && String(row.source_id) === String(shift.id))
+    const routeSources = attendanceSource ? [] : allocations.filter(row => row.source_type === 'route' && row.work_date === day)
+    const routeSource = routeSources[0]
+    const source = attendanceSource || (routeSource && routeSources.every(row => row.contract_id === routeSource.contract_id) ? routeSource : null)
+    if (!source || !hppIds.has(source.contract_id) || (shift.hpp_started_at && shift.hpp_payable_minutes == null)) continue
+    selectedAttendance.push(attendanceForPayroll2027(shift))
+    selectedAllocations.push(source)
+  }
+  return { meal: proposedMealShifts2027(selectedAttendance), mealAllocations: selectedAllocations }
+}
+
 export function mealTaxLimitForPeriod(rules,from,to) {
   if (rules.length!==1) return null
   const [rule]=rules
