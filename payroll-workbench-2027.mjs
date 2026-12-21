@@ -1,4 +1,4 @@
-import { proposedMealShifts2027,regularSickReview2027 } from './backend/supabase/functions/_shared/payroll/payroll-allowances-2027.mjs'
+import { attendanceForPayroll2027,payrollMealFacts2027,regularSickReview2027 } from './backend/supabase/functions/_shared/payroll/payroll-allowances-2027.mjs?v=20261221-hpp-after-route'
 import { downloadAccountingPayrollPdf2027 } from './payroll-accounting-report-2027.mjs'
 import { renderJmhzPanel } from './payroll-jmhz-panel-2027.mjs'
 import { limits2027 } from './payroll-settlement-2027.mjs'
@@ -83,13 +83,12 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
     client.from('payroll_route_plan_times').select('*').eq('employee_id', employee.id).gte('work_date', from).lte('work_date', to),
     client.from('route_plans').select('id,planning_date,execution_status,title').eq('planned_employee_id', employee.id)
       .gte('planning_date', from).lte('planning_date', to).in('execution_status', ['assigned', 'in_progress', 'done']),
-    client.from('attendance_days').select('id,attendance_date,payable_minutes,status,approval_status,day_type,actual_start,actual_end,break_minutes').eq('employee_id', employee.id).gte('attendance_date', from).lte('attendance_date', to),
+    client.from('payroll_attendance_sources_v90').select('id,attendance_date,payable_minutes,status,approval_status,day_type,actual_start,actual_end,break_minutes,hpp_contract_id,hpp_started_at,hpp_payable_minutes,hpp_break_minutes').eq('employee_id', employee.id).gte('attendance_date', from).lte('attendance_date', to),
     client.from('hr_requests').select('id,date_from,date_to,start_time,end_time,request_type,status').eq('employee_id', employee.id)
       .lte('date_from', to).gte('date_to', from).in('status', ['pending', 'approved']),
   ])
   if (!host.isConnected) return
   const [allocations, snapshots, routes, attendance, absences] = initial.map(data)
-  const meal = draft?.meal || proposedMealShifts2027(attendance)
   let sickReview = draft?.sickReview
   if (!sickReview) {
     try {sickReview=regularSickReview2027(month,contracts,absences,attendance)} catch { /* server shows the particular exception */ }
@@ -104,10 +103,13 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
     return { type: 'route', id: route.id, date: route.planning_date, label: route.title,
       minutes: snapshot?.planned_minutes, ready: Boolean(snapshot?.frozen_at && route.execution_status === 'done') }
   })
-  for (const row of attendance) {
-    if (row.day_type !== 'work' || !attendanceContracts.length || routeDates.has(row.attendance_date) || !row.payable_minutes) continue
+  for (const day of attendance) {
+    const row = attendanceForPayroll2027(day)
+    if (row.day_type !== 'work' || !attendanceContracts.length || (routeDates.has(row.attendance_date) && !row.hpp_started_at) ||
+        (!row.payable_minutes && !row.hpp_started_at)) continue
     sources.push({ type: 'attendance', id: row.id, date: row.attendance_date, minutes: row.payable_minutes,
-      ready: ['closed', 'approved'].includes(row.status) && ['not_required', 'approved'].includes(row.approval_status) })
+      contractId: row.hpp_contract_id, label: row.hpp_started_at ? 'HPP po návratu z trasy' : null,
+      ready: row.payable_minutes > 0 && ['closed', 'approved'].includes(row.status) && ['not_required', 'approved'].includes(row.approval_status) })
   }
   for (const row of absences.filter((entry) => entry.request_type === 'vacation' && entry.status === 'approved')) {
     for (const date of eachDate(row.date_from < from ? from : row.date_from, row.date_to > to ? to : row.date_to)) {
@@ -119,6 +121,8 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
   const bySource = new Map(allocations.map((row) => [key(row.source_type, row.source_id, row.work_date), row]))
   const awaiting = sources.filter((row) => row.type !== 'vacation' && !bySource.has(key(row.type, row.id, row.date))).length
   const draftByKey = new Map((draft?.sources || []).map(row=>[key(row.source_type,row.source_id,row.work_date),row]))
+  const mealSources = new Map([...draftByKey, ...bySource])
+  const {meal} = payrollMealFacts2027(attendance,[...mealSources.values()],contracts)
   const draftByContract = new Map((draft?.rows || []).map(row=>[row.id,row]))
   const suggestedAssignments = sources.filter(row=>row.ready && !bySource.has(key(row.type,row.id,row.date))
     && draftByKey.has(key(row.type,row.id,row.date)))
@@ -131,7 +135,8 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
       <div class="table-wrap work-evidence"><table><thead><tr><th>Datum</th><th>Zdroj</th><th>Čas</th><th>Pracovní vztah</th><th></th></tr></thead>
       <tbody>${sources.map((row, index) => {
         const allocation = bySource.get(key(row.type, row.id, row.date))
-        const applicable = row.type === 'attendance' ? attendanceContracts : onlyOrdinary
+        const applicable = row.contractId ? attendanceContracts.filter(contract => contract.id === row.contractId)
+          : row.type === 'attendance' ? attendanceContracts : onlyOrdinary
         const proposed = draftByKey.get(key(row.type,row.id,row.date))
         const suggested = allocation?.contract_id || proposed?.contract_id || (row.type === 'route' && operatorContracts.length === 1 ? operatorContracts[0].id :
           row.type !== 'route' && applicable.length === 1 ? applicable[0].id : '')
@@ -157,7 +162,7 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
           <label class="checkbox"><input type="checkbox" name="sickReviewed" required> Ověřil/a jsem neschopenku, rozvrh a průměrný nebo pravděpodobný výdělek.</label>
         </fieldset>` : ''}
         ${meal.shifts.length || meal.missing.length ? `<fieldset class="workbench-fieldset"><legend>Stravenkový paušál</legend>
-          <p>${meal.shifts.length} odpracovaných směn delších než 5 hodin · 130 Kč za směnu.</p>
+          <p>${meal.shifts.length} odpracovaných směn HPP delších než 5 hodin · 130 Kč za směnu.</p>
           ${meal.missing.length ? `<p class="error-text">Chybí skutečný čas směny ${esc(meal.missing.join(', '))}. Doplňte ho v docházce.</p>` : ''}
           <details class="workbench-pto"><summary>Směny a nárok na stravné z pracovní cesty</summary>
             ${meal.shifts.map(shift=>`<div class="workbench-amount-row">

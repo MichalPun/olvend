@@ -1,6 +1,6 @@
 import { contractsForPayrollMonth } from './payroll-2027.mjs'
 import { januaryDryRun } from './payroll-dry-run-2027.mjs'
-import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=20261221-month'
+import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=20261221-hpp-after-route'
 
 const byId = (id) => document.getElementById(id)
 const period = byId('period')
@@ -248,7 +248,7 @@ function renderDraft(host, employee, draft, reopen) {
         <td>${row.kind==='executive'?'—':hours(row.vacationMinutes)}</td>
         <td class="amount">${Number.isSafeInteger(row.grossCents)?money.format(row.grossCents/100):'—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
     ${draft.sources?.length ? `<details class="month-evidence"><summary>Denní podklady (${draft.sources.length})</summary><ul>${draft.sources.map(row=>`<li>${esc(row.work_date)} · ${{route:'plán trasy',attendance:'docházka',vacation:'dovolená'}[row.source_type]} · ${hours(row.assigned_minutes)}</li>`).join('')}</ul></details>` : ''}
-    ${draft.meal?.shifts.length ? `<p>Stravenkový paušál · ${draft.meal.shifts.length} směn × 130 Kč. Ověřte případný nárok na stravné z pracovní cesty.</p>` : ''}
+    ${draft.meal?.shifts.length ? `<p>Stravenkový paušál · ${draft.meal.shifts.length} směn HPP × 130 Kč. Ověřte případný nárok na stravné z pracovní cesty.</p>` : ''}
     ${draft.notes?.length ? `<ul class="muted">${draft.notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>` : ''}
     ${result ? `<dl class="breakdown month-tax"><dt>Náhrada za nemoc</dt><dd>${money.format((result.sickPayCents || 0)/100)}</dd><dt>Nezdanitelné příjmy</dt><dd>${money.format((result.exemptIncomeCents || 0)/100)}</dd><dt>Daň</dt><dd>${money.format(result.tax.totalAdvanceCzk)}</dd><dt>Sociální pojištění zaměstnance</dt><dd>${money.format(result.socialEmployeeCzk)}</dd><dt>Zdravotní pojištění zaměstnance</dt><dd>${money.format(result.healthEmployeeCzk)}</dd></dl>
       <div class="summary"><span>K výplatě</span><strong>${money.format(result.payableCents/100)}</strong></div>` : ''}

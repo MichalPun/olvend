@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { allocateTaxableMeals2027, calculateMealAllowance2027, mealTaxLimitForPeriod, proposedMealShifts2027, sickCalendar2027,
+import { allocateTaxableMeals2027, calculateMealAllowance2027, mealTaxLimitForPeriod, payrollMealFacts2027, proposedMealShifts2027, sickCalendar2027,
   sickCompensation2027,sickHealthMinimum2027 } from '../backend/supabase/functions/_shared/payroll/payroll-allowances-2027.mjs'
 import { settlePayroll2027 } from '../payroll-settlement-2027.mjs'
 import { januaryDryRun } from '../payroll-dry-run-2027.mjs'
@@ -19,6 +19,18 @@ test('130 Kč se poskytne až nad pět skutečných hodin, s odečtením přest�
   assert.deepEqual(missing,['2027-01-06'])
   assert.throws(()=>calculateMealAllowance2027(shifts,[],null),/ověřený limit/)
   assert.equal(calculateMealAllowance2027(shifts,[],13_000).amountCents,13_000)
+})
+
+test('směna operátora na HPP může založit paušál i při výpočtu mzdy z plánu trasy',()=>{
+  const date='2027-01-04'
+  const attendance=[{id:1,attendance_date:date,status:'closed',approval_status:'approved',day_type:'work',
+    actual_start:date+'T07:00:00+01:00',actual_end:date+'T13:00:00+01:00',break_minutes:30}]
+  const source={source_type:'route',source_id:12,work_date:date,contract_id:'operator'}
+  const hpp=payrollMealFacts2027(attendance,[source],[{id:'operator',employment_kind:'hpp'}])
+  assert.equal(hpp.meal.shifts[0].minutes,330)
+  assert.deepEqual(hpp.mealAllocations,[source])
+  const dpp=payrollMealFacts2027(attendance,[source],[{id:'operator',employment_kind:'dpp'}])
+  assert.deepEqual(dpp.meal.shifts,[])
 })
 
 test('strop sráží pouze osvobození, pracovní cesta a nadlimit vstupují do zdanitelné mzdy',()=>{

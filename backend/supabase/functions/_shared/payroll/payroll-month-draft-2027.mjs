@@ -1,4 +1,4 @@
-import { allocateTaxableMeals2027, calculateMealAllowance2027, proposedMealShifts2027, regularSickReview2027 } from './payroll-allowances-2027.mjs'
+import { allocateTaxableMeals2027, attendanceForPayroll2027, calculateMealAllowance2027, payrollMealFacts2027, regularSickReview2027 } from './payroll-allowances-2027.mjs'
 import { contractsForPayrollMonth } from './payroll-2027.mjs'
 import { limits2027, settlePayroll2027 } from './payroll-settlement-2027.mjs'
 
@@ -113,16 +113,24 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
     }
     addSource('route',route.id,route.planning_date,frozen.planned_minutes,operators)
   }
-  for (const shift of attendance) {
+  for (const day of attendance) {
+    const shift = attendanceForPayroll2027(day)
     if (shift.day_type==='business_trip' || (shift.day_type==='sick' && !sickReview)) issues.add(`${shift.attendance_date} · Ověřte překážku nebo pracovní cestu.`)
     if (shift.day_type !== 'work') continue
     if (crossesNight(shift)) issues.add(`${shift.attendance_date} · Ověřte čas a příplatek za noční práci.`)
-    if (routeDates.has(shift.attendance_date)) continue
+    if (routeDates.has(shift.attendance_date) && !shift.hpp_started_at) continue
     if (!closedAttendance(shift)) {
       issues.add(`${shift.attendance_date} · Docházka čeká na uzavření nebo schválení.`)
       continue
     }
-    if (shift.payable_minutes > 0) addSource('attendance',shift.id,shift.attendance_date,shift.payable_minutes,attendanceContracts)
+    if (shift.hpp_started_at && shift.hpp_payable_minutes == null) {
+      issues.add(`${shift.attendance_date} · Ověřte návrat, konec práce a přestávky na HPP.`)
+      continue
+    }
+    if (shift.payable_minutes > 0) {
+      const candidates = shift.hpp_started_at ? attendanceContracts.filter(row => row.id === shift.hpp_contract_id) : attendanceContracts
+      addSource('attendance',shift.id,shift.attendance_date,shift.payable_minutes,candidates)
+    }
   }
 
   for (const absence of absences) {
@@ -208,12 +216,12 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
 
   const healthMinimumCents = profile?.health_insurance_minimum_exemption ? 0 : limits2027.healthMinimumCents
   const socialBaseYearToDateCents = earlier.reduce((total,entry) => total + entry.result.socialBaseCents,0)
-  const meal = proposedMealShifts2027(attendance)
+  const {meal,mealAllocations} = payrollMealFacts2027(attendance,sources,contracts)
   if (meal.missing.length) issues.add('U některých směn chybí čas skutečného začátku a konce pro stravenkový paušál.')
-  if (meal.shifts.some(shift=>routeDates.has(shift.date) && !shift.travel)) issues.add('U tras zkontrolujte nárok na stravné z pracovní cesty pro výpočet stravenkového paušálu.')
+  if (meal.shifts.some(shift=>!shift.travel && mealAllocations.some(row=>row.work_date===shift.date && row.source_type==='route'))) issues.add('U tras zkontrolujte nárok na stravné z pracovní cesty pro výpočet stravenkového paušálu.')
   let mealAllowance = null
   try {
-    mealAllowance = calculateMealAllowance2027(meal.shifts,sources,mealLimitCents)
+    mealAllowance = calculateMealAllowance2027(meal.shifts,mealAllocations,mealLimitCents)
   } catch (error) {
     issues.add(error.message)
   }

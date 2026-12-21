@@ -46,8 +46,9 @@ test('údaj z jízdy nezmění plánovanou mzdu a stejný den se nezapočte dvak
   assert.equal(output.result.grossCents,1_249_900)
   assert.equal(output.result.details[0].socialInsured,false)
   const longShift=payrollMonthDraft2027({...base,rawContracts,routes,snapshots,attendance:base.attendance.filter(row=>row.id===4)})
-  assert.match(longShift.issues.join(' '),/stravné z pracovní cesty/)
-  assert.equal(longShift.meal.shifts[0].minutes,480)
+  assert.deepEqual(longShift.issues,[])
+  assert.deepEqual(longShift.meal.shifts,[])
+  assert.equal(longShift.result.mealAllowance.amountCents,0)
   assert.match(output.notes.join(' '),/podmínek/)
 
   const waiting = payrollMonthDraft2027({...base,rawContracts,routes,snapshots:[],attendance})
@@ -56,6 +57,33 @@ test('údaj z jízdy nezmění plánovanou mzdu a stejný den se nezapočte dvak
   const weekend = payrollMonthDraft2027({...base,rawContracts,attendance:[],routes:[{...routes[0],planning_date:'2027-01-09'}],
     snapshots:[{...snapshots[0],work_date:'2027-01-09'}]})
   assert.match(weekend.issues.join(' '),/příplatek/)
+})
+
+test('po potvrzeném návratu se počítá samostatně plán DPP, odpracované HPP a paušál jen na HPP',()=>{
+  const date='2027-01-04'
+  const routes=[{id:12,planning_date:date,execution_status:'done'}]
+  const snapshots=[{route_id:12,work_date:date,planned_minutes:120,frozen_at:date}]
+  const dpp={...base.rawContracts[0],id:'dpp',employment_kind:'dpp',job_title:'Operátor',base_amount:12499}
+  const rawContracts=[...base.rawContracts,dpp]
+  const attendance=base.attendance.map(row=>row.attendance_date===date?{
+    ...row,actual_end:date+'T18:30:00+01:00',payable_minutes:645,break_minutes:45,
+    hpp_started_at:date+'T10:00:00+01:00',hpp_break_minutes:30,hpp_payable_minutes:480,hpp_contract_id:'hpp',
+  }:row)
+  const output=payrollMonthDraft2027({...base,attendance,rawContracts,routes,snapshots})
+  assert.deepEqual(output.issues,[])
+  assert.equal(output.rows.find(row=>row.id==='hpp').paidWorkMinutes,9600)
+  assert.equal(output.rows.find(row=>row.id==='dpp').paidWorkMinutes,120)
+  assert.equal(output.meal.shifts.find(row=>row.date===date).minutes,480)
+  assert.equal(output.result.mealAllowance.amountCents,260000)
+
+  const short=attendance.map(row=>row.attendance_date===date?{...row,actual_end:date+'T15:30:00+01:00',hpp_payable_minutes:300}:row)
+  assert.equal(payrollMonthDraft2027({...base,attendance:short,rawContracts,routes,snapshots}).meal.shifts.some(row=>row.date===date),false)
+  const corrupt=attendance.map(row=>row.attendance_date===date?{...row,hpp_payable_minutes:null}:row)
+  assert.match(payrollMonthDraft2027({...base,attendance:corrupt,rawContracts,routes,snapshots}).issues.join(' '),/přestávky na HPP/)
+
+  const taxed=payrollMonthDraft2027({...base,attendance,rawContracts,routes,snapshots,mealLimitCents:12950})
+  assert.equal(taxed.result.mealAllowance.taxableCents,1000)
+  assert.equal(taxed.result.mealAllowance.taxableByContract.every(row=>row.contractId==='hpp'),true)
 })
 
 test('chybějící den ani průměr na dovolenou se nedopočítá nulou',()=>{
