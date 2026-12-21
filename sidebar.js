@@ -307,6 +307,7 @@
       versionValue: APP_VERSION,
       versionNote: ""
     },
+    "payroll-run.html": { currentLabel: "Tvorba výplaty", activeKey: "payroll", versionLabel: "Aktuální verze", versionValue: APP_VERSION, versionNote: "" },
     "payroll-cards.html": {
       currentLabel: "Mzdové karty",
       activeKey: "payroll-cards",
