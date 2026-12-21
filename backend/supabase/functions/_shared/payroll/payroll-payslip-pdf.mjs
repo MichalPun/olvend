@@ -142,7 +142,7 @@ export async function renderPayrollPdf(
     if (y - height < footerTop) startPage(false)
   }
 
-  function ring(cx, cy, segments) {
+  function ring(cx, cy, segments, ratioLabel) {
     const radius = 30
     page.drawCircle({ x: cx, y: cy, size: radius, borderColor: palette.heroRule, borderWidth: 6 })
     const active = segments.filter(({ cents }) => cents > 0)
@@ -163,7 +163,7 @@ export async function renderPayrollPdf(
       }
     }
     drawText(`${Math.round(100 * segments[0].cents / total)} %`, cx, cy + 1, { size: 16, font: bold, fill: palette.white, align: 'center' })
-    drawText('z hrubé mzdy', cx, cy - 11, { size: 8, fill: palette.heroMuted, align: 'center' })
+    drawText(ratioLabel, cx, cy - 11, { size: 8, fill: palette.heroMuted, align: 'center' })
   }
 
   function summary() {
@@ -177,7 +177,8 @@ export async function renderPayrollPdf(
     rounded(left, top - 104, width, 104, 13, palette.deepBlue)
     rectangle(left, top - 104, width, 13, palette.deepBlue)
     if (settlement.grossCents > 0) page.drawCircle({ x: x + 3, y: top - 24, size: 3, color: palette.net })
-    drawText(otherCents ? 'K výplatě' : 'Čistá výplata', settlement.grossCents > 0 ? x + 12 : x, top - 28,
+    const includesExtra = Boolean(settlement.sickPayCents || settlement.exemptIncomeCents)
+    drawText(otherCents || includesExtra ? 'K výplatě' : 'Čistá výplata', settlement.grossCents > 0 ? x + 12 : x, top - 28,
       { size: 13, font: bold, fill: palette.heroMuted })
     const measured = drawText(net, x, top - 78, { size: 49, font: bold, fill: palette.white, maxWidth: width - 179 })
     drawText('Kč', x + measured + 8, top - 75, { size: 23, font: bold, fill: palette.heroMuted })
@@ -187,7 +188,7 @@ export async function renderPayrollPdf(
         { cents: insurance * 100, fill: palette.insurance },
         { cents: tax * 100, fill: palette.taxSegment },
         { cents: otherCents, fill: palette.otherSegment },
-      ])
+      ],includesExtra ? 'z příjmů' : 'z hrubé mzdy')
     }
     const metrics = [
       ['Hrubá mzda', settlement.grossCents / 100, null],
@@ -303,11 +304,15 @@ export async function renderPayrollPdf(
       if (tax.separateOtherAdvanceCzk) deductions.push(['Záloha z ostatního samostatného základu', money(tax.separateOtherAdvanceCzk), true])
     }
     if (tax.taxpayerCreditCzk) deductions.push(['Uplatněná sleva na poplatníka', money(tax.taxpayerCreditCzk), true])
-    if (otherCents) {
+    if (otherCents || settlement.sickPayCents || settlement.exemptIncomeCents) {
       deductions.push(['Čistá mzda po dani a pojistném', money(settlement.netCents / 100), true])
       for (const { label, amountCents } of otherDeductions) deductions.push([label, money(amountCents / 100)])
     }
-    const deductionTitle = otherCents ? 'Daň, pojistné a srážky' : 'Daň a pojistné'
+    if (settlement.sickPayCents) deductions.push(['Plus náhrada za nemoc',money(settlement.sickPayCents/100)])
+    if (settlement.mealAllowance?.exemptCents) deductions.push([`Plus stravenkový paušál · ${settlement.mealAllowance.shifts.length} směn`,
+      money(settlement.mealAllowance.exemptCents/100)])
+    for (const {label,amountCents} of settlement.exemptIncome || []) deductions.push([label,money(amountCents/100)])
+    const deductionTitle = 'Daň, pojistné a vyúčtování'
 
     const vacation = settlement.details.filter((contract) => contract.vacation).map((contract) => {
       const value = contract.vacation

@@ -1,3 +1,4 @@
+import { calculateMealAllowance2027, sickHealthMinimum2027 } from './backend/supabase/functions/_shared/payroll/payroll-allowances-2027.mjs'
 import { settlePayroll2027, limits2027 } from './payroll-settlement-2027.mjs'
 
 const salary = {
@@ -27,10 +28,18 @@ export const samplePayer = { number: '1234567800', name: 'Zkušební plátce s.r
 export const sampleHealthEvents = [{ code: 'P', date: '2027-01-01', insuranceNumber: '1111111111', firstName: 'Jana',
   lastName: 'Novotná', street: 'Ukázková 12', city: 'Brno', postalCode: '60200' }]
 
-export function januaryDryRun() {
+export function januaryDryRun({withAllowances=false}={}) {
+  const ordinarySalary=withAllowances ? {...salary,paidWorkMinutes:salary.paidWorkMinutes-480,sickMinutes:480,sickAverageHourlyCents:22_000} : salary
+  const shifts=Array.from({length:18},(_,index)=>({date:'2027-01-'+String(index+4).padStart(2,'0'),minutes:480,travel:false}))
+  // Fiktivní limit v ukázce. Produkce jej bere z ověřené vyhlášky v ročních pravidlech.
+  const benefits=withAllowances ? {
+    mealAllowance:calculateMealAllowance2027(shifts,[],13_000),
+    exemptReviewed:true,exemptIncome:[{label:'Doložená cestovní náhrada',amountCents:29_000}],
+    healthMinimumCents:sickHealthMinimum2027(limits2027.healthMinimumCents,common.month,1),
+  } : {}
   return [
     { employeeId: 'sample-1', employeeName: 'Jana Novotná', paymentMethod:'bank', insurerCode: '111',
-      settlement: settlePayroll2027({ ...common, contracts: [salary, operator, executive] }) },
+      settlement: settlePayroll2027({ ...common, ...benefits, contracts: withAllowances ? [ordinarySalary] : [ordinarySalary, operator, executive] }) },
     { employeeId: 'sample-2', employeeName: 'Pavel Dvořák', paymentMethod:'bank', insurerCode: '111',
       settlement: settlePayroll2027({ ...common, contracts: [{ ...salary, paidWorkMinutes: 9_600, vacationMinutes: 0,
         vacationLedger: { ...salary.vacationLedger, carryMinutes: 0, usedMinutes: 0 } }, operator, executive] }) },

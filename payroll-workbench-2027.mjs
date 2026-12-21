@@ -1,6 +1,7 @@
+import { proposedMealShifts2027,regularSickReview2027 } from './backend/supabase/functions/_shared/payroll/payroll-allowances-2027.mjs'
 import { downloadAccountingPayrollPdf2027 } from './payroll-accounting-report-2027.mjs'
 import { renderJmhzPanel } from './payroll-jmhz-panel-2027.mjs'
-import { settlePayroll2027, limits2027 } from './payroll-settlement-2027.mjs'
+import { limits2027 } from './payroll-settlement-2027.mjs'
 import { createJmhzCalculationData2027, createHealthPpz2027, createHealthHoz2027, healthEventCodes, healthFilingFormats, healthPaymentDueDate2027, healthPaymentOverview2027, healthPpzTotals2027 } from './payroll-filings-2027.mjs'
 import { samplePayer, sampleHealthEvents } from './payroll-dry-run-2027.mjs'
 
@@ -18,9 +19,15 @@ function showAmounts(host, result) {
     ['Sociální pojištění zaměstnance', result.socialEmployeeCzk],
     ['Zdravotní pojištění zaměstnance', result.healthEmployeeCzk],
   ]
-  if (result.otherDeductions?.length) {
+  if (result.sickPayCents || result.exemptIncomeCents || result.otherDeductions?.length) {
     rows.push(['Čistá mzda', result.netCents / 100])
-    for (const { label, amountCents } of result.otherDeductions) rows.push([label, -amountCents / 100])
+    if (result.sickPayCents) rows.push(['Náhrada za nemoc',result.sickPayCents/100])
+    if (result.mealAllowance?.amountCents) {
+      rows.push([`Stravenkový paušál · ${result.mealAllowance.shifts.length} směn po 130 Kč`,result.mealAllowance.amountCents/100])
+      if (result.mealAllowance.taxableCents) rows.push(['Z toho již v hrubé mzdě',-result.mealAllowance.taxableCents/100])
+    }
+    for (const { label,amountCents } of result.exemptIncome || []) rows.push([label,amountCents/100])
+    for (const { label, amountCents } of result.otherDeductions || []) rows.push([label, -amountCents / 100])
   }
   rows.push(['K výplatě', (result.payableCents ?? result.netCents) / 100])
   host.innerHTML = `<dl class="breakdown">${rows.map(([name, value]) => `<dt>${esc(name)}</dt><dd>${money.format(value)}</dd>`).join('')}</dl>`
@@ -76,13 +83,17 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
     client.from('payroll_route_plan_times').select('*').eq('employee_id', employee.id).gte('work_date', from).lte('work_date', to),
     client.from('route_plans').select('id,planning_date,execution_status,title').eq('planned_employee_id', employee.id)
       .gte('planning_date', from).lte('planning_date', to).in('execution_status', ['assigned', 'in_progress', 'done']),
-    client.from('attendance_days').select('id,attendance_date,payable_minutes,status,approval_status').eq('employee_id', employee.id)
-      .eq('day_type', 'work').gte('attendance_date', from).lte('attendance_date', to),
+    client.from('attendance_days').select('id,attendance_date,payable_minutes,status,approval_status,day_type,actual_start,actual_end,break_minutes').eq('employee_id', employee.id).gte('attendance_date', from).lte('attendance_date', to),
     client.from('hr_requests').select('id,date_from,date_to,start_time,end_time,request_type,status').eq('employee_id', employee.id)
       .lte('date_from', to).gte('date_to', from).in('status', ['pending', 'approved']),
   ])
   if (!host.isConnected) return
   const [allocations, snapshots, routes, attendance, absences] = initial.map(data)
+  const meal = draft?.meal || proposedMealShifts2027(attendance)
+  let sickReview = draft?.sickReview
+  if (!sickReview) {
+    try {sickReview=regularSickReview2027(month,contracts,absences,attendance)} catch { /* server shows the particular exception */ }
+  }
   const onlyOrdinary = contracts.filter((row) => ['hpp', 'dpp', 'dpc'].includes(row.employment_kind))
   const operatorContracts = onlyOrdinary.filter((row) => /\boper[aá]tor/i.test(row.job_title || ''))
   const attendanceContracts = onlyOrdinary.filter((row) => !operatorContracts.includes(row))
@@ -94,7 +105,7 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
       minutes: snapshot?.planned_minutes, ready: Boolean(snapshot?.frozen_at && route.execution_status === 'done') }
   })
   for (const row of attendance) {
-    if (!attendanceContracts.length || routeDates.has(row.attendance_date) || !row.payable_minutes) continue
+    if (row.day_type !== 'work' || !attendanceContracts.length || routeDates.has(row.attendance_date) || !row.payable_minutes) continue
     sources.push({ type: 'attendance', id: row.id, date: row.attendance_date, minutes: row.payable_minutes,
       ready: ['closed', 'approved'].includes(row.status) && ['not_required', 'approved'].includes(row.approval_status) })
   }
@@ -141,6 +152,22 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
     <section class="worksheet-section">
       <h3>2. Výpočet měsíční mzdy</h3>
       <form data-workbench-form>
+        ${sickReview?.days.length ? `<fieldset class="workbench-fieldset"><legend>Náhrada za nemoc</legend>
+          <p>${sickReview.days.length} kalendářních dnů DPN · ${hours(sickReview.minutes)} směn k náhradě. Průměrný výdělek doplňte u úvazku.</p>
+          <label class="checkbox"><input type="checkbox" name="sickReviewed" required> Ověřil/a jsem neschopenku, rozvrh a průměrný nebo pravděpodobný výdělek.</label>
+        </fieldset>` : ''}
+        ${meal.shifts.length || meal.missing.length ? `<fieldset class="workbench-fieldset"><legend>Stravenkový paušál</legend>
+          <p>${meal.shifts.length} odpracovaných směn delších než 5 hodin · 130 Kč za směnu.</p>
+          ${meal.missing.length ? `<p class="error-text">Chybí skutečný čas směny ${esc(meal.missing.join(', '))}. Doplňte ho v docházce.</p>` : ''}
+          <details class="workbench-pto"><summary>Směny a nárok na stravné z pracovní cesty</summary>
+            ${meal.shifts.map(shift=>`<div class="workbench-amount-row">
+              <strong>${esc(shift.date)} · ${hours(shift.minutes)}</strong>
+              <label class="checkbox"><input type="checkbox" name="mealTravel" value="${esc(shift.date)}" ${shift.travel?'checked disabled':''}> Nárok na cestovní stravné</label>
+              <label class="workbench-field">Již osvobozený příspěvek (Kč)<input type="number" min="0" step="0.01" value="0" data-meal-relief="${esc(shift.date)}"></label>
+            </div>`).join('')}
+          </details>
+          <label class="checkbox"><input type="checkbox" name="mealReviewed" required> Ověřil/a jsem směny, cestovní stravné i případné další poskytnuté stravování.</label>
+        </fieldset>` : ''}
         <div class="workbench-fieldset">
           <label class="workbench-field">Zdravotní minimum<select name="health" required><option value="">Ověřte v kartě</option><option value="2490000" ${draft?.healthMinimumCents === limits2027.healthMinimumCents ? 'selected' : ''}>Celý měsíc · 24 900 Kč</option><option value="0" ${draft?.healthMinimumCents === 0 ? 'selected' : ''}>Bez doplatku · ověřená výjimka</option></select></label>
           ${numberField('socialPrior', 'Sociální základ od počátku roku (Kč)', draft?.socialBaseYearToDateCents != null ? draft.socialBaseYearToDateCents/100 : month === '2027-01' ? 0 : null, { step: '0.01' })}
@@ -156,7 +183,7 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
             <p>${hours(worked)} práce · ${hours(earnedLeave)} dovolené</p>
             ${contract.employment_kind === 'hpp' && contract.pay_type === 'monthly' ? numberField('fund', 'Fond směn včetně svátků (min)', proposed?.scheduledMinutes || null) : ''}
             ${numberField('holiday', 'Placené svátky (min)', proposed?.paidHolidayMinutes || 0)}
-            ${numberField('average', 'Průměrný nebo pravděpodobný výdělek za hodinu (Kč)', null, { step: '0.01', required: false })}
+            ${numberField('average', 'Průměrný nebo pravděpodobný výdělek za hodinu (Kč)', sickReview?.contractId===contract.id && sickReview.averageHourlyCents ? sickReview.averageHourlyCents/100 : null, { step: '0.01', required: false })}
             ${contract.employment_kind === 'hpp' && contract.pay_type === 'monthly' ?
               `<label class="checkbox"><input type="checkbox" name="holidayIncluded" ${proposed?.holidayInMonthlyWage?'checked':''}> Za svátek se měsíční mzda nekrátí</label>` : ''}
             ${['dpp', 'dpc'].includes(contract.employment_kind) && contract.pay_type === 'monthly' ?
@@ -176,6 +203,10 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
           <legend>Další srážky ze mzdy</legend>
           ${amountList('Srážky s ověřeným právním důvodem a částkou', 'deductions')}
           <label class="checkbox" hidden data-deductions-review><input type="checkbox" name="deductionsReviewed"> Ověřil/a jsem právní důvod, výši a pořadí srážek.</label>
+        </fieldset>
+        <fieldset class="workbench-fieldset"><legend>Ostatní nezdanitelné příjmy</legend>
+          ${amountList('Peněžní položky s doloženým právním důvodem', 'exempt')}
+          <label class="checkbox" hidden data-exempt-review><input type="checkbox" name="exemptReviewed"> Ověřil/a jsem právní důvod a výši osvobození.</label>
         </fieldset>
         <div class="workbench-actions">
           <button type="submit" class="switch" value="preview">Spočítat zkušebně</button>
@@ -258,6 +289,14 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
       row.querySelector('input').focus()
     })
   })
+  const exemptList=form.querySelector('[data-amount-list="exempt"]')
+  const syncExemptReview=()=>{
+    const active=Boolean(exemptList.querySelector('[data-amount-row]'))
+    form.querySelector('[data-exempt-review]').hidden=!active
+    form.elements.exemptReviewed.required=active
+    if (!active) form.elements.exemptReviewed.checked=false
+  }
+  exemptList.addEventListener('click',syncExemptReview)
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
     const submitter = event.submitter
@@ -301,20 +340,24 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
       const otherDeductions = readAmounts(deductionList)
       const deductionsReviewed = form.elements.deductionsReviewed.checked
       if (![0, limits2027.healthMinimumCents].includes(healthMinimumCents)) throw new Error('Ověřte zdravotní minimum.')
-      if (submitter.value === 'preview') {
-        const result = settlePayroll2027({ month, contracts: inputRows, healthMinimumCents, otherDeductions, deductionsReviewed,
-          socialBaseYearToDateCents: integer(form, 'socialPrior', 100),
-          tax: { declarationSigned: statement.signed, taxpayerCredit: statement.taxpayerCredit } })
-        showAmounts(resultHost, result)
-      } else {
-        if (contracts.some((row) => !row.signed_on || row.record_state === 'draft') ||
-            inputRows.some((row) => row.kind !== 'executive' && !row.vacationLedger)) {
-          throw new Error('Pro uložení výplaty jsou potřeba podepsané vztahy a ověřené údaje o dovolené.')
-        }
-        const prepared = data(await client.functions.invoke('payroll-settlement-2027', { body: {
-          action: 'prepare', employeeId: employee.id, month,
-          input: { reviewed: true, rows: inputRows, healthMinimumCents, otherDeductions, deductionsReviewed },
-        } }))
+      const preview=submitter.value==='preview'
+      const input={reviewed:true,rows:inputRows,healthMinimumCents,otherDeductions,deductionsReviewed,
+        exemptIncome:readAmounts(exemptList),exemptReviewed:form.elements.exemptReviewed.checked,
+        sickReviewed:form.elements.sickReviewed?.checked === true,mealReviewed:form.elements.mealReviewed?.checked === true,
+        mealTravelDates:[...form.querySelectorAll('[name="mealTravel"]:checked')].map(field=>field.value),
+        otherMealRelief:[...form.querySelectorAll('[data-meal-relief]')]
+          .map(field=>({date:field.dataset.mealRelief,amountCents:Math.round(Number(field.value)*100)}))
+          .filter(row=>row.amountCents>0)}
+      const response=await client.functions.invoke('payroll-settlement-2027',{body:{
+        action:preview?'preview_manual':'prepare',employeeId:employee.id,month,input,
+      }})
+      if (response.error) {
+        const payload=await response.error.context?.json?.().catch(()=>null)
+        throw new Error(payload?.error || response.error.message)
+      }
+      const prepared=response.data
+      if (preview) showAmounts(resultHost,prepared.result)
+      else {
         showAmounts(resultHost, prepared.result)
         const publish = document.createElement('button')
         publish.type = 'button'
@@ -608,6 +651,20 @@ export async function renderCompanyFilings(host, { client, staff, contracts, mon
       <div class="workbench-actions"><button type="button" class="switch primary" data-accounting-pdf ${saved.length && !missing.length ? '' : 'disabled'}>Stáhnout vyúčtování mezd v PDF</button></div>
       <div data-accounting-status role="status"></div>
     </section>
+    <section class="worksheet-section">
+      <details>
+        <summary>Roční nastavení stravenkového paušálu</summary>
+        <p>OLMIKA poskytuje 130 Kč za skutečně odpracovanou směnu delší než 5 hodin. Horní hranici stravného pro výpočet osvobození zadejte jednou podle účinné vyhlášky.</p>
+        <form data-meal-rule class="workbench-actions">
+          <label class="workbench-field">Horní hranice za cestu 5 až 12 hodin (Kč)<input type="number" name="upper" min="1" max="1000" required></label>
+          <label class="workbench-field">Číslo předpisu ve Sbírce<input name="citation" placeholder="např. číslo/2026 Sb." required></label>
+          <label class="workbench-field">Odkaz na e-Sbírku<input type="url" name="source" required></label>
+          <label class="checkbox"><input type="checkbox" name="verified" required> Ověřil/a jsem rok a horní hranici ve vyhlášce.</label>
+          <button type="submit" class="switch">Uložit roční pravidlo</button>
+        </form>
+        <div data-meal-rule-status role="status"></div>
+      </details>
+    </section>
     <section class="worksheet-section" data-health-forms></section>
     <section class="worksheet-section"><h3>JMHZ</h3><p>Vydané výplaty ${saved.length} z ${staff.length}</p>
       ${missing.length ? `<p class="muted">K dořešení ${missing.map((employee) => esc(`${employee.name} ${employee.surname}`)).join(', ')}.</p>` : ''}
@@ -621,6 +678,30 @@ export async function renderCompanyFilings(host, { client, staff, contracts, mon
     registrationByContract: Object.fromEntries(row.result.details.map((contract) => [contract.id, registration.get(contract.id) || null])),
   }))
   renderHealthForms(host.querySelector('[data-health-forms]'), { month, staff, settlements, missing, cardGaps: staff.filter((employee) => !employee.insurerCode).length })
+  const mealRuleForm=host.querySelector('[data-meal-rule]')
+  const currentMealRule=await client.from('payroll_legislation_rules').select('parameters,authority_url,source_version')
+    .eq('code','MEAL_TAX_LIMIT_2027').eq('valid_from','2027-01-01').eq('active',true).maybeSingle()
+  if (currentMealRule.data) {
+    mealRuleForm.elements.upper.value=currentMealRule.data.parameters.upper_domestic_meal_czk
+    mealRuleForm.elements.citation.value=currentMealRule.data.source_version
+    mealRuleForm.elements.source.value=currentMealRule.data.authority_url
+  }
+  mealRuleForm.onsubmit=async event=>{
+    event.preventDefault()
+    const {upper,citation,source,verified}=mealRuleForm.elements
+    const status=host.querySelector('[data-meal-rule-status]')
+    event.submitter.disabled=true
+    try {
+      const response=await client.functions.invoke('payroll-settlement-2027',{body:{action:'save_meal_rule',
+        upperDomesticRate:Number(upper.value),citation:citation.value,source:source.value,verified:verified.checked}})
+      if (response.error) {
+        const payload=await response.error.context?.json?.().catch(()=>null)
+        throw new Error(payload?.error || response.error.message)
+      }
+      status.textContent=`Uloženo. Osvobozený limit je ${money.format(response.data.limitCents/100)} za směnu. Zpracujte měsíc znovu.`
+    } catch (error) {status.textContent=error.message}
+    finally {event.submitter.disabled=false}
+  }
   const accountingButton=host.querySelector('[data-accounting-pdf]')
   accountingButton.onclick=async()=>{
     accountingButton.disabled=true

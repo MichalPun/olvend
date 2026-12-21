@@ -173,12 +173,18 @@ export function createJmhzCalculationData2027({ month, settlements }) {
       ordinaryTaxCzk: settlement.tax.regularAdvanceCzk,
       separateTaxCzk: settlement.tax.separateDppAdvanceCzk + settlement.tax.separateOtherAdvanceCzk,
       socialBaseCents: settlement.socialBaseCents,
+      sickPayCents:settlement.sickPayCents ?? 0,
+      mealAllowanceExemptCents:settlement.mealAllowance?.exemptCents ?? 0,
+      mealAllowanceTaxableCents:settlement.mealAllowance?.taxableCents ?? 0,
+      otherExemptCashCents:(settlement.exemptIncome || []).reduce((total,entry)=>total+entry.amountCents,0),
       contracts: settlement.details.map((contract) => ({
         contractId: contract.id,
         employmentId: registrationByContract[contract.id] || null,
         kind: contract.kind,
         grossCents: contract.grossCents,
         vacationMinutes: contract.vacationMinutes,
+        sickMinutes:contract.sickMinutes ?? 0,
+        sickPayCents:contract.sickPayCents ?? 0,
       })),
     })),
   }

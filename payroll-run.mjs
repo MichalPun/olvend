@@ -14,7 +14,7 @@ const kindNames = { hpp: 'HPP', dpp: 'DPP', dpc: 'DPČ', executive: 'Výkon funk
 const date = new Intl.DateTimeFormat('cs-CZ', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 
-const sampleResults = sample ? januaryDryRun() : []
+const sampleResults = sample ? januaryDryRun({withAllowances:true}) : []
 
 let client
 let staff = []
@@ -64,7 +64,7 @@ async function loadPeriod() {
   const [employees, contracts, statements, legacy, profiles, children, published] = await Promise.all([
     pages(() => client.from('employees').select('id,name,surname,active,employment_start_date,employment_end_date').order('id')),
     pages(() => client.from('payroll_employment_contracts')
-      .select('id,employee_id,version_group_id,version_no,valid_from,valid_to,employment_kind,job_title,pay_type,base_amount,weekly_hours,small_scale_employment,record_state,signed_on,jmhz_employment_id')
+      .select('id,employee_id,version_group_id,version_no,valid_from,valid_to,employment_kind,job_title,pay_type,base_amount,weekly_hours,work_pattern,schedule_days_per_week,schedule_hours_per_week,health_insurance_participation,small_scale_employment,record_state,signed_on,jmhz_employment_id')
       .or(`valid_from.is.null,valid_from.lte.${monthEnd}`).order('id')),
     pages(() => client.from('payroll_tax_declaration_versions')
       .select('id,employee_id,version_no,status,signed_at,valid_from_month,valid_to_month,taxpayer_credit,disability_credit_level,ztp_p_credit,student_credit,other_employer_declaration')
@@ -248,8 +248,9 @@ function renderDraft(host, employee, draft, reopen) {
         <td>${row.kind==='executive'?'—':hours(row.vacationMinutes)}</td>
         <td class="amount">${Number.isSafeInteger(row.grossCents)?money.format(row.grossCents/100):'—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
     ${draft.sources?.length ? `<details class="month-evidence"><summary>Denní podklady (${draft.sources.length})</summary><ul>${draft.sources.map(row=>`<li>${esc(row.work_date)} · ${{route:'plán trasy',attendance:'docházka',vacation:'dovolená'}[row.source_type]} · ${hours(row.assigned_minutes)}</li>`).join('')}</ul></details>` : ''}
+    ${draft.meal?.shifts.length ? `<p>Stravenkový paušál · ${draft.meal.shifts.length} směn × 130 Kč. Ověřte případný nárok na stravné z pracovní cesty.</p>` : ''}
     ${draft.notes?.length ? `<ul class="muted">${draft.notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>` : ''}
-    ${result ? `<dl class="breakdown month-tax"><dt>Daň</dt><dd>${money.format(result.tax.totalAdvanceCzk)}</dd><dt>Sociální pojištění zaměstnance</dt><dd>${money.format(result.socialEmployeeCzk)}</dd><dt>Zdravotní pojištění zaměstnance</dt><dd>${money.format(result.healthEmployeeCzk)}</dd></dl>
+    ${result ? `<dl class="breakdown month-tax"><dt>Náhrada za nemoc</dt><dd>${money.format((result.sickPayCents || 0)/100)}</dd><dt>Nezdanitelné příjmy</dt><dd>${money.format((result.exemptIncomeCents || 0)/100)}</dd><dt>Daň</dt><dd>${money.format(result.tax.totalAdvanceCzk)}</dd><dt>Sociální pojištění zaměstnance</dt><dd>${money.format(result.socialEmployeeCzk)}</dd><dt>Zdravotní pojištění zaměstnance</dt><dd>${money.format(result.healthEmployeeCzk)}</dd></dl>
       <div class="summary"><span>K výplatě</span><strong>${money.format(result.payableCents/100)}</strong></div>` : ''}
     ${draft.canApprove && !published ? `<div class="workbench-actions">${draft.preparedId
       ? '<button type="button" class="switch primary" data-issue-payroll>Vydat výplatnici do mobilu</button>'

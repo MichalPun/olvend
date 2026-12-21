@@ -5,7 +5,7 @@ import { accountingPayrollSummary2027 } from '../payroll-accounting-report-2027.
 
 const month = '2027-01'
 const base = {
-  month,to:'2027-01-31',
+  month,to:'2027-01-31',mealLimitCents:13_000,
   profile:{data_verified_at:'2026-12-01',tax_residency_code:'CZ',health_insurer_code:'111'},
   rawContracts:[{
     id:'hpp',job_title:'Hlavní technik',employment_kind:'hpp',pay_type:'monthly',base_amount:31000,
@@ -16,8 +16,11 @@ const base = {
   earlier:[],routes:[],snapshots:[],absences:[],allocations:[],recurring:[],manualTime:[],
   attendance:Array.from({length:31},(_,index)=>index+1)
     .filter(day=>day!==1 && ![0,6].includes(new Date(Date.UTC(2027,0,day)).getUTCDay()))
-    .map(day=>({id:day,attendance_date:'2027-01-'+String(day).padStart(2,'0'),day_type:'work',
-      status:'closed',approval_status:'not_required',payable_minutes:480})),
+    .map(day=>{
+      const date='2027-01-'+String(day).padStart(2,'0')
+      return {id:day,attendance_date:date,day_type:'work',status:'closed',approval_status:'not_required',payable_minutes:480,
+        actual_start:date+'T07:00:00+01:00',actual_end:date+'T15:30:00+01:00',break_minutes:30}
+    }),
 }
 
 test('schválené směny a svátek naplní řádný HPP, daňové prohlášení se načítá z karty',()=>{
@@ -27,6 +30,7 @@ test('schválené směny a svátek naplní řádný HPP, daňové prohlášení 
   assert.equal(output.result.tax.taxpayerCreditCzk,2570)
   assert.equal(output.rows[0].paidHolidayMinutes,480)
   assert.equal(output.rows[0].paidWorkMinutes,9600)
+  assert.equal(output.result.mealAllowance.amountCents,260000)
 })
 
 test('údaj z jízdy nezmění plánovanou mzdu a stejný den se nezapočte dvakrát',()=>{
@@ -34,12 +38,16 @@ test('údaj z jízdy nezmění plánovanou mzdu a stejný den se nezapočte dvak
   const routes = [{id:12,planning_date:'2027-01-04',execution_status:'done',actual_drive_minutes:780}]
   const snapshots = [{route_id:12,work_date:'2027-01-04',planned_minutes:420,frozen_at:'2027-01-04'}]
   const attendance = base.attendance.filter(row=>row.attendance_date==='2027-01-04')
+    .map(row=>({...row,actual_end:'2027-01-04T12:30:00+01:00'}))
   const output = payrollMonthDraft2027({...base,rawContracts,routes,snapshots,attendance})
   assert.deepEqual(output.issues,[])
   assert.equal(output.sources.length,1)
   assert.equal(output.rows[0].paidWorkMinutes,420)
   assert.equal(output.result.grossCents,1_249_900)
   assert.equal(output.result.details[0].socialInsured,false)
+  const longShift=payrollMonthDraft2027({...base,rawContracts,routes,snapshots,attendance:base.attendance.filter(row=>row.id===4)})
+  assert.match(longShift.issues.join(' '),/stravné z pracovní cesty/)
+  assert.equal(longShift.meal.shifts[0].minutes,480)
   assert.match(output.notes.join(' '),/podmínek/)
 
   const waiting = payrollMonthDraft2027({...base,rawContracts,routes,snapshots:[],attendance})
@@ -68,7 +76,7 @@ test('účetní souhrn přebírá čistou mzdu, daně, odvody a náklady z tých
   assert.equal(summary.grossCents,result.grossCents)
   assert.equal(summary.netCents,result.netCents)
   assert.equal(summary.payableCents,result.payableCents)
-  assert.equal(summary.costsCents,summary.grossCents+(summary.socialEmployerCzk+summary.healthEmployerCzk)*100)
+  assert.equal(summary.costsCents,summary.grossCents+(summary.socialEmployerCzk+summary.healthEmployerCzk)*100+summary.exemptIncomeCents+summary.sickPayCents)
   assert.equal(summary.insurers[0].employeeCzk,result.healthEmployeeCzk)
   assert.equal(summary.insurers[0].employerCzk,result.healthEmployerCzk)
   assert.throws(()=>accountingPayrollSummary2027(month,[...entries,...entries]),/jednoho měsíce/)

@@ -9,12 +9,17 @@ const currency = value => money.format(value/100)
 
 export function accountingPayrollSummary2027(month, employees) {
   if (!/^2027-(0[1-9]|1[0-2])$/.test(month) || !employees.length
-    || employees.some(row=>!row.employeeId || row.settlement.month !== month)
+    || employees.some(row=>!row.employeeId || row.settlement?.month !== month)
     || new Set(employees.map(row=>row.employeeId)).size !== employees.length) throw new Error('Vyúčtování vyžaduje uzavřené výplaty jednoho měsíce.')
   const settlements = employees.map(row=>row.settlement)
   const {socialEmployerCzk,socialEmployeeCzk,healthTotalCzk,ordinaryTaxCzk,separateTaxCzk,netCents} = aggregatePayroll2027(employees)
   const healthEmployeeCzk = sum(settlements,row=>row.healthEmployeeCzk)
   const grossCents = sum(settlements,row=>row.grossCents)
+  const sickPayCents=sum(settlements,row=>row.sickPayCents ?? 0)
+  const exemptIncomeCents=sum(settlements,row=>row.exemptIncomeCents ?? 0)
+  const mealAllowanceCents=sum(settlements,row=>row.mealAllowance?.amountCents ?? 0)
+  const taxableMealCents=sum(settlements,row=>row.mealAllowance?.taxableCents ?? 0)
+  const mealShifts=sum(settlements,row=>row.mealAllowance?.shifts.length ?? 0)
   const healthEmployerCzk = healthTotalCzk - healthEmployeeCzk
   const insurerGroups = new Map()
   for (const {insurerCode,settlement} of employees) {
@@ -35,8 +40,8 @@ export function accountingPayrollSummary2027(month, employees) {
     workedMinutes:sum(settlements,row=>sum(row.details,contract=>contract.paidWorkMinutes)),
     socialBaseCents:sum(settlements,row=>row.socialBaseCents),socialEmployerCzk,socialEmployeeCzk,
     healthBaseCents:sum(settlements,row=>row.healthBaseCents),healthEmployerCzk,healthEmployeeCzk,
-    ordinaryTaxCzk,separateTaxCzk, deductionsCents:sum(settlements,row=>sum(row.otherDeductions || [],item=>item.amountCents)),
-    costsCents:grossCents + 100*(socialEmployerCzk+healthEmployerCzk),
+    ordinaryTaxCzk,separateTaxCzk,sickPayCents,exemptIncomeCents,mealAllowanceCents,taxableMealCents,mealShifts, deductionsCents:sum(settlements,row=>sum(row.otherDeductions || [],item=>item.amountCents)),
+    costsCents:grossCents + sickPayCents + exemptIncomeCents + 100*(socialEmployerCzk+healthEmployerCzk),
     insurers:[...insurerGroups.values()].sort((a,b)=>a.code.localeCompare(b.code,'cs')),
   }
 }
@@ -93,8 +98,12 @@ export async function renderAccountingPayrollPdf2027({ PDFDocument,rgb,fontkit,r
   amount('Zálohová daň po slevách',data.ordinaryTaxCzk*100)
   amount('Srážková daň',data.separateTaxCzk*100)
   amount('Další evidované srážky',data.deductionsCents)
-  amount('Čisté mzdy',data.netCents)
-  amount('Celkem k výplatě',data.payableCents)
+  amount('Čisté mzdy po dani a pojistném',data.netCents)
+  amount('Náhrady za nemoc hrazené zaměstnavatelem',data.sickPayCents)
+  amount('Nezdanitelné peněžní příjmy celkem',data.exemptIncomeCents)
+  amount(`Z toho stravenkový paušál osvobozený · ${data.mealShifts} směn po 130 Kč`,data.mealAllowanceCents-data.taxableMealCents)
+  if (data.taxableMealCents) amount('Zdaněná část stravenkového paušálu již v hrubé mzdě',data.taxableMealCents)
+  amount('Vyúčtování · celkem k výplatě',data.payableCents)
   text(`Na účet ${currency(data.bankCents)} Kč   ·   Hotově ${currency(data.cashCents)} Kč${data.withoutMethodCents ? `   ·   Bez údaje o způsobu ${currency(data.withoutMethodCents)} Kč` : ''}`,start+9,y,{color:muted,size:9})
   y+=17
   y+=6
@@ -109,14 +118,13 @@ export async function renderAccountingPayrollPdf2027({ PDFDocument,rgb,fontkit,r
   y+=6
   band('Zdravotní pojištění podle pojišťovny')
   for (const group of data.insurers) {
-    if (y>500) newPage('Zdravotní pojištění · pokračování')
+    if (y>520) newPage('Zdravotní pojištění · pokračování')
     text(`${group.code} · ${group.count} osob · vyměřovací základ ${currency(group.baseCents)} Kč`,start+9,y)
     text(`zaměstnanci ${money.format(group.employeeCzk)} · zaměstnavatel ${money.format(group.employerCzk)} Kč`,end-9,y,{right:true})
     y+=18
   }
-  if (y>505) newPage('Rozsah mzdového výstupu')
-  text('Souhrn zahrnuje složky uložené v uzavřeném výpočtu OLVENDU.',start,y+16,{color:muted,size:9})
-  text('Samostatně evidované nezdanitelné příjmy, zálohy, bonusy a plnění mimo výpočet ověřte v účetních podkladech.',start,y+30,{color:muted,size:9})
+  if (y>517) newPage('Rozsah mzdového výstupu')
+  text('Souhrn vychází z uzavřených mzdových výpočtů za vybrané období.',start,y+14,{color:muted,size:9})
 
   const cols = [370,470,545,665,end-9]
   const detailHeader = () => {
@@ -131,7 +139,7 @@ export async function renderAccountingPayrollPdf2027({ PDFDocument,rgb,fontkit,r
   detailHeader()
   for (const employee of data.employees) {
     const row = employee.settlement
-    if (y + 60 + row.details.length*16 > 546) {newPage('Rozpis · pokračování');detailHeader()}
+    if (y + 80 + row.details.length*16 > 546) {newPage('Rozpis · pokračování');detailHeader()}
     line(y-10)
     text(employee.employeeName,start+9,y,{font:bold,size:12,max:560})
     y+=18
@@ -145,7 +153,10 @@ export async function renderAccountingPayrollPdf2027({ PDFDocument,rgb,fontkit,r
       y+=16
     }
     text(`Soc. poj. ${money.format(row.socialEmployeeCzk)} Kč  ·  Zdr. poj. ${money.format(row.healthEmployeeCzk)} Kč  ·  Daň ${money.format(row.tax.totalAdvanceCzk)} Kč`,start+9,y,{size:9})
-    text(`Čistá ${currency(row.netCents)} Kč    K výplatě ${currency(row.payableCents)} Kč`,end-9,y,{font:bold,right:true})
+    text(`Čistá mzda ${currency(row.netCents)} Kč`,end-9,y,{font:bold,right:true})
+    y+=16
+    text(`Náhrada za nemoc ${currency(row.sickPayCents ?? 0)} Kč  ·  Nezdanitelné příjmy ${currency(row.exemptIncomeCents ?? 0)} Kč  ·  z toho paušál ${currency(row.mealAllowance?.exemptCents ?? 0)} Kč`,start+9,y,{size:9})
+    text(`Vyúčtování ${currency(row.payableCents)} Kč`,end-9,y,{font:bold,right:true})
     y+=22
   }
   for (const [index,current] of pdf.getPages().entries()) {

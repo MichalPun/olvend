@@ -1,3 +1,4 @@
+import { sickCompensation2027 } from './payroll-allowances-2027.mjs'
 import { calculateMonthlyTaxAdvance2027 } from './payroll-2027.mjs'
 
 // Pro lednovou zkoušku používáme standardní režim českého zaměstnance
@@ -67,6 +68,7 @@ function earningsForContract(row) {
   const rate = nonnegative(row.rateCents, 'Chybí sjednaná sazba.')
   const worked = nonnegative(row.paidWorkMinutes, 'Chybí přidělená docházka.')
   const holiday = nonnegative(row.paidHolidayMinutes, 'Chybí hodiny placených svátků.')
+  const sickMinutes = nonnegative(row.sickMinutes ?? 0, 'Ověřte hodiny náhrady při nemoci.')
   const vacation = nonnegative(row.vacationMinutes, 'Chybí čerpání dovolené v měsíci.')
   const additionalEarnings = namedAmounts(row.additionalEarnings ?? [], 'Každá další zdanitelná složka potřebuje název a kladnou částku.')
   const bonusCents = sum(additionalEarnings, (item) => item.amountCents)
@@ -75,14 +77,14 @@ function earningsForContract(row) {
   }
   let baseCents
   if (kind === 'executive') {
-    if (payType !== 'monthly' || worked || holiday || vacation) throw new RangeError('Odměna jednatele vyžaduje samostatný měsíční podklad.')
+    if (payType !== 'monthly' || worked || holiday || vacation || sickMinutes) throw new RangeError('Odměna jednatele vyžaduje samostatný měsíční podklad.')
     baseCents = rate
   } else if (payType === 'hourly') {
     if (worked && rate < limits2027.minimumHourlyCents) throw new RangeError('Hodinová sazba vyžaduje kontrolu minimální mzdy.')
     baseCents = Math.round(rate * worked / 60)
   } else if (payType === 'monthly' && kind === 'hpp') {
     const scheduled = nonnegative(row.scheduledMinutes, 'Chybí měsíční fond.')
-    if (!scheduled || worked + holiday + vacation > scheduled) throw new RangeError('Měsíční fond a započtené hodiny se neshodují.')
+    if (!scheduled || worked + holiday + vacation + sickMinutes > scheduled) throw new RangeError('Měsíční fond a započtené hodiny se neshodují.')
     baseCents = Math.round(rate * (worked + (row.holidayInMonthlyWage ? holiday : 0)) / scheduled)
   } else if (payType === 'monthly' && (kind === 'dpp' || kind === 'dpc')) {
     if (typeof row.monthlyAmountEarned !== 'boolean') throw new TypeError('Ověřte nárok na sjednanou měsíční odměnu dohody.')
@@ -97,15 +99,17 @@ function earningsForContract(row) {
   const vacationPayCents = Math.round(average * vacation / 60)
   const holidayPayCents = Math.round(average * (compensated - vacation) / 60)
   const vacationBalance = row.vacationLedger ? vacationInHours({ ...row.vacationLedger, kind }) : null
+  if (sickMinutes && row.sickAverageHourlyCents < limits2027.minimumHourlyCents) throw new RangeError('Ověřte nejnižší použitelný průměrný hodinový výdělek pro nemoc.')
+  const sickPayCents = sickMinutes ? sickCompensation2027(sickMinutes,row.sickAverageHourlyCents) : 0
   const earnedCents = baseCents + vacationPayCents + holidayPayCents + bonusCents
   // § 142 odst. 2 ZP. Zaokrouhluje se součet mzdových složek vztahu, nikoliv každá položka zvlášť.
   const grossCents = kind === 'executive' ? earnedCents : Math.ceil(earnedCents / 100) * 100
-  return { ...row, baseCents, vacationPayCents, holidayPayCents, additionalEarnings, bonusCents, grossCents,
+  return { ...row, baseCents, sickMinutes, sickPayCents, vacationPayCents, holidayPayCents, additionalEarnings, bonusCents, grossCents,
     roundingCents: grossCents - earnedCents, vacation: vacationBalance }
 }
 
 export function settlePayroll2027({ month, contracts, tax, healthMinimumCents, socialBaseYearToDateCents,
-  otherDeductions = [], deductionsReviewed = false }) {
+  otherDeductions = [], deductionsReviewed = false, exemptIncome = [], exemptReviewed = false, mealAllowance = null }) {
   if (!Array.isArray(contracts) || !contracts.length || new Set(contracts.map((row) => row.id)).size !== contracts.length ||
     contracts.some((row) => !row.id)) throw new TypeError('Každý samostatný vztah musí mít jeden zúčtovací řádek.')
   nonnegative(healthMinimumCents, 'Chybí ověřené zdravotní minimum pro osobu a měsíc.')
@@ -144,9 +148,14 @@ export function settlePayroll2027({ month, contracts, tax, healthMinimumCents, s
   if (netCents < 0) throw new RangeError('Srážky převyšují hrubý příjem. Výplata vyžaduje kontrolu.')
   const deductions = namedAmounts(otherDeductions, 'Každá další srážka potřebuje název a kladnou částku.')
   if (deductions.length && deductionsReviewed !== true) throw new RangeError('Potvrďte kontrolu dalších srážek.')
-  const payableCents = netCents - sum(deductions, (item) => item.amountCents)
+  const approvedExempt = namedAmounts(exemptIncome, 'Doplňte právní důvod a částku nezdanitelného peněžního příjmu.')
+  if (approvedExempt.length && !exemptReviewed) throw new RangeError('Potvrďte doložení nezdanitelných peněžních příjmů.')
+  const mealAllowanceExemptCents = nonnegative(mealAllowance?.exemptCents ?? 0,'Chybí částka osvobozeného paušálu.')
+  const sickPayCents = sum(details, row => row.sickPayCents)
+  const exemptIncomeCents = sum(approvedExempt, item => item.amountCents) + mealAllowanceExemptCents
+  const payableCents = netCents + sickPayCents + exemptIncomeCents - sum(deductions, item => item.amountCents)
   if (payableCents < 0) throw new RangeError('Další srážky převyšují čistý příjem.')
-  return { month, details, grossCents, netCents, payableCents, otherDeductions: deductions,
+  return { month, details, grossCents, netCents, payableCents, otherDeductions: deductions, sickPayCents, exemptIncomeCents, exemptIncome:approvedExempt, mealAllowance,
     tax: taxResult, socialBaseCents, socialEmployeeCzk, healthActualBaseCents,
     healthBaseCents, healthEmployeeCzk, healthEmployerCzk, healthTotalCzk, healthMinimumAdjustmentCzk }
 }
