@@ -1,11 +1,13 @@
 import { contractsForPayrollMonth } from './payroll-2027.mjs'
 import { januaryDryRun } from './payroll-dry-run-2027.mjs'
-import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs'
+import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=20261221-month'
 
 const byId = (id) => document.getElementById(id)
 const period = byId('period')
 const detail = byId('detail')
 const people = byId('people')
+const processButton = byId('process-month')
+const toolbar = byId('month-toolbar')
 const sample = new URLSearchParams(location.search).get('ukazka') === '1'
 const money = new Intl.NumberFormat('cs-CZ', { style: 'currency', currency: 'CZK', maximumFractionDigits: 2 })
 const kindNames = { hpp: 'HPP', dpp: 'DPP', dpc: 'DPČ', executive: 'Výkon funkce', other: 'Jiný vztah' }
@@ -20,7 +22,12 @@ let allContracts = []
 let declarations = []
 let legacyDeclarations = []
 let declarationsWithChildren = new Set()
-let selectedId
+let selectedId = 'overview'
+let drafts = new Map()
+let issued = new Map()
+const reviewed = new Set()
+let batchSaving = false
+let batchId = 0
 let loadSequence = 0
 
 function rangeEnd(month) {
@@ -40,6 +47,11 @@ async function pages(makeQuery) {
 
 async function loadPeriod() {
   const sequence = ++loadSequence
+  batchId++
+  drafts = new Map()
+  issued = new Map()
+  reviewed.clear()
+  processButton.disabled = true
   if (!/^2027-(0[1-9]|1[0-2])$/.test(period.value)) {
     byId('status').textContent = 'Zvolte měsíc roku 2027.'
     byId('workspace').hidden = true
@@ -49,7 +61,7 @@ async function loadPeriod() {
   const year = Number(period.value.slice(0, 4))
   byId('status').textContent = 'Načítám mzdové karty pro vybrané období.'
   byId('workspace').hidden = true
-  const [employees, contracts, statements, legacy, profiles, children] = await Promise.all([
+  const [employees, contracts, statements, legacy, profiles, children, published] = await Promise.all([
     pages(() => client.from('employees').select('id,name,surname,active,employment_start_date,employment_end_date').order('id')),
     pages(() => client.from('payroll_employment_contracts')
       .select('id,employee_id,version_group_id,version_no,valid_from,valid_to,employment_kind,job_title,pay_type,base_amount,weekly_hours,small_scale_employment,record_state,signed_on,jmhz_employment_id')
@@ -61,6 +73,8 @@ async function loadPeriod() {
       .select('id,employee_id,signed').eq('tax_year', year).order('id')),
     pages(() => client.from('payroll_employee_profiles').select('employee_id,tax_residency_code,data_verified_at,health_insurer_code').order('employee_id')),
     pages(() => client.from('payroll_tax_declaration_children').select('declaration_version_id').eq('claimed', true).order('id')),
+    pages(() => client.from('payroll_settlements_2027').select('employee_id,result')
+      .eq('period_month',period.value+'-01').not('published_at','is',null).order('employee_id')),
   ]).catch((error) => {
     if (sequence === loadSequence) showLoadError(error)
     return []
@@ -85,7 +99,9 @@ async function loadPeriod() {
   declarations = statements
   legacyDeclarations = legacy
   declarationsWithChildren = new Set(children.map((child) => child.declaration_version_id))
-  if (!staff.some(({ id }) => id === selectedId)) selectedId = staff[0]?.id
+  issued = new Map(published.map(row=>[row.employee_id,row.result]))
+  selectedId = 'overview'
+  processButton.disabled = !staff.length
   byId('status').textContent = ''
   renderWorkspace()
 }
@@ -119,11 +135,21 @@ function renderWorkspace() {
     const button = document.createElement('button')
     button.className = 'people-list'
     button.type = 'button'
-    button.textContent = 'Podání za měsíc'
+    button.textContent = 'Podání a výstupy'
     button.setAttribute('aria-pressed', String(selectedId === 'filings'))
     button.dataset.employee = 'filings'
     people.append(button)
   }
+  {
+    const overview = document.createElement('button')
+    overview.className = 'people-list'
+    overview.type = 'button'
+    overview.textContent = 'Přehled měsíce'
+    overview.dataset.employee = 'overview'
+    overview.setAttribute('aria-pressed',String(selectedId === 'overview'))
+    people.prepend(overview)
+  }
+  if (selectedId === 'overview') {renderOverview();return}
   if (selectedId === 'filings') {
     detail.innerHTML = '<div data-filings><p class="empty">Načítám uzavřené výplaty.</p></div>'
     const host = detail.querySelector('[data-filings]')
@@ -134,6 +160,126 @@ function renderWorkspace() {
   }
   if (employee) renderEmployee(employee)
   else detail.innerHTML = '<p class="empty">Pro toto období nebyli nalezeni žádní zaměstnanci.</p>'
+}
+
+function renderOverview() {
+  const values = staff.map(employee => ({ employee, draft:drafts.get(employee.id), published:issued.get(employee.id) }))
+  const ready = values.filter(row=>row.draft?.result && !row.published).length
+  const blocked = values.filter(row=>row.draft?.issues?.length && !row.published).length
+  const count = (value, label) => `<span><strong>${value}</strong> ${label}</span>`
+  const selectable = values.some(({draft,published})=>draft?.canApprove && !draft.preparedId && !published)
+  detail.innerHTML = `<header class="person-heading"><div><h2>${esc(date.format(new Date(period.value+'-01T00:00:00Z')))}</h2><p>Měsíční přehled mezd</p></div></header>
+    <div class="month-metrics">${count(staff.length,'zaměstnanců')} ${count(ready,'ke kontrole')} ${count(blocked,'k dořešení')} ${count(issued.size,'vydaných')}</div>
+    ${selectable ? `<div class="workbench-actions monthly-approve"><button class="switch primary" type="button" data-approve-reviewed ${!reviewed.size || batchSaving ? 'disabled' : ''}>Potvrdit zkontrolované (${reviewed.size})</button></div>` : ''}
+    <div class="table-wrap">
+      <table class="month-table"><thead><tr><th>Zaměstnanec</th><th>Úvazky</th><th>Stav</th><th class="amount">Hrubá mzda</th><th class="amount">K výplatě</th><th scope="col">Kontrola</th></tr></thead>
+      <tbody>${values.map(({employee,draft,published}) => {
+        const result = published || draft?.result
+        const title = published ? 'Vydáno' : draft?.preparedId ? 'Zkontrolováno' : result ? 'Ke kontrole' : draft ? 'K dořešení' : 'Čeká na výpočet'
+        const kinds = allContracts.filter(row=>row.employee_id===employee.id).map(row=>kindNames[row.employment_kind]).join(' · ')
+        return `<tr><th scope="row"><button type="button" class="table-person" data-review-employee="${esc(employee.id)}">${esc(employee.surname)} ${esc(employee.name)}</button></th>
+          <td>${esc(kinds || '—')}</td><td><span class="tag ${draft?.issues?.length ? 'warning' : ''}">${title}</span>
+          ${draft?.issues?.length ? `<small>${esc(draft.issues[0])}${draft.issues.length>1 ? ` (+${draft.issues.length-1})` : ''}</small>` : ''}</td>
+          <td class="amount">${result ? money.format(result.grossCents/100) : '—'}</td>
+          <td class="amount">${result ? money.format(result.payableCents/100) : '—'}</td>
+          <td>${draft?.canApprove && !draft.preparedId && !published ? `<label class="checkbox"><input type="checkbox" data-reviewed="${esc(employee.id)}" ${reviewed.has(employee.id)?'checked':''} ${batchSaving?'disabled':''} aria-label="Zkontrolováno: ${esc(employee.surname)} ${esc(employee.name)}"> Hotovo</label>` : '—'}</td></tr>`
+      }).join('') || '<tr><td colspan="6">Pro období nejsou evidováni žádní zaměstnanci.</td></tr>'}</tbody></table>
+    </div>`
+}
+
+async function invokePayroll(body) {
+  const {data,error} = await client.functions.invoke('payroll-settlement-2027',{body})
+  if (error) {
+    const response = await error.context?.json?.().catch(()=>null)
+    throw new Error(response?.error || 'Mzdovou službu se nepodařilo načíst.')
+  }
+  return data
+}
+
+async function processMonth(event) {
+  event.preventDefault()
+  const month = period.value
+  reviewed.clear()
+  if (sample) {
+    drafts = new Map(sampleResults.map(entry=>[entry.employeeId,{result:entry.settlement}]))
+    selectedId='overview'
+    renderWorkspace()
+    return
+  }
+  const id = ++batchId
+  const employees = staff.filter(employee=>!issued.has(employee.id))
+  drafts = new Map()
+  selectedId = 'overview'
+  processButton.disabled = true
+  let next = 0
+  let done = 0
+  const progress = () => { byId('status').textContent = `Zpracováno ${done} / ${employees.length}` }
+  progress()
+  renderWorkspace()
+  async function worker() {
+    while (id === batchId && next < employees.length) {
+      const employee = employees[next++]
+      const draft = await invokePayroll({action:'preview_automatic',employeeId:employee.id,month}).catch(error=>({issues:[error.message]}))
+      if (id !== batchId) return
+      drafts.set(employee.id,draft)
+      done++
+      progress()
+      if (selectedId === 'overview') renderOverview()
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(3,employees.length)},worker))
+  if (id !== batchId) return
+  processButton.disabled = false
+  byId('status').textContent = employees.length ? 'Měsíční návrhy jsou připravené. Otevřete zaměstnance ke kontrole.' : 'Všechny výplaty jsou již vydané.'
+  if (selectedId !== 'overview' && drafts.has(selectedId)) renderWorkspace()
+}
+
+function renderDraft(host, employee, draft, reopen) {
+  const result = draft?.result
+  const published = issued.has(employee.id)
+  const rows = result?.details || draft?.rows || []
+  const hours = value => (value/60).toLocaleString('cs-CZ',{maximumFractionDigits:2}) + ' h'
+  host.innerHTML = `<section class="worksheet-section month-draft">
+    <h3>${published ? 'Vydaná výplata' : 'Měsíční návrh'}</h3>
+    ${draft.issues?.length ? `<ul class="month-issues">${draft.issues.map(issue=>`<li>${esc(issue)}</li>`).join('')}</ul>` : ''}
+    ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Úvazek</th><th>Placené hodiny</th><th>Dovolená</th><th class="amount">Hrubá mzda</th></tr></thead>
+      <tbody>${rows.map(row=>`<tr><td><strong>${esc(kindNames[row.kind] || row.kind)}</strong> · ${esc(row.title)}</td>
+        <td>${row.kind==='executive'?'—':`${hours(row.paidWorkMinutes)} · ${row.source==='route'?'plán trasy':'docházka'}`}</td>
+        <td>${row.kind==='executive'?'—':hours(row.vacationMinutes)}</td>
+        <td class="amount">${Number.isSafeInteger(row.grossCents)?money.format(row.grossCents/100):'—'}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${draft.sources?.length ? `<details class="month-evidence"><summary>Denní podklady (${draft.sources.length})</summary><ul>${draft.sources.map(row=>`<li>${esc(row.work_date)} · ${{route:'plán trasy',attendance:'docházka',vacation:'dovolená'}[row.source_type]} · ${hours(row.assigned_minutes)}</li>`).join('')}</ul></details>` : ''}
+    ${draft.notes?.length ? `<ul class="muted">${draft.notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>` : ''}
+    ${result ? `<dl class="breakdown month-tax"><dt>Daň</dt><dd>${money.format(result.tax.totalAdvanceCzk)}</dd><dt>Sociální pojištění zaměstnance</dt><dd>${money.format(result.socialEmployeeCzk)}</dd><dt>Zdravotní pojištění zaměstnance</dt><dd>${money.format(result.healthEmployeeCzk)}</dd></dl>
+      <div class="summary"><span>K výplatě</span><strong>${money.format(result.payableCents/100)}</strong></div>` : ''}
+    ${draft.canApprove && !published ? `<div class="workbench-actions">${draft.preparedId
+      ? '<button type="button" class="switch primary" data-issue-payroll>Vydat výplatnici do mobilu</button>'
+      : '<button type="button" class="switch primary" data-approve-payroll>Potvrdit kontrolu</button>'}</div>` : ''}
+    ${result && !draft.canApprove && !published ? '<p class="muted">Výpočet je nanečisto. Kontrolu lze potvrdit po skončení měsíce.</p>' : ''}
+    <div data-draft-message role="status"></div>
+  </section>`
+  const approve = host.querySelector('[data-approve-payroll]')
+  const issue = host.querySelector('[data-issue-payroll]')
+  const act = async (button, action) => {
+    const month = period.value
+    button.disabled = true
+    try {
+      const data = await invokePayroll(action)
+      if (period.value !== month) return
+      if (action.action === 'prepare_automatic') {
+        draft.preparedId = data.id
+        reviewed.delete(employee.id)
+      }
+      else issued.set(employee.id,result)
+      if (host.isConnected) reopen()
+    } catch (error) {
+      if (host.isConnected) host.querySelector('[data-draft-message]').textContent = error.message
+      button.disabled = false
+    }
+  }
+  approve?.addEventListener('click',()=>act(approve,{action:'prepare_automatic',employeeId:employee.id,month:period.value,revision:draft.revision,approved:true}))
+  issue?.addEventListener('click',()=>{
+    if (confirm('Vydat zaměstnanci výplatnici do sekce Moje?')) act(issue,{action:'publish',settlementId:draft.preparedId,approved:true})
+  })
 }
 
 function renderEmployee(employee) {
@@ -155,10 +301,26 @@ function renderEmployee(employee) {
     host.innerHTML = '<p class="empty">Pro tento měsíc chybí pracovní vztahy na mzdové kartě.</p>'
     return
   }
-  renderPayrollWorkbench(host, { client, employee, month: period.value, contracts, statement }).catch((error) => {
-    if (!host.isConnected) return
-    host.textContent = 'Mzdové podklady se nepodařilo načíst. ' + error.message
+  const draft = issued.has(employee.id) ? {result:issued.get(employee.id)} : drafts.get(employee.id)
+  const openWorkbench = workbench => renderPayrollWorkbench(workbench, {client,employee,month:period.value,contracts,statement,draft}).catch(error => {
+    if (workbench.isConnected) workbench.textContent = 'Mzdové podklady se nepodařilo načíst. ' + error.message
   })
+  if (!draft) return openWorkbench(host)
+  const preview = document.createElement('div')
+  host.append(preview)
+  renderDraft(preview,employee,draft,()=>renderEmployee(employee))
+  if (!issued.has(employee.id)) {
+    const manual = document.createElement('details')
+    manual.className = 'worksheet-section'
+    manual.innerHTML = '<summary>Upravit mzdové podklady</summary><div data-manual></div>'
+    manual.addEventListener('toggle',()=>{
+      if (manual.open && !manual.dataset.loaded) {
+        manual.dataset.loaded = '1'
+        openWorkbench(manual.querySelector('[data-manual]'))
+      }
+    })
+    host.append(manual)
+  }
 }
 
 function renderSample(host, entry) {
@@ -203,6 +365,56 @@ function showLoadError(error) {
   byId('status').textContent = 'Mzdové údaje se nepodařilo načíst. Obnovte stránku a zkuste to znovu.'
 }
 
+async function approveReviewed() {
+  const month = period.value
+  batchSaving=true
+  processButton.disabled=true
+  period.disabled=true
+  renderOverview()
+  let approved=0
+  let failed=0
+  try {
+    for (const employeeId of [...reviewed]) {
+      const current=drafts.get(employeeId)
+      try {
+        const saved=await invokePayroll({action:'prepare_automatic',employeeId,month,revision:current.revision,approved:true})
+        current.preparedId=saved.id
+        reviewed.delete(employeeId)
+        approved++
+      } catch (error) {
+        current.issues=[error.message]
+        failed++
+      }
+    }
+    byId('status').textContent=failed ? `Uloženo ${approved}. Zkontrolujte ${failed} neuložených výpočtů.` : `Uloženo ${approved} zkontrolovaných výpočtů.`
+  } finally {
+    batchSaving=false
+    processButton.disabled=!staff.length
+    period.disabled=false
+    if (selectedId==='overview') renderOverview()
+  }
+}
+
+detail.addEventListener('change',event=>{
+  const input=event.target.closest('[data-reviewed]')
+  if (!input) return
+  if (input.checked) reviewed.add(input.dataset.reviewed)
+  else reviewed.delete(input.dataset.reviewed)
+  const button=detail.querySelector('[data-approve-reviewed]')
+  button.textContent=`Potvrdit zkontrolované (${reviewed.size})`
+  button.disabled=!reviewed.size
+})
+
+toolbar.addEventListener('submit',processMonth)
+detail.addEventListener('click',event=>{
+  if (event.target.closest('[data-approve-reviewed]')) {void approveReviewed();return}
+  const button = event.target.closest('[data-review-employee]')
+  if (!button) return
+  selectedId = button.dataset.reviewEmployee
+  renderWorkspace()
+  people.querySelector('[aria-pressed="true"]')?.focus()
+})
+
 people.addEventListener('click', (event) => {
   const button = event.target.closest('button[data-employee]')
   if (!button) return
@@ -217,7 +429,10 @@ async function init() {
     staff = sampleResults.map((item) => ({
       id: item.employeeId, name: item.employeeName, surname: '',
     }))
-    selectedId = staff[0].id
+    allContracts = sampleResults.flatMap(entry=>entry.settlement.details.map(row=>({employee_id:entry.employeeId,employment_kind:row.kind})))
+    selectedId = 'overview'
+    toolbar.hidden=false
+    processButton.disabled=false
     period.disabled = true
     byId('mode-link').textContent = 'Tvorba výplaty'
     byId('mode-link').href = './payroll-run.html'
@@ -235,6 +450,13 @@ async function init() {
   const sidebar = document.createElement('script')
   sidebar.src = './sidebar.js'
   document.body.append(sidebar)
+  const localMonth = new Intl.DateTimeFormat('sv-SE',{
+    year:'numeric',month:'2-digit',timeZone:'Europe/Prague',
+  }).format(new Date())
+  const [year,number] = localMonth.split('-').map(Number)
+  const previous = new Date(Date.UTC(year,number-2,1)).toISOString().slice(0,7)
+  period.value = previous < '2027-01' ? '2027-01' : previous > '2027-12' ? '2027-12' : previous
+  toolbar.hidden = false
   period.addEventListener('change', () => loadPeriod().catch(showLoadError))
   await loadPeriod()
 }

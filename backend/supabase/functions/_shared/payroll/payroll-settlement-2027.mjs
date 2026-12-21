@@ -8,6 +8,7 @@ export const limits2027 = Object.freeze({
   healthMinimumCents: 2_490_000,
   socialAnnualCapCents: 247_982_400,
   minimumHourlyCents: 14_830,
+  minimumMonthlyCents: 2_490_000,
 })
 
 const sum = (rows, get) => rows.reduce((total, row) => total + get(row), 0)

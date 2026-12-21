@@ -29,12 +29,12 @@ export const sampleHealthEvents = [{ code: 'P', date: '2027-01-01', insuranceNum
 
 export function januaryDryRun() {
   return [
-    { employeeId: 'sample-1', employeeName: 'Jana Novotná', insurerCode: '111',
+    { employeeId: 'sample-1', employeeName: 'Jana Novotná', paymentMethod:'bank', insurerCode: '111',
       settlement: settlePayroll2027({ ...common, contracts: [salary, operator, executive] }) },
-    { employeeId: 'sample-2', employeeName: 'Pavel Dvořák', insurerCode: '111',
+    { employeeId: 'sample-2', employeeName: 'Pavel Dvořák', paymentMethod:'bank', insurerCode: '111',
       settlement: settlePayroll2027({ ...common, contracts: [{ ...salary, paidWorkMinutes: 9_600, vacationMinutes: 0,
         vacationLedger: { ...salary.vacationLedger, carryMinutes: 0, usedMinutes: 0 } }, operator, executive] }) },
-    { employeeId: 'sample-3', employeeName: 'Karel Malý', insurerCode: '111',
+    { employeeId: 'sample-3', employeeName: 'Karel Malý', paymentMethod:'cash', insurerCode: '111',
       settlement: settlePayroll2027({ ...common, healthMinimumCents: 0,
         tax: { declarationSigned: false, taxpayerCredit: false }, contracts: [maintenance, executive] }) },
   ]

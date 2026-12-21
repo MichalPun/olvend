@@ -1,3 +1,4 @@
+import { downloadAccountingPayrollPdf2027 } from './payroll-accounting-report-2027.mjs'
 import { renderJmhzPanel } from './payroll-jmhz-panel-2027.mjs'
 import { settlePayroll2027, limits2027 } from './payroll-settlement-2027.mjs'
 import { createJmhzCalculationData2027, createHealthPpz2027, createHealthHoz2027, healthEventCodes, healthFilingFormats, healthPaymentDueDate2027, healthPaymentOverview2027, healthPpzTotals2027 } from './payroll-filings-2027.mjs'
@@ -67,7 +68,7 @@ function readAmounts(list) {
   }))
 }
 
-export async function renderPayrollWorkbench(host, { client, employee, month, contracts, statement }) {
+export async function renderPayrollWorkbench(host, { client, employee, month, contracts, statement, draft }) {
   const from = month + '-01'
   const to = rangeEnd(month)
   const initial = await Promise.all([
@@ -106,6 +107,10 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
   const key = (type, id, date) => `${type}:${id}:${date}`
   const bySource = new Map(allocations.map((row) => [key(row.source_type, row.source_id, row.work_date), row]))
   const awaiting = sources.filter((row) => row.type !== 'vacation' && !bySource.has(key(row.type, row.id, row.date))).length
+  const draftByKey = new Map((draft?.sources || []).map(row=>[key(row.source_type,row.source_id,row.work_date),row]))
+  const draftByContract = new Map((draft?.rows || []).map(row=>[row.id,row]))
+  const suggestedAssignments = sources.filter(row=>row.ready && !bySource.has(key(row.type,row.id,row.date))
+    && draftByKey.has(key(row.type,row.id,row.date)))
   const readyRoutes = sources.filter((row) => row.type === 'route' && row.ready && !bySource.has(key(row.type, row.id, row.date)))
   const otherAbsences = absences.filter((row) => row.status !== 'approved' || row.request_type !== 'vacation').length
 
@@ -116,18 +121,20 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
       <tbody>${sources.map((row, index) => {
         const allocation = bySource.get(key(row.type, row.id, row.date))
         const applicable = row.type === 'attendance' ? attendanceContracts : onlyOrdinary
-        const suggested = allocation?.contract_id || (row.type === 'route' && operatorContracts.length === 1 ? operatorContracts[0].id :
+        const proposed = draftByKey.get(key(row.type,row.id,row.date))
+        const suggested = allocation?.contract_id || proposed?.contract_id || (row.type === 'route' && operatorContracts.length === 1 ? operatorContracts[0].id :
           row.type !== 'route' && applicable.length === 1 ? applicable[0].id : '')
         return `<tr data-source="${index}">
           <td>${esc(row.date)}</td><td>${requestNames[row.type]}${row.label ? `<div class="muted">${esc(row.label)}</div>` : ''}</td>
-          <td>${row.type === 'vacation' ? numberField('minutes', 'Minuty', allocation?.assigned_minutes, { required: false }) : row.minutes ? hours(row.minutes) : 'Chybí čas'}</td>
+          <td>${row.type === 'vacation' ? numberField('minutes', 'Minuty', allocation?.assigned_minutes ?? proposed?.assigned_minutes, { required: false }) : row.minutes ? hours(row.minutes) : 'Chybí čas'}</td>
           <td><select aria-label="Pracovní vztah pro ${esc(row.date)}"><option value="">Vyberte</option>${applicable.map((contract) =>
             `<option value="${esc(contract.id)}" ${contract.id === suggested ? 'selected' : ''}>${titles[contract.employment_kind]} · ${esc(contract.job_title)}</option>`).join('')}</select></td>
           <td><button class="switch" type="button" data-assign ${row.ready ? '' : 'disabled'}>${allocation ? 'Upravit' : 'Přiřadit'}</button></td>
         </tr>`
       }).join('') || '<tr><td colspan="5">Pro toto období zatím nejsou přidělené trasy, schválené směny ani dovolená.</td></tr>'}</tbody></table></div>
       <p class="muted">U operátorů je zdrojem pracovních minut uložený plán trasy. Zákonná evidence odpracované doby je vedena zvlášť.</p>
-      ${operatorContracts.length === 1 && readyRoutes.length ?
+      ${suggestedAssignments.length ? `<button class="switch" type="button" data-apply-suggested>Použít ověřená přiřazení (${suggestedAssignments.length})</button>` : ''}
+      ${!suggestedAssignments.length && operatorContracts.length === 1 && readyRoutes.length ?
         `<button class="switch" type="button" data-assign-routes>Přiřadit trasy k úvazku operátora (${readyRoutes.length})</button>` : ''}
       ${otherAbsences ? `<p class="error-text">${otherAbsences} nepřítomností vyžaduje kontrolu před výpočtem.</p>` : ''}
     </details>
@@ -135,10 +142,11 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
       <h3>2. Výpočet měsíční mzdy</h3>
       <form data-workbench-form>
         <div class="workbench-fieldset">
-          <label class="workbench-field">Zdravotní minimum<select name="health" required><option value="">Ověřte v kartě</option><option value="2490000">Celý měsíc · 24 900 Kč</option><option value="0">Bez doplatku · ověřená výjimka</option></select></label>
-          ${numberField('socialPrior', 'Sociální základ od počátku roku (Kč)', month === '2027-01' ? 0 : null, { step: '0.01' })}
+          <label class="workbench-field">Zdravotní minimum<select name="health" required><option value="">Ověřte v kartě</option><option value="2490000" ${draft?.healthMinimumCents === limits2027.healthMinimumCents ? 'selected' : ''}>Celý měsíc · 24 900 Kč</option><option value="0" ${draft?.healthMinimumCents === 0 ? 'selected' : ''}>Bez doplatku · ověřená výjimka</option></select></label>
+          ${numberField('socialPrior', 'Sociální základ od počátku roku (Kč)', draft?.socialBaseYearToDateCents != null ? draft.socialBaseYearToDateCents/100 : month === '2027-01' ? 0 : null, { step: '0.01' })}
         </div>
         ${contracts.map((contract) => {
+          const proposed = draftByContract.get(contract.id)
           const current = allocations.filter((entry) => entry.contract_id === contract.id)
           const worked = current.filter((entry) => entry.source_type !== 'vacation').reduce((total, entry) => total + entry.assigned_minutes, 0)
           const earnedLeave = current.filter((entry) => entry.source_type === 'vacation').reduce((total, entry) => total + entry.assigned_minutes, 0)
@@ -146,13 +154,13 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
           return `<fieldset class="workbench-fieldset" data-contract="${esc(contract.id)}">
             <legend>${titles[contract.employment_kind]} · ${esc(contract.job_title)}</legend>
             <p>${hours(worked)} práce · ${hours(earnedLeave)} dovolené</p>
-            ${contract.employment_kind === 'hpp' && contract.pay_type === 'monthly' ? numberField('fund', 'Fond směn včetně svátků (min)', null) : ''}
-            ${numberField('holiday', 'Placené svátky (min)', 0)}
+            ${contract.employment_kind === 'hpp' && contract.pay_type === 'monthly' ? numberField('fund', 'Fond směn včetně svátků (min)', proposed?.scheduledMinutes || null) : ''}
+            ${numberField('holiday', 'Placené svátky (min)', proposed?.paidHolidayMinutes || 0)}
             ${numberField('average', 'Průměrný nebo pravděpodobný výdělek za hodinu (Kč)', null, { step: '0.01', required: false })}
             ${contract.employment_kind === 'hpp' && contract.pay_type === 'monthly' ?
-              '<label class="checkbox"><input type="checkbox" name="holidayIncluded"> Za svátek se měsíční mzda nekrátí</label>' : ''}
+              `<label class="checkbox"><input type="checkbox" name="holidayIncluded" ${proposed?.holidayInMonthlyWage?'checked':''}> Za svátek se měsíční mzda nekrátí</label>` : ''}
             ${['dpp', 'dpc'].includes(contract.employment_kind) && contract.pay_type === 'monthly' ?
-              '<label class="checkbox"><input type="checkbox" name="monthlyEarned"> Podmínky měsíční odměny splněny</label>' : ''}
+              `<label class="checkbox"><input type="checkbox" name="monthlyEarned" ${proposed?.monthlyAmountEarned?'checked':''}> Podmínky měsíční odměny splněny</label>` : ''}
             <details class="workbench-pto">
               <summary>Dovolená a ověřené roční údaje</summary>
               ${numberField('weeks', 'Roční výměra v týdnech', null, { step: '0.01', required: false })}
@@ -179,10 +187,24 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
 
   const resultHost = host.querySelector('[data-result]')
   const reportError = (error) => { resultHost.textContent = error.message || 'Mzdový krok se nepodařil.' }
-  const assign = async (source, relation, minutes = null) =>
+  const assign = async (source, relation, minutes = null, onlyMissing = false) =>
     data(await client.rpc('payroll_allocate_day', { p_kind: source.type, p_source_id: source.id,
-      p_date: source.date, p_contract: relation, p_vacation_minutes: minutes }))
-  const reload = () => renderPayrollWorkbench(host, { client, employee, month, contracts, statement })
+      p_date: source.date, p_contract: relation, p_vacation_minutes: minutes, p_only_missing: onlyMissing }))
+  const reload = () => renderPayrollWorkbench(host, { client, employee, month, contracts, statement, draft })
+  host.querySelector('[data-apply-suggested]')?.addEventListener('click',async event=>{
+    const button = event.currentTarget
+    button.disabled = true
+    try {
+      for (const row of suggestedAssignments) {
+        const proposed = draftByKey.get(key(row.type,row.id,row.date))
+        await assign(row,proposed.contract_id,row.type === 'vacation' ? proposed.assigned_minutes : null,true)
+      }
+      await reload()
+    } catch (error) {
+      reportError(error)
+      button.disabled = false
+    }
+  })
   host.querySelectorAll('[data-assign]').forEach((button) => button.addEventListener('click', async () => {
     const tr = button.closest('[data-source]')
     const source = sources[Number(tr.dataset.source)]
@@ -562,8 +584,12 @@ export function renderFilingPilot(host, entries) {
   const month = entries[0].settlement.month
   host.innerHTML = `<section class="worksheet-section"><div data-health-forms></div>
     <div class="workbench-actions"><button class="switch" data-jmhz>Stáhnout mzdové údaje pro JMHZ</button></div>
+    <div class="workbench-actions"><button type="button" class="switch" data-accounting-sample>Ukázkové vyúčtování mezd v PDF</button></div>
+    <div data-accounting-status role="status"></div>
     <p class="muted">Soubory obsahují fiktivní údaje pro kontrolu. Podklad JMHZ je přehled vypočtených hodnot pro sestavení hlášení.</p></section>`
   renderHealthForms(host.querySelector('[data-health-forms]'), { month, staff: [], settlements: entries, sample: true })
+  host.querySelector('[data-accounting-sample]').onclick = () => downloadAccountingPayrollPdf2027(month,entries,true)
+    .catch(error=>{host.querySelector('[data-accounting-status]').textContent=error.message})
   host.querySelector('[data-jmhz]').onclick = () => download('JMHZ_2027-01_vypocet.json',
     JSON.stringify(createJmhzCalculationData2027({ month, settlements: entries }), null, 2), 'application/json')
 }
@@ -575,7 +601,13 @@ export async function renderCompanyFilings(host, { client, staff, contracts, mon
   const covered = new Set(saved.map((row) => row.employee_id))
   const missing = staff.filter((employee) => !covered.has(employee.id))
   if (!host.isConnected) return
-  host.innerHTML = `<header class="person-heading"><h2>Podání za měsíc</h2></header>
+  host.innerHTML = `<header class="person-heading"><h2>Podání a výstupy za měsíc</h2></header>
+    <section class="worksheet-section">
+      <h3>Vyúčtování mezd pro účetní</h3>
+      <p class="muted">${saved.length && !missing.length ? 'Doklad zahrnuje všechny vydané výplaty za měsíc.' : 'PDF bude dostupné po uzavření výplat celého měsíce.'}</p>
+      <div class="workbench-actions"><button type="button" class="switch primary" data-accounting-pdf ${saved.length && !missing.length ? '' : 'disabled'}>Stáhnout vyúčtování mezd v PDF</button></div>
+      <div data-accounting-status role="status"></div>
+    </section>
     <section class="worksheet-section" data-health-forms></section>
     <section class="worksheet-section"><h3>JMHZ</h3><p>Vydané výplaty ${saved.length} z ${staff.length}</p>
       ${missing.length ? `<p class="muted">K dořešení ${missing.map((employee) => esc(`${employee.name} ${employee.surname}`)).join(', ')}.</p>` : ''}
@@ -584,11 +616,26 @@ export async function renderCompanyFilings(host, { client, staff, contracts, mon
     </section>`
   const registration = new Map(contracts.map((contract) => [contract.id, contract.jmhz_employment_id]))
   const settlements = saved.map((row) => ({
-    employeeId: row.employee_id, insurerCode: row.source_snapshot.insurerCode,
+    employeeId: row.employee_id, insurerCode: row.source_snapshot.insurerCode, paymentMethod:row.source_snapshot.paymentMethod,
     settlement: row.result,
     registrationByContract: Object.fromEntries(row.result.details.map((contract) => [contract.id, registration.get(contract.id) || null])),
   }))
   renderHealthForms(host.querySelector('[data-health-forms]'), { month, staff, settlements, missing, cardGaps: staff.filter((employee) => !employee.insurerCode).length })
+  const accountingButton=host.querySelector('[data-accounting-pdf]')
+  accountingButton.onclick=async()=>{
+    accountingButton.disabled=true
+    const status=host.querySelector('[data-accounting-status]')
+    status.textContent=''
+    try {
+      const byId=new Map(staff.map(employee=>[employee.id,employee]))
+      await downloadAccountingPayrollPdf2027(month,settlements.map(row=>{
+        const employee=byId.get(row.employeeId)
+        if (!employee) throw new Error('Některá vydaná výplata nemá odpovídající zaměstnaneckou kartu.')
+        return {...row,employeeName:`${employee.surname} ${employee.name}`}
+      }).sort((a,b)=>a.employeeName.localeCompare(b.employeeName,'cs')))
+    } catch (error) {status.textContent=error.message}
+    finally {accountingButton.disabled=false}
+  }
   const calculation = saved.length && !missing.length ? createJmhzCalculationData2027({ month, settlements }) : null
   host.querySelector('[data-real-jmhz]').onclick = () => download(`JMHZ_${month}_vypocet.json`,
     JSON.stringify(calculation, null, 2), 'application/json')

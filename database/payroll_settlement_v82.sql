@@ -76,7 +76,8 @@ grant select on public.payroll_day_allocations to authenticated;
 create policy "Payroll reads allocations" on public.payroll_day_allocations
 for select to authenticated using (public.has_payroll_card_access());
 
-create or replace function public.payroll_allocate_day(p_kind text, p_source_id bigint, p_date date, p_contract uuid, p_vacation_minutes integer default null)
+drop function if exists public.payroll_allocate_day(text,bigint,date,uuid,integer);
+create or replace function public.payroll_allocate_day(p_kind text, p_source_id bigint, p_date date, p_contract uuid, p_vacation_minutes integer default null, p_only_missing boolean default false)
 returns public.payroll_day_allocations language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_actor uuid;
@@ -125,15 +126,20 @@ begin
   on conflict (source_type, source_id, work_date) do update set
     contract_id = excluded.contract_id, assigned_minutes = excluded.assigned_minutes,
     assigned_by = excluded.assigned_by, assigned_at = now()
-  where payroll_day_allocations.employee_id = excluded.employee_id
+  where payroll_day_allocations.employee_id = excluded.employee_id and not p_only_missing
   returning * into v_saved;
+  if v_saved.source_id is null and p_only_missing then
+    select * into v_saved from public.payroll_day_allocations where source_type = p_kind
+      and source_id = p_source_id and work_date = p_date and employee_id = v_employee
+      and contract_id = p_contract and assigned_minutes = v_minutes;
+  end if;
   if v_saved.source_id is null then raise exception 'Změnu přiřazení zdroje je třeba ověřit.'; end if;
   return v_saved;
 end;
 $$;
 
-revoke all on function public.payroll_allocate_day(text,bigint,date,uuid,integer) from public;
-grant execute on function public.payroll_allocate_day(text,bigint,date,uuid,integer) to authenticated;
+revoke all on function public.payroll_allocate_day(text,bigint,date,uuid,integer,boolean) from public;
+grant execute on function public.payroll_allocate_day(text,bigint,date,uuid,integer,boolean) to authenticated;
 
 create table if not exists public.payroll_settlements_2027 (
   id uuid primary key default gen_random_uuid(),
@@ -158,6 +164,10 @@ create policy "Payroll reads own company settlements" on public.payroll_settleme
 for select to authenticated using (public.has_payroll_card_access());
 create unique index if not exists payroll_one_published_settlement_2027
 on public.payroll_settlements_2027 (employee_id, period_month) where payslip_id is not null;
+
+create unique index if not exists payroll_one_automatic_draft_2027
+on public.payroll_settlements_2027 (employee_id, period_month, (source_snapshot->>'automaticRevision'))
+where source_snapshot->>'automaticRevision' is not null;
 
 create or replace function public.guard_generated_payroll_slip()
 returns trigger language plpgsql security definer set search_path = public, pg_temp as $$

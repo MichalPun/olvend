@@ -45,6 +45,12 @@ test('zmrazený plán určuje mzdové minuty; schválené PDF dostane mobilní s
     await assert.rejects(db.query(`select public.payroll_allocate_day('attendance',2,'2027-01-05','${contract}')`), /není pro tento zdroj/)
     const assigned = await db.query(`select (public.payroll_allocate_day('route',9,'2027-01-04','${contract}')).assigned_minutes as minutes`)
     assert.equal(assigned.rows[0].minutes, 385)
+    const other = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+    await db.exec(`insert into public.payroll_employment_contracts values ('${other}', '${employee}', '2027-01-01', null, 'dpp', '${other}', 'locked', 'Operátor druhý');`)
+    const noOverwrite = `select public.payroll_allocate_day('route',9,'2027-01-04','${other}',null,true)`
+    await assert.rejects(db.query(noOverwrite), /Změnu přiřazení zdroje je třeba ověřit/)
+    assert.equal((await db.query('select contract_id from public.payroll_day_allocations where source_id = 9')).rows[0].contract_id, contract)
+
     await db.exec(`
       insert into public.payroll_settlements_2027 (id,employee_id,period_month,inputs,result,source_snapshot,prepared_by)
       values ('${settlement}','${employee}','2027-01-01','{}','{}','{}','${admin}');
