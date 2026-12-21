@@ -5,21 +5,27 @@ import { PGlite } from '@electric-sql/pglite'
 
 const employee = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const admin = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+const inactiveAdmin = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
 const contract = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
 const settlement = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
 
-test('zmrazený plán určuje mzdové minuty; schválené PDF dostane mobilní stav právě jednou', async () => {
+test('zmrazený plán určuje mzdové minuty, tabulky vyžadují aktivní mzdovou roli a schválené PDF dostane mobilní stav právě jednou', async () => {
   const db = new PGlite()
   try {
     await db.exec(`
       create role anon; create role authenticated; create role service_role;
       create schema auth; create schema storage;
       create function auth.uid() returns uuid language sql as $$ select coalesce(nullif(current_setting('app.actor',true),''),'${admin}')::uuid $$;
-      create function public.has_payroll_card_access() returns boolean language sql as $$ select auth.uid() = '${admin}'::uuid $$;
+      create function public.has_payroll_card_access() returns boolean language sql as $$ select auth.uid() in ('${admin}'::uuid, '${inactiveAdmin}'::uuid) $$;
       create function public.has_payroll_access() returns boolean language sql as $$ select auth.uid() = '${admin}'::uuid $$;
       create table public.employees(id uuid primary key, auth_user_id uuid, role text, permissions jsonb, active boolean);
+      create function public.security_active_employee() returns boolean language sql stable security definer
+      set search_path=pg_catalog,public as $$ select exists (
+        select 1 from public.employees where auth_user_id=auth.uid() and active is true
+      ) $$;
       grant select on public.employees to authenticated;
-      insert into public.employees values ('${employee}', '${employee}', 'operator', '{}', true), ('${admin}', '${admin}', 'admin','{}',true);
+      insert into public.employees values ('${employee}', '${employee}', 'operator', '{}', true), ('${admin}', '${admin}', 'admin','{}',true),
+        ('${inactiveAdmin}', '${inactiveAdmin}', 'admin','{}',false);
       create table public.route_plans(id bigint primary key, planned_employee_id uuid, planning_date date, route_payload jsonb, execution_status text);
       create table public.payroll_employment_contracts(id uuid primary key, employee_id uuid, valid_from date, valid_to date, employment_kind text, version_group_id uuid, record_state text, job_title text);
       insert into public.payroll_employment_contracts values ('${contract}', '${employee}', '2027-01-01', null, 'dpp', '${contract}', 'locked', 'Operátor');
@@ -63,7 +69,22 @@ test('zmrazený plán určuje mzdové minuty; schválené PDF dostane mobilní s
       [{ employee_id: employee, status: 'published', mime_type: 'application/pdf' }])
     assert.equal((await db.query("select has_function_privilege('authenticated','public.payroll_publish_generated_slip(uuid,uuid,text,text,bigint)','execute') as can_publish")).rows[0].can_publish, false)
     await assert.rejects(db.query("update public.payroll_payslips set status = 'draft'"), /opravnou uzávěrkou/)
-    await db.exec(`set role authenticated; set app.actor = '${employee}';`)
+    const privateTables = ['payroll_route_plan_times', 'payroll_day_allocations', 'payroll_settlements_2027']
+    for (const table of privateTables) {
+      assert.equal((await db.query("select has_table_privilege('anon', $1, 'select') as allowed", [`public.${table}`])).rows[0].allowed, false)
+    }
+    await db.exec(`set role authenticated; set app.actor = '${admin}';`)
+    for (const table of privateTables) {
+      assert.equal((await db.query(`select * from public.${table}`)).rows.length, 1)
+    }
+    await db.exec(`set app.actor = '${inactiveAdmin}';`)
+    for (const table of privateTables) {
+      assert.equal((await db.query(`select * from public.${table}`)).rows.length, 0)
+    }
+    await db.exec(`set app.actor = '${employee}';`)
+    for (const table of privateTables) {
+      assert.equal((await db.query(`select * from public.${table}`)).rows.length, 0)
+    }
     assert.equal((await db.query('select id from public.payroll_payslips')).rows.length, 1)
     assert.equal((await db.query('select name from storage.objects')).rows.length, 1)
     assert.ok((await db.query('select public.acknowledge_my_payslip(1) as read_at')).rows[0].read_at)

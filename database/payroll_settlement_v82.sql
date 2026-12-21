@@ -10,8 +10,14 @@ create table if not exists public.payroll_route_plan_times (
 );
 
 alter table public.payroll_route_plan_times enable row level security;
-revoke all on public.payroll_route_plan_times from anon, authenticated;
+revoke all on public.payroll_route_plan_times from public, anon, authenticated;
 grant select on public.payroll_route_plan_times to authenticated;
+drop policy if exists security_active_employee_gate on public.payroll_route_plan_times;
+create policy security_active_employee_gate on public.payroll_route_plan_times
+as restrictive for all to authenticated
+using ((select public.security_active_employee()))
+with check ((select public.security_active_employee()));
+drop policy if exists "Payroll reads planned time snapshots" on public.payroll_route_plan_times;
 create policy "Payroll reads planned time snapshots" on public.payroll_route_plan_times
 for select to authenticated using (public.has_payroll_card_access());
 
@@ -71,8 +77,14 @@ create table if not exists public.payroll_day_allocations (
 );
 
 alter table public.payroll_day_allocations enable row level security;
-revoke all on public.payroll_day_allocations from anon, authenticated;
+revoke all on public.payroll_day_allocations from public, anon, authenticated;
 grant select on public.payroll_day_allocations to authenticated;
+drop policy if exists security_active_employee_gate on public.payroll_day_allocations;
+create policy security_active_employee_gate on public.payroll_day_allocations
+as restrictive for all to authenticated
+using ((select public.security_active_employee()))
+with check ((select public.security_active_employee()));
+drop policy if exists "Payroll reads allocations" on public.payroll_day_allocations;
 create policy "Payroll reads allocations" on public.payroll_day_allocations
 for select to authenticated using (public.has_payroll_card_access());
 
@@ -157,9 +169,15 @@ create table if not exists public.payroll_settlements_2027 (
 );
 
 alter table public.payroll_settlements_2027 enable row level security;
-revoke all on public.payroll_settlements_2027 from anon, authenticated;
+revoke all on public.payroll_settlements_2027 from public, anon, authenticated;
 grant select on public.payroll_settlements_2027 to authenticated;
 grant select, insert, update on public.payroll_settlements_2027 to service_role;
+drop policy if exists security_active_employee_gate on public.payroll_settlements_2027;
+create policy security_active_employee_gate on public.payroll_settlements_2027
+as restrictive for all to authenticated
+using ((select public.security_active_employee()))
+with check ((select public.security_active_employee()));
+drop policy if exists "Payroll reads own company settlements" on public.payroll_settlements_2027;
 create policy "Payroll reads own company settlements" on public.payroll_settlements_2027
 for select to authenticated using (public.has_payroll_card_access());
 create unique index if not exists payroll_one_published_settlement_2027
