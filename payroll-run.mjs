@@ -441,6 +441,10 @@ async function init() {
     renderWorkspace()
     return
   }
+  const sidebar = document.createElement('script')
+  sidebar.src = './sidebar.js?v=20261221-payroll-nav'
+  document.body.append(sidebar)
+
   const { supabase } = await import('./supabase.js')
   client = supabase
   const { data: hasAccess, error } = await client.rpc('has_payroll_card_access')
@@ -448,9 +452,6 @@ async function init() {
     byId('status').textContent = 'K otevření skutečných mzdových údajů potřebujete přístup k mzdovým kartám.'
     return
   }
-  const sidebar = document.createElement('script')
-  sidebar.src = './sidebar.js'
-  document.body.append(sidebar)
   const localMonth = new Intl.DateTimeFormat('sv-SE',{
     year:'numeric',month:'2-digit',timeZone:'Europe/Prague',
   }).format(new Date())
