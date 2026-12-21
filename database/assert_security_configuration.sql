@@ -43,8 +43,14 @@ begin
            where e.active is not true and (u.banned_until is null or u.banned_until<=now())) then
    raise exception 'SECURITY FAIL: inactive employee login is not banned';
  end if;
- if exists(select 1 from auth.users u where not exists(select 1 from public.employees e where e.auth_user_id=u.id)) then
-   raise exception 'SECURITY FAIL: auth account without employee';
+ -- The external accountant portal has its own explicit access records.
+ -- Registration alone does not grant employee access or bypass the REST guard.
+ if exists (
+   select 1 from auth.users u
+   where not exists (select 1 from public.employees e where e.auth_user_id=u.id)
+     and not exists (select 1 from public.finance_portal_users p where p.auth_user_id=u.id)
+ ) then
+   raise exception 'SECURITY FAIL: auth account without employee or accountant portal registration';
  end if;
  if not exists(select 1 from pg_db_role_setting s join pg_roles r on r.oid=s.setrole
                where r.rolname='authenticator' and s.setdatabase=0
