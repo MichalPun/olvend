@@ -7398,6 +7398,7 @@
       inventoryCaseFilter: 'all',
       editingInventoryItemId: null,
       routePlans: [],
+      hppAfterRoute: null,
       shiftWeather: null,
       routeHeroPreview: null,
       publishedShifts: [],
@@ -17015,6 +17016,11 @@
             <div class="attention-box">
               <strong>Dnešní trasa je uzavřená.</strong>
               <span>${completedStops} zastávek dokončeno${skippedStops ? `, ${skippedStops} nejeto` : ''}.</span>
+              ${state.hppAfterRoute?.routeId === plan.id && state.hppAfterRoute.started_at
+                ? `<span>Práce na HPP od ${escapeHtml(getTimeLabel(state.hppAfterRoute.started_at))}.</span>`
+                : state.hppAfterRoute?.routeId === plan.id && state.hppAfterRoute.available && isShiftRunning()
+                  ? '<button class="primary-btn" type="button" data-route-action="start-hpp-after-route">Začít práci na HPP</button>'
+                  : ''}
               <span>Zítřejší trasa se v mobilu otevře až v den plánování, aby se omylem nerozpracovala dopředu.</span>
             </div>
           ` : ''}
@@ -17786,6 +17792,7 @@
       const todayPlans = availablePlans.filter((plan) => String(plan.planning_date || '') === String(todayIso))
       const employeePlans = todayPlans.filter((plan) => String(plan.planned_employee_id || '') === String(state.employee.id))
       state.routePlans = employeePlans
+      await loadHppAfterRoute()
 
       state.routePlanDiagnostics = {
         reason: state.routePlans.length
@@ -20013,6 +20020,25 @@
       showMessage(allClosed
         ? plan.return_to_start !== false ? 'Zastávka je označená jako nejetá. Všechny automaty jsou uzavřené; vrať se na sklad a potvrď návrat.' : 'Zastávka je označená jako nejetá. Teď můžeš trasu uzavřít.'
         : 'Zastávka je označená jako nejetá. Pokračuj další zastávkou.', 'success')
+    }
+
+    async function loadHppAfterRoute() {
+      state.hppAfterRoute = null
+      const plan = getAssignedRoutePlan()
+      if (todayIso < '2027-01-01' || plan?.execution_status !== 'done' || !plan.return_to_start) return
+      const { data, error } = await supabase.rpc('payroll_hpp_after_route_v90', { p_route_id: plan.id })
+      if (!error && getAssignedRoutePlan()?.id === plan.id) state.hppAfterRoute = { routeId: plan.id, ...data }
+    }
+
+    async function startHppAfterRoute() {
+      const plan = getAssignedRoutePlan()
+      if (!isShiftRunning() || !plan || !state.hppAfterRoute?.available || state.hppAfterRoute.routeId !== plan.id) return
+      const { data, error } = await supabase.rpc('payroll_hpp_after_route_v90', { p_route_id: plan.id, p_start: true })
+      if (error) throw error
+      state.hppAfterRoute = { routeId: plan.id, ...data }
+      renderAssignedRoute()
+      if (!data?.started_at) throw new Error('Dnešní směna nebo trasa se změnila. Obnov stránku a zkontroluj návrat.')
+      showMessage(`Práce na HPP se počítá od ${getTimeLabel(data.started_at)}.`, 'success')
     }
 
     async function finishAssignedRoute() {
@@ -23443,6 +23469,7 @@
       if (pendingRequest && !['view-stop','open-machine-card'].includes(action)) throw new Error('Trasa čeká na schválení nejeté zastávky. Další místo se odemkne až po rozhodnutí.')
       if (action === 'accept-route') return acceptAssignedRoute()
       if (action === 'finish-route') return finishAssignedRoute()
+      if (action === 'start-hpp-after-route') return startHppAfterRoute()
       if (action === 'navigate-warehouse') return openWarehouseNavigationChooser()
       if (action === 'navigate-google') {
         const { stop } = findRouteStop(stopId)
