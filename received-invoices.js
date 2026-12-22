@@ -25,7 +25,7 @@ let productMappingAllocationId = null
 let invoiceSort = { key:'internal_number', direction:'desc' }, focusedRowId = null
 const invoiceCollator = new Intl.Collator('cs-CZ',{numeric:true,sensitivity:'base'})
 const statusMap = { new:['Nová','info'], approval:['Ke schválení','warn'], ready_for_payment:['K platbě','good'], in_payment_batch:['V příkazu','violet'], settled:['Uhrazeno','good'], overdue:['Po splatnosti','bad'], handoff_ready:['Pro účetní','good'], exported:['Uzavřeno','good'], rejected:['Vráceno','bad'], cancelled:['Nulový doklad',''] }
-const paymentMap = { unpaid:['Neuhrazeno','warn'], ordered:['Příkaz vytvořen','violet'], paid:['Zaplaceno','good'], partially_paid:['Částečně','warn'], cancelled:['Bez úhrady',''] }
+const paymentMap = { unpaid:['Neuhrazeno','warn'], ordered:['Příkaz vytvořen','violet'], paid:['Zaplaceno','good'], partially_paid:['Částečně','warn'], cancelled:['Zrušeno',''] }
 const accountingMap = { not_prepared:['Nepředáno účetní',''], prepared:['Připraveno účetní','info'], downloaded:['Staženo účetní','violet'], booked:['Zaúčtováno účetní','good'], returned:['Vráceno účetní','bad'] }
 const stockMap = { not_applicable:['Bez příjmu',''], needs_mapping:['Spárovat položky','warn'], ready:['Příjem připraven','info'], ordered:['Čeká na sklad','violet'], received:['Naskladněno','good'], blocked:['Příjem blokován','bad'] }
 const documentClassMap={invoice:'Faktura',credit_note:'Dobropis',advance_invoice:'Zálohová faktura',delivery_note:'Dodací list',reminder:'Upomínka',payment_schedule:'Splátkový kalendář',accounting_report:'Účetní výkaz',contract:'Smlouva',other:'Jiný dokument'}
@@ -35,12 +35,34 @@ function setStatus(text, type = '', meta = 'Zdroj: pracovní e-mail') { $('statu
 function badge(map, value) { const item = map[value] || [value || '—','']; return `<span class="badge ${item[1]}">${escapeHtml(item[0])}</span>` }
 function daysTo(value) { return value ? Math.ceil((new Date(`${value}T12:00:00`) - today) / 86400000) : Number.POSITIVE_INFINITY }
 function dayWord(value) { const days=Math.abs(value);return days===1?'den':days>=2&&days<=4?'dny':'dnů' }
-function dueMarkup(row) { if(!row.due_date)return '<span class="deadline warn">Bez data</span><span class="cell-sub">Doplnit splatnost</span>'; const days = daysTo(row.due_date); const cls = row.payment_status === 'paid' ? '' : days < 0 ? 'bad' : days <= 7 ? 'warn' : ''; const note = row.payment_status === 'paid' ? 'Uhrazeno' : days < 0 ? `${Math.abs(days)} ${dayWord(days)} po splatnosti` : days === 0 ? 'Dnes' : `Za ${days} ${dayWord(days)}`; return `<span class="deadline ${cls}">${date(row.due_date)}</span><span class="cell-sub">${note}</span>` }
-function remainingAmount(row){return Number(row.operational_remaining_amount??row.money_remaining_amount??(row.payment_status==='paid'?0:Math.abs(Number(row.total_amount||0))))}
+function isCancelled(row) {
+  return row.status === 'cancelled' || row.payment_status === 'cancelled'
+}
+function invoicePaymentBadge(row) {
+  if(isCancelled(row) && String(row.internal_number||'').startsWith('DUP-')){
+    return '<span class="badge">Zrušená duplicita</span>'
+  }
+  return badge(paymentMap,isCancelled(row)?'cancelled':row.payment_status)
+}
+function dueMarkup(row) {
+  if(isCancelled(row))return date(row.due_date)
+  if(!row.due_date)return '<span class="deadline warn">Bez data</span><span class="cell-sub">Doplnit splatnost</span>'
+  const days=daysTo(row.due_date),paid=row.payment_status==='paid'
+  const cls=paid?'':days<0?'bad':days<=7?'warn':''
+  const note=paid?'Uhrazeno':days<0?`${Math.abs(days)} ${dayWord(days)} po splatnosti`:days===0?'Dnes':`Za ${days} ${dayWord(days)}`
+  return `<span class="deadline ${cls}">${date(row.due_date)}</span><span class="cell-sub">${note}</span>`
+}
+function remainingAmount(row){
+  if(isCancelled(row))return 0
+  return Number(row.operational_remaining_amount??row.money_remaining_amount??(row.payment_status==='paid'?0:Math.abs(Number(row.total_amount||0))))
+}
+function isOverdue(row){
+  return remainingAmount(row)>.01 && row.payment_status!=='paid' && daysTo(row.due_date)<0
+}
 
 function matchesTab(row) {
   if (activeTab === 'all') return true
-  if (activeTab === 'open') return Number(row.operational_remaining_amount ?? row.money_remaining_amount ?? (row.payment_status==='paid'?0:row.total_amount)) > .01
+  if (activeTab === 'open') return remainingAmount(row) > .01
   if (activeTab === 'new') return row.status === 'new'
   if (activeTab === 'approval') return row.status === 'approval'
   if (activeTab === 'payment') return ['ready_for_payment','in_payment_batch'].includes(row.status)
@@ -51,7 +73,7 @@ function matchesTab(row) {
 
 function filteredRows() {
   const query = $('searchInput').value.trim().toLowerCase(); const category = $('categoryFilter').value; const owner = $('ownerFilter').value; const due = $('dueFilter').value
-  const visible=rows.filter((row) => matchesTab(row) && (!query || `${row.internal_number} ${row.document_number} ${row.supplier_name} ${row.variable_symbol} ${row.bank_account||''} ${row.category||''}`.toLowerCase().includes(query)) && (!category || row.category === category) && (!owner || row.owner === owner) && (!due || (due === 'overdue' ? daysTo(row.due_date) < 0 && row.payment_status !== 'paid' : daysTo(row.due_date) >= 0 && daysTo(row.due_date) <= Number(due))))
+  const visible=rows.filter((row) => matchesTab(row) && (!query || `${row.internal_number} ${row.document_number} ${row.supplier_name} ${row.variable_symbol} ${row.bank_account||''} ${row.category||''}`.toLowerCase().includes(query)) && (!category || row.category === category) && (!owner || row.owner === owner) && (!due || (due === 'overdue' ? isOverdue(row) : remainingAmount(row)>.01 && daysTo(row.due_date) >= 0 && daysTo(row.due_date) <= Number(due))))
   const value=(row)=>invoiceSort.key==='remaining'?remainingAmount(row):row[invoiceSort.key]
   return visible.sort((left,right)=>{
     const a=value(left),b=value(right)
@@ -62,15 +84,15 @@ function filteredRows() {
 
 function renderMetrics() {
   $('metricNew').textContent = intakeRows.filter((r)=>r.status==='needs_review').length; $('metricReview').textContent = rows.filter((r) => r.status === 'approval').length
-  $('metricReady').textContent = money(rows.filter((r) => r.status === 'ready_for_payment').reduce((s,r) => s + Number(r.operational_remaining_amount ?? r.money_remaining_amount ?? r.total_amount), 0))
-  $('metricOverdue').textContent = money(rows.filter((r) => Number(r.operational_remaining_amount ?? r.money_remaining_amount ?? 0) > .01 && daysTo(r.due_date) < 0).reduce((s,r) => s + Number(r.operational_remaining_amount ?? r.money_remaining_amount ?? 0), 0))
+  $('metricReady').textContent = money(rows.filter((r) => r.status === 'ready_for_payment').reduce((s,r) => s + remainingAmount(r), 0))
+  $('metricOverdue').textContent = money(rows.filter(isOverdue).reduce((s,r) => s + remainingAmount(r), 0))
   $('metricPaid').textContent = rows.filter((r) => r.payment_status === 'paid').length
 }
 
 function renderInvoiceTabCounts(){
   const count=(predicate)=>rows.filter(predicate).length
   $('invoiceTabAllCount').textContent=integer(rows.length)
-  $('invoiceTabOpenCount').textContent=integer(count((row)=>Number(row.operational_remaining_amount??row.money_remaining_amount??(row.payment_status==='paid'?0:row.total_amount))>.01))
+  $('invoiceTabOpenCount').textContent=integer(count((row)=>remainingAmount(row)>.01))
   $('invoiceTabNewCount').textContent=integer(count((row)=>row.status==='new'))
   $('invoiceTabApprovalCount').textContent=integer(count((row)=>row.status==='approval'))
   $('invoiceTabPaymentCount').textContent=integer(count((row)=>['ready_for_payment','in_payment_batch'].includes(row.status)))
@@ -182,22 +204,23 @@ async function reviewIntake(action){
 }
 
 function renderTable() {
-  const visible = filteredRows()
+  const visible = filteredRows(), selectable=visible.filter(row=>!isCancelled(row))
   $('invoiceBody').innerHTML = visible.length ? visible.map((row) => {
     const remaining=remainingAmount(row),sourceMark=row.source_provider==='money_s3'?'<span class="invoice-source-mark">Money</span>':'',attachmentMark=row.attachment_name?'<span class="invoice-source-mark attachment" title="Doklad má originální přílohu">● příloha</span>':''
-    return `<tr data-id="${row.id}" class="${selected.has(row.id)?'selected ':''}${focusedRowId===row.id?'focused':''}"><td><input class="check row-check" data-id="${row.id}" type="checkbox" ${selected.has(row.id)?'checked':''}></td><td><span class="cell-main">${escapeHtml(row.internal_number)}</span>${sourceMark}${attachmentMark}</td><td><span class="cell-main">${escapeHtml(row.document_number||'—')}</span><span class="cell-sub">${escapeHtml(row.document_class==='credit_note'?'Dobropis':'Faktura')}</span></td><td><span class="cell-main">${escapeHtml(row.supplier_name)}</span><span class="cell-sub">IČ ${escapeHtml(row.supplier_id||'—')}</span></td><td>${escapeHtml(row.variable_symbol||'—')}</td><td>${date(row.issue_date)}<span class="cell-sub">DUZP ${date(row.taxable_date)}</span></td><td>${dueMarkup(row)}</td><td class="money">${money(row.total_amount,row.currency)}</td><td class="money ${remaining>.01?'agenda-remaining':''}">${money(remaining,row.currency)}</td><td>${badge(paymentMap,row.payment_status)}</td><td>${badge(stockMap,row.stock_receipt_status||'not_applicable')}</td><td>${badge(accountingMap,row.accounting_status||'not_prepared')}</td><td><button class="btn ghost small open-row" data-id="${row.id}" type="button">Otevřít</button></td></tr>`
+    return `<tr data-id="${row.id}" class="${selected.has(row.id)?'selected ':''}${focusedRowId===row.id?'focused':''}"><td><input class="check row-check" data-id="${row.id}" type="checkbox" ${isCancelled(row)?'disabled':selected.has(row.id)?'checked':''}></td><td><span class="cell-main">${escapeHtml(row.internal_number)}</span>${sourceMark}${attachmentMark}</td><td><span class="cell-main">${escapeHtml(row.document_number||'—')}</span><span class="cell-sub">${escapeHtml(row.document_class==='credit_note'?'Dobropis':'Faktura')}</span></td><td><span class="cell-main">${escapeHtml(row.supplier_name)}</span><span class="cell-sub">IČ ${escapeHtml(row.supplier_id||'—')}</span></td><td>${escapeHtml(row.variable_symbol||'—')}</td><td>${date(row.issue_date)}<span class="cell-sub">DUZP ${date(row.taxable_date)}</span></td><td>${dueMarkup(row)}</td><td class="money">${money(row.total_amount,row.currency)}</td><td class="money ${remaining>.01?'agenda-remaining':''}">${money(remaining,row.currency)}</td><td>${invoicePaymentBadge(row)}</td><td>${badge(stockMap,row.stock_receipt_status||'not_applicable')}</td><td>${badge(accountingMap,row.accounting_status||'not_prepared')}</td><td><button class="btn ghost small open-row" data-id="${row.id}" type="button">Otevřít</button></td></tr>`
   }).join('') : '<tr><td colspan="13"><div class="empty">Pro zvolený filtr nejsou žádné faktury.</div></td></tr>'
   document.querySelectorAll('.row-check').forEach((el) => el.addEventListener('change', () => toggleSelection(Number(el.dataset.id), el.checked)))
   document.querySelectorAll('.open-row').forEach((el) => el.addEventListener('click', () => openDrawer(Number(el.dataset.id)).catch(error=>setStatus(error.message,'error'))))
   document.querySelectorAll('#invoiceBody tr[data-id]').forEach((el) => {el.addEventListener('click',(event)=>{if(event.target.closest('button,input'))return;focusedRowId=Number(el.dataset.id);document.querySelectorAll('#invoiceBody tr').forEach((row)=>row.classList.toggle('focused',row===el))});el.addEventListener('dblclick', () => openDrawer(Number(el.dataset.id)).catch(error=>setStatus(error.message,'error')))})
-  $('selectAll').checked = visible.length > 0 && visible.every((row) => selected.has(row.id)); updateSelectionBar()
+  $('selectAll').disabled = selectable.length===0
+  $('selectAll').checked = selectable.length>0 && selectable.every(row=>selected.has(row.id)); updateSelectionBar()
   $('invoiceVisibleCount').textContent=integer(visible.length)
-  $('invoiceVisibleTotal').textContent=money(visible.reduce((sum,row)=>sum+Number(row.total_amount||0),0))
+  $('invoiceVisibleTotal').textContent=money(selectable.reduce((sum,row)=>sum+Number(row.total_amount||0),0))
   $('invoiceVisibleRemaining').textContent=money(visible.reduce((sum,row)=>sum+remainingAmount(row),0))
   document.querySelectorAll('.sort-button').forEach((button)=>{button.classList.toggle('active',button.dataset.sort===invoiceSort.key);button.classList.toggle('desc',button.dataset.sort===invoiceSort.key&&invoiceSort.direction==='desc')})
 }
 
-function updateSelectionBar() { const count = selected.size; $('selectionBar').classList.toggle('show', count > 0); $('selectionText').textContent = `${count} ${count === 1 ? 'vybraná faktura' : count < 5 ? 'vybrané faktury' : 'vybraných faktur'}` }
+function updateSelectionBar() { rows.filter(isCancelled).forEach(row=>selected.delete(row.id)); const count = selected.size; $('selectionBar').classList.toggle('show', count > 0); $('selectionText').textContent = `${count} ${count === 1 ? 'vybraná faktura' : count < 5 ? 'vybrané faktury' : 'vybraných faktur'}` }
 function toggleSelection(id, checked) { checked ? selected.add(id) : selected.delete(id); renderTable() }
 
 function compatibleProduct(line,product){const invoiceUnit=String(line.unit_code||'').toLowerCase(),baseUnit=String(product.base_unit||'').toLowerCase();return invoiceUnit===baseUnit||[['kg','g'],['g','kg'],['l','ml'],['ml','l']].some(([from,to])=>invoiceUnit===from&&baseUnit===to)}
@@ -252,8 +275,8 @@ async function openDrawer(id) {
   activeRow = rows.find((row) => row.id === id); if (!activeRow) return
   $('drawerTitle').textContent = `${activeRow.internal_number} · ${activeRow.supplier_name}`; $('drawerSubtitle').textContent = `${activeRow.document_number} · ${money(activeRow.total_amount,activeRow.currency)}`
   const stockStatus=activeRow.stock_receipt_status||'not_applicable'
-  const remainingAmount=activeRow.operational_remaining_amount??activeRow.money_remaining_amount??(activeRow.payment_status==='paid'?0:Math.abs(Number(activeRow.total_amount||0)))
-  $('drawerBody').innerHTML = `<div class="detail-grid"><div class="detail"><span>Typ dokumentu</span><strong>${escapeHtml(documentClassMap[activeRow.document_class]||'Faktura')}</strong></div><div class="detail"><span>Originál</span><strong>${escapeHtml(activeRow.attachment_name || 'Bez originálu')}</strong></div><div class="detail"><span>Stav platby</span><strong>${badge(paymentMap,activeRow.payment_status)}</strong></div><div class="detail"><span>Skutečně zbývá</span><strong>${money(remainingAmount)}</strong></div><div class="detail"><span>Potvrzeno bankou</span><strong>${money(activeRow.bank_confirmed_amount || 0)}</strong></div><div class="detail"><span>Stav skladu</span><strong>${badge(stockMap,stockStatus)}</strong></div><div class="detail"><span>Stav účetní</span><strong>${badge(accountingMap,activeRow.accounting_status || 'not_prepared')}</strong></div><div class="detail"><span>Bankovní účet</span><strong>${escapeHtml(activeRow.bank_account || 'Doplnit')}</strong></div><div class="detail"><span>Variabilní symbol</span><strong>${escapeHtml(activeRow.variable_symbol || '—')}</strong></div><div class="detail"><span>Celkem</span><strong>${money(activeRow.total_amount)}</strong></div></div>${preview ? '' : '<section id="invoiceLinesHost"><h3>Položky faktury</h3><div class="stock-mapping"><div class="stock-mapping-empty">Načítám rozpis faktury…</div></div></section>'}${stockActionMarkup(stockStatus)}${stockStatus!=='not_applicable'?'<div id="stockMappingHost"><div class="stock-mapping-empty">Načítám položky faktury…</div></div>':''}<div class="notice"><strong>Oddělené stavy:</strong> platební příkaz není úhrada, upomínka není nová faktura a faktura sama bez potvrzené příjemky nemění sklad.</div><div><h3 style="font-size:13px">Auditní stopa</h3><div class="timeline"><div class="timeline-row"><strong>Přijato ze zdroje ${escapeHtml(activeRow.source)}</strong>Originální soubor uložen beze změny a opatřen otiskem.</div><div class="timeline-row"><strong>Evidence platby: ${escapeHtml(activeRow.payment_evidence || 'Money S3')}</strong>${activeRow.bank_last_payment_at?`Poslední potvrzení bankou ${date(activeRow.bank_last_payment_at)}`:'Bankovní potvrzení zatím není dostupné.'}</div><div class="timeline-row"><strong>${escapeHtml(activeRow.approval)}</strong>${escapeHtml(activeRow.owner || 'Bez odpovědné osoby')}</div></div></div>`
+  const remaining=remainingAmount(activeRow)
+  $('drawerBody').innerHTML = `<div class="detail-grid"><div class="detail"><span>Typ dokumentu</span><strong>${escapeHtml(documentClassMap[activeRow.document_class]||'Faktura')}</strong></div><div class="detail"><span>Originál</span><strong>${escapeHtml(activeRow.attachment_name || 'Bez originálu')}</strong></div><div class="detail"><span>Stav platby</span><strong>${invoicePaymentBadge(activeRow)}</strong></div><div class="detail"><span>Skutečně zbývá</span><strong>${money(remaining,activeRow.currency)}</strong></div><div class="detail"><span>Potvrzeno bankou</span><strong>${money(activeRow.bank_confirmed_amount || 0)}</strong></div><div class="detail"><span>Stav skladu</span><strong>${badge(stockMap,stockStatus)}</strong></div><div class="detail"><span>Stav účetní</span><strong>${badge(accountingMap,activeRow.accounting_status || 'not_prepared')}</strong></div><div class="detail"><span>Bankovní účet</span><strong>${escapeHtml(activeRow.bank_account || 'Doplnit')}</strong></div><div class="detail"><span>Variabilní symbol</span><strong>${escapeHtml(activeRow.variable_symbol || '—')}</strong></div><div class="detail"><span>Celkem</span><strong>${money(activeRow.total_amount)}</strong></div></div>${preview ? '' : '<section id="invoiceLinesHost"><h3>Položky faktury</h3><div class="stock-mapping"><div class="stock-mapping-empty">Načítám rozpis faktury…</div></div></section>'}${stockActionMarkup(stockStatus)}${stockStatus!=='not_applicable'?'<div id="stockMappingHost"><div class="stock-mapping-empty">Načítám položky faktury…</div></div>':''}<div class="notice"><strong>Oddělené stavy:</strong> platební příkaz není úhrada, upomínka není nová faktura a faktura sama bez potvrzené příjemky nemění sklad.</div><div><h3 style="font-size:13px">Auditní stopa</h3><div class="timeline"><div class="timeline-row"><strong>Přijato ze zdroje ${escapeHtml(activeRow.source)}</strong>Originální soubor uložen beze změny a opatřen otiskem.</div><div class="timeline-row"><strong>Evidence platby: ${escapeHtml(activeRow.payment_evidence || 'Money S3')}</strong>${activeRow.bank_last_payment_at?`Poslední potvrzení bankou ${date(activeRow.bank_last_payment_at)}`:'Bankovní potvrzení zatím není dostupné.'}</div><div class="timeline-row"><strong>${escapeHtml(activeRow.approval)}</strong>${escapeHtml(activeRow.owner || 'Bez odpovědné osoby')}</div></div></div>`
   $('prepareStockReceiptBtn')?.addEventListener('click',()=>prepareStockReceipt().catch(error=>setStatus(error.message,'error')))
   $('confirmStockReceiptBtn')?.addEventListener('click',()=>confirmStockReceipt().catch(error=>setStatus(error.message,'error')))
   $('drawerBackdrop').classList.add('show')
@@ -385,7 +408,7 @@ document.querySelectorAll('[data-intake-tab]').forEach((button)=>button.addEvent
 ;['searchInput','categoryFilter','dueFilter','ownerFilter'].forEach((id) => $(id).addEventListener(id === 'searchInput' ? 'input' : 'change',renderTable))
 $('resetFiltersBtn').addEventListener('click',()=>{$('searchInput').value='';$('categoryFilter').value='';$('dueFilter').value='';$('ownerFilter').value='';activeTab='all';invoiceSort={key:'internal_number',direction:'desc'};document.querySelectorAll('[data-tab]').forEach((item)=>item.classList.toggle('active',item.dataset.tab==='all'));renderTable()})
 ;$('intakeSearchInput').addEventListener('input',renderIntake);$('intakeClassFilter').addEventListener('change',renderIntake);$('intakeRefreshBtn').addEventListener('click',()=>load())
-$('selectAll').addEventListener('change',() => { filteredRows().forEach((row) => $('selectAll').checked ? selected.add(row.id) : selected.delete(row.id)); renderTable() })
+$('selectAll').addEventListener('change',() => { filteredRows().filter(row=>!isCancelled(row)).forEach((row) => $('selectAll').checked ? selected.add(row.id) : selected.delete(row.id)); renderTable() })
 $('drawerClose').addEventListener('click',closeDrawer); $('drawerBackdrop').addEventListener('click',(event) => { if (event.target === $('drawerBackdrop')) closeDrawer() })
 $('mappingProductClose').addEventListener('click',closeProductMappingModal);$('mappingProductCancel').addEventListener('click',closeProductMappingModal);$('mappingProductModal').addEventListener('click',(event)=>{if(event.target===$('mappingProductModal'))closeProductMappingModal()});$('mappingProductCreate').addEventListener('click',()=>createAndMapProduct().catch(error=>setStatus(error.message,'error')))
 $('intakeDrawerClose').addEventListener('click',closeIntakeDrawer);$('intakeDrawerBackdrop').addEventListener('click',(event)=>{if(event.target===$('intakeDrawerBackdrop'))closeIntakeDrawer()})
