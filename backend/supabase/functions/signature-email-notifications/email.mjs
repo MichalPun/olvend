@@ -39,3 +39,25 @@ export function signedCopyEmail(title) {
   const html = `<div style="font:15px/1.5 Arial,sans-serif;color:#182230"><p style="font-size:22px;font-weight:bold">OL<span style="color:#d5101a">VEND</span></p><p>Dobrý den,</p><p>v příloze posíláme finální PDF se všemi podpisy.</p><p><strong>${escape(title)}</strong></p><p>OLMIKA s.r.o.</p></div>`;
   return { subject, html, text };
 }
+
+export function taxCollectionEmail({ year, appUrl }) {
+  const subject = `OLVEND | Doplňte daňové prohlášení na rok ${year}`;
+  const url = new URL('mobile.html?section=moje', appUrl.endsWith('/') ? appUrl : `${appUrl}/`).href;
+  const message = `V mobilním OLVENDU otevřete Moje → Daňové prohlášení ${year}, vyplňte své údaje a zvolte Odeslat ke kontrole.`;
+  const text = `Dobrý den,
+
+${message}
+
+${url}
+
+Děkujeme.
+OLMIKA s.r.o.`;
+  const html = `<html lang="cs"><meta charset="utf-8"><body style="margin:0;padding:24px;background:#f2f4f7;color:#182230;font:15px/1.5 Arial,sans-serif">
+  <table role="presentation" cellspacing="0" cellpadding="0" width="100%" style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e0e5ec;border-radius:12px">
+  <tr><td style="padding:16px 24px;border-bottom:1px solid #e0e5ec;font-size:23px;font-weight:bold">OL<span style="color:#d5101a">VEND</span></td></tr>
+  <tr><td style="padding:24px"><h1 style="margin:0 0 16px;font-size:23px">Daňové prohlášení ${escape(year)}</h1>
+  <p>Dobrý den,</p><p>${escape(message)}</p>
+  <p><a href="${escape(url)}" style="display:inline-block;background:#d5101a;color:white;padding:11px 16px;border-radius:7px;text-decoration:none;font-weight:bold">Otevřít Moje v OLVENDU</a></p>
+  <p style="margin-bottom:0">Děkujeme.<br>OLMIKA s.r.o.</p></td></tr></table></body></html>`;
+  return { subject, html, text };
+}

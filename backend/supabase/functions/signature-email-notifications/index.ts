@@ -1,5 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { signatureEmail, signedCopyEmail } from './email.mjs'
+import { signatureEmail, signedCopyEmail, taxCollectionEmail } from './email.mjs'
 import { createSignedVersion, digest } from '../_shared/approval-signed-document.ts'
 
 const appUrl = Deno.env.get('APP_PUBLIC_URL') || 'https://olvend.onrender.com'
@@ -28,9 +28,10 @@ async function signedCopyAttachment(db: Client, caseId: string) {
 async function sendJob(db: Client, job: Job, key: string, from: string) {
   const matches = (table: string) => db.from(table).select('*').eq('source', job.source).eq('workflow_id', job.workflow_id).eq('employee_id', job.employee_id)
   const signedCopy = job.source === 'approval_copy'
+  const taxCollection = job.source === 'payroll_tax_collection'
   const finish = async (status: string, lastError: string | null = null, providerId: string | null = null) => {
     const { data: saved, error } = await db.from('signature_email_notifications').update({
-      status, last_error: lastError, claim_token: null, ...(signedCopy ? { provider_message_id: providerId } : {}), sent_at: status === 'sent' ? new Date().toISOString() : null,
+      status, last_error: lastError, claim_token: null, ...(signedCopy || taxCollection ? { provider_message_id: providerId } : {}), sent_at: status === 'sent' ? new Date().toISOString() : null,
       next_attempt_at: new Date(Date.now() + 60_000 * Math.min(60, 2 ** job.attempts)).toISOString(),
     }).eq('source', job.source).eq('workflow_id', job.workflow_id).eq('employee_id', job.employee_id)
       .eq('claim_token', job.claim_token).select('workflow_id').maybeSingle()
@@ -40,18 +41,23 @@ async function sendJob(db: Client, job: Job, key: string, from: string) {
   try {
     const [{ data: details, error: detailError }, { data: person, error: personError }] = await Promise.all([
       signedCopy ? db.from('approval_signed_copy_details_v91').select('*').eq('workflow_id', job.workflow_id)
-        .eq('employee_id', job.employee_id).maybeSingle() : matches('pending_signature_email_details').maybeSingle(),
+        .eq('employee_id', job.employee_id).maybeSingle()
+      : taxCollection ? db.from('pending_payroll_tax_collection_emails').select('tax_year').eq('workflow_id', job.workflow_id)
+        .eq('employee_id', job.employee_id).maybeSingle()
+      : matches('pending_signature_email_details').maybeSingle(),
       db.from('employees').select('name,surname,email,active,auth_user_id').eq('id', job.employee_id).maybeSingle(),
     ])
     if (detailError || personError) throw new Error(detailError?.message || personError?.message)
     if (!person || person.active === false || !person.auth_user_id) return await finish('cancelled')
     if (!details) return await finish(job.source === 'payroll' && job.attempts < 3 ? 'queued' : 'cancelled')
     const address = String(person.email || '').trim()
-    if (!/^\S+@\S+\.\S+$/.test(address)) return await finish('failed', 'Chybí e-mail podepisujícího.')
-    const email = signedCopy ? signedCopyEmail(details.title) : signatureEmail({ title: details.title, name: [person.name,person.surname].filter(Boolean).join(' '),
-      roles: details.roles, expiresAt: details.expires_at, appUrl })
+    if (!/^\S+@\S+\.\S+$/.test(address)) return await finish('failed', 'Chybí e-mail příjemce.')
+    const email = signedCopy ? signedCopyEmail(details.title)
+      : taxCollection ? taxCollectionEmail({ year: details.tax_year, appUrl })
+      : signatureEmail({ title: details.title, name: [person.name,person.surname].filter(Boolean).join(' '),
+        roles: details.roles, expiresAt: details.expires_at, appUrl })
     const payload = job.mail_payload || { from, to: [address], ...email }
-    if (signedCopy && (!Array.isArray(payload.to) || payload.to.length !== 1 ||
+    if ((signedCopy || taxCollection) && (!Array.isArray(payload.to) || payload.to.length !== 1 ||
         String(payload.to[0]).trim().toLowerCase() !== address.toLowerCase())) {
       return await finish('failed', 'E-mail příjemce se od přípravy změnil.')
     }
