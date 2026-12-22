@@ -44,7 +44,11 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
   const saved = new Map(allocations.map(row => [sourceKey(row.source_type,row.source_id,row.work_date),row]))
   const ordinary = contracts.filter(row => paidAsWork.includes(row.employment_kind))
   const operators = ordinary.filter(row => /\boper[aá]tor/i.test(row.job_title || ''))
+  const [sole] = ordinary
+  const regularHpp = ordinary.length === 1 && sole.employment_kind === 'hpp' && regularDailyMinutes(sole) ? sole : null
+  const routeHpp = regularHpp?.pay_type === 'monthly' && operators.includes(regularHpp) ? regularHpp : null
   const attendanceContracts = ordinary.filter(row => !operators.includes(row) && row.attendance_tracking !== false)
+  const routeAttendance = new Map()
   const dates = daterange(from,to)
   const contractName = row => row.job_title || row.employment_kind.toUpperCase()
   if (!contracts.length) issues.add('Na mzdové kartě chybí účinný úvazek.')
@@ -105,12 +109,14 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
     issues.add('Potvrďte období pracovní neschopnosti a případný průměrný výdělek pro náhradu.')
   }
   const routeDates = new Set(routes.map(route => route.planning_date))
+  const completedRouteDates = new Set()
   for (const route of routes) {
     const frozen = snapshots.find(row => row.route_id === route.id && row.work_date === route.planning_date)
     if (route.execution_status !== 'done' || !frozen?.frozen_at) {
       issues.add(`${route.planning_date} · Trasa nemá dokončený a uložený plán.`)
       continue
     }
+    completedRouteDates.add(route.planning_date)
     addSource('route',route.id,route.planning_date,frozen.planned_minutes,operators)
   }
   for (const day of attendance) {
@@ -118,7 +124,12 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
     if (shift.day_type==='business_trip' || (shift.day_type==='sick' && !sickReview)) issues.add(`${shift.attendance_date} · Ověřte překážku nebo pracovní cestu.`)
     if (shift.day_type !== 'work') continue
     if (crossesNight(shift)) issues.add(`${shift.attendance_date} · Ověřte čas a příplatek za noční práci.`)
-    if (routeDates.has(shift.attendance_date) && !shift.hpp_started_at) continue
+    if (routeDates.has(shift.attendance_date) && !shift.hpp_started_at) {
+      if (routeHpp && closedAttendance(shift) && shift.actual_start && shift.actual_end) {
+        routeAttendance.set(shift.attendance_date,shift.payable_minutes)
+      }
+      continue
+    }
     if (!closedAttendance(shift)) {
       issues.add(`${shift.attendance_date} · Docházka čeká na uzavření nebo schválení.`)
       continue
@@ -133,6 +144,12 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
     }
   }
 
+  if (routeHpp) {
+    for (const date of completedRouteDates) {
+      if (!routeAttendance.has(date)) issues.add(`${date} · Trasa je dokončená, ověřte evidenci skutečné směny na HPP.`)
+    }
+  }
+
   for (const absence of absences) {
     if (absence.request_type==='sick' && absence.status==='approved' && sickReview) continue
     if (absence.status !== 'approved' || absence.request_type !== 'vacation') {
@@ -141,8 +158,7 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
     }
     for (const date of dates.filter(value => value >= absence.date_from && value <= absence.date_to)) {
       const explicit = saved.get(sourceKey('vacation',absence.id,date))
-      const [sole] = ordinary
-      const daily = ordinary.length === 1 && sole.employment_kind === 'hpp' && !operators.includes(sole) && regularDailyMinutes(sole)
+      const daily = regularHpp ? regularDailyMinutes(regularHpp) : 0
       if (!explicit && daily && (weekend(date) || holiday(date))) continue
       const interval = (time) => Number(time.slice(0,2)) * 60 + Number(time.slice(3,5))
       const partial = absence.start_time && absence.end_time && absence.date_from === absence.date_to
@@ -151,6 +167,9 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
       if (!length || (partial && length > partial)) {
         issues.add(`${date} · Doplňte počet hodin dovolené podle směny.`)
         continue
+      }
+      if (routeHpp && daily && length >= daily && routeDates.has(date)) {
+        issues.add(`${date} · Přidělená trasa koliduje s celodenní dovolenou na HPP.`)
       }
       addSource('vacation',absence.id,date,length,ordinary)
     }
@@ -171,16 +190,33 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
   }
   const rows = contracts.map(contract => {
     const current = sources.filter(row => row.contract_id === contract.id)
-    const paidWorkMinutes = sum(current.filter(row => row.source_type !== 'vacation'),'assigned_minutes')
     const vacationMinutes = sum(current.filter(row => row.source_type === 'vacation'),'assigned_minutes')
     const kind = contract.employment_kind
     const monthlyHpp = kind === 'hpp' && contract.pay_type === 'monthly'
     const daily = regularDailyMinutes(contract)
+    const shiftCredits = new Map()
+    if (contract.id === routeHpp?.id) {
+      for (const [date, minutes] of routeAttendance) {
+        if (weekend(date) || holiday(date)) continue
+        const workday = grouped.get(`${contract.id}:${date}`) || []
+        if (!workday.some(row => row.source_type === 'route')) continue
+        const planned = sum(workday.filter(row => row.source_type === 'route'),'assigned_minutes')
+        const leave = sum(workday.filter(row => row.source_type === 'vacation'),'assigned_minutes')
+        if (minutes + leave !== daily || planned + leave > daily) {
+          issues.add(`${date} · Ověřte rozdíl mezi plánem trasy, skutečnou směnou a fondem HPP.`)
+        } else {
+          // A verified full shift contributes its agreed hours. Keep the route estimate as evidence.
+          shiftCredits.set(date, daily - leave - planned)
+        }
+      }
+    }
+    const paidWorkMinutes = sum(current.filter(row => row.source_type !== 'vacation'),'assigned_minutes') +
+      [...shiftCredits.values()].reduce((total,minutes) => total + minutes,0)
     const scheduledMinutes = monthlyHpp ? dates.filter(date => !weekend(date)).length * daily : 0
     const sickness = sickReview?.contractId===contract.id ? sickReview.days : []
     const paidHolidayMinutes = monthlyHpp ? dates.filter(date => !weekend(date) && holiday(date) && !sickness.some(day=>day.date===date)).length * daily : 0
     if (monthlyHpp && (!daily || dates.some(date => !weekend(date) && !holiday(date) && !sickness.some(day=>day.date===date) &&
-        sum(grouped.get(`${contract.id}:${date}`) || [],'assigned_minutes') !== daily))) {
+        sum(grouped.get(`${contract.id}:${date}`) || [],'assigned_minutes') + (shiftCredits.get(date) || 0) !== daily))) {
       issues.add(`${contractName(contract)} · Denní docházka nebo rozvrh neodpovídá měsíčnímu fondu.`)
     }
     if (vacationMinutes) issues.add(`${contractName(contract)} · Pro náhradu dovolené doplňte ověřený průměrný nebo pravděpodobný výdělek.`)

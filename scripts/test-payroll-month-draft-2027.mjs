@@ -109,3 +109,42 @@ test('účetní souhrn přebírá čistou mzdu, daně, odvody a náklady z tých
   assert.equal(summary.insurers[0].employerCzk,result.healthEmployerCzk)
   assert.throws(()=>accountingPayrollSummary2027(month,[...entries,...entries]),/jednoho měsíce/)
 })
+
+test('dokončené trasy na jediném HPP se s docházkou nezdvojí a potvrzená celá směna naplní fond', () => {
+  const rawContracts = [{ ...base.rawContracts[0], job_title:'Operátor' }]
+  const routes = base.attendance.map(row=>({ id:row.id, planning_date:row.attendance_date, execution_status:'done' }))
+  const snapshots = routes.map(route=>({ route_id:route.id, work_date:route.planning_date,
+    planned_minutes:405, frozen_at:route.planning_date }))
+  const input = { ...base,rawContracts,routes,snapshots }
+  const output = payrollMonthDraft2027(input)
+  assert.equal(output.sources.length, 20)
+  assert.ok(output.sources.every(row=>row.contract_id==='hpp' && row.source_type==='route' && row.assigned_minutes===405))
+  assert.equal(output.rows[0].paidWorkMinutes,9600)
+  assert.doesNotMatch(output.issues.join(' '),/měsíčnímu fondu/)
+  assert.match(output.issues.join(' '),/stravné z pracovní cesty/)
+
+  const short = {
+    ...input, attendance: input.attendance.map(row=>row.id === 4 ? {...row,payable_minutes:405} : row),
+  }
+  assert.equal(payrollMonthDraft2027(short).rows[0].paidWorkMinutes,9525)
+  assert.match(payrollMonthDraft2027(short).issues.join(' '),/skutečnou směnou a fondem HPP/)
+  const scheduled = {...input, routes:routes.map(route=>route.id===4 ? {...route,execution_status:'assigned'} : route)}
+  assert.ok(!payrollMonthDraft2027(scheduled).sources.some(row=>row.work_date==='2027-01-04'))
+})
+
+test('dovolená operátora na pravidelném HPP přebírá celý pracovní den a hlídá přidělenou trasu', () => {
+  const date = '2027-01-04'
+  const rawContracts = [{ ...base.rawContracts[0], job_title:'Operátor' }]
+  const input = {
+    ...base, rawContracts, attendance:[], absences:[
+      {id:7, status:'approved', request_type:'vacation', date_from:'2027-01-02', date_to:date},
+    ],
+  }
+  const output = payrollMonthDraft2027(input)
+  assert.deepEqual(output.sources,[
+    {source_type:'vacation',source_id:7,work_date:date,contract_id:'hpp',assigned_minutes:480},
+  ])
+  assert.match(output.issues.join(' '),/průměrný nebo pravděpodobný výdělek/)
+  const overlap = payrollMonthDraft2027({ ...input, routes:[{id:12,planning_date:date,execution_status:'assigned'}] })
+  assert.match(overlap.issues.join(' '),/koliduje s celodenní dovolenou/)
+})
