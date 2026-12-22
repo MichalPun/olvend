@@ -24,7 +24,7 @@ const orderMarkup={}
 const renderSource=liabilitiesJs.slice(liabilitiesJs.indexOf('function renderOrders()'),liabilitiesJs.indexOf('\nfunction ',liabilitiesJs.indexOf('function renderOrders()')+1))
 runInNewContext(`${renderSource}\nrenderOrders()`,{
   orders:[
-    { id:16, batch_number:'HP-2026-0012', status:'ready' },
+    { id:16, batch_number:'HP-2026-0012', status:'ready', title:'Platby prosinec', revision:2, exported_at:'2026-12-22T12:00:00Z' },
     { id:15, batch_number:'HP-2026-0011', status:'draft' },
     { id:14, batch_number:'HP-2026-0010', status:'processed' },
     { id:13, batch_number:'HP-2026-0009', status:'authorized' }
@@ -34,6 +34,9 @@ runInNewContext(`${renderSource}\nrenderOrders()`,{
 assert.match(orderMarkup.innerHTML,/href="payment-orders.html\?edit=16"/)
 assert.match(orderMarkup.innerHTML,/href="payment-orders.html\?edit=15"/)
 assert.doesNotMatch(orderMarkup.innerHTML,/\?edit=(14|13)/)
+assert.match(orderMarkup.innerHTML,/Platby prosinec · revize 2/)
+assert.match(orderMarkup.innerHTML,/Stažen/)
+assert.match(orderMarkup.innerHTML,/Ještě nestažen/)
 
 const editingSource=js.slice(js.indexOf('async function loadClosedItemReferences'),js.indexOf('\n\nasync function load()'))
 const validationSource=js.slice(js.indexOf('function reviewErrors()'),js.indexOf('\nfunction renderReviewSummary()'))
