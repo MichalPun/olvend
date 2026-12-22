@@ -11,7 +11,7 @@ export const employeeName = (employee: any) => [employee?.name, employee?.surnam
 const cleanName = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
 export const digest = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
 
-type SignaturePlacement = { pageIndex: number; x: number; y: number; width: number; height: number }
+type SignaturePlacement = { pageIndex: number; x: number; y: number; width: number; height: number; nameBaseline?: number }
 
 function signaturePlacementFor(caseRow: any, step: any, sourcePageCount: number): SignaturePlacement | null {
   const metadata = caseRow?.metadata && typeof caseRow.metadata === 'object' ? caseRow.metadata : {}
@@ -28,6 +28,7 @@ function signaturePlacementFor(caseRow: any, step: any, sourcePageCount: number)
       y: Number(configured.y),
       width: Number(configured.width),
       height: Number(configured.height),
+      nameBaseline: typeof configured.name_baseline === 'number' ? configured.name_baseline : undefined,
     }
     if (
       Number.isInteger(placement.pageIndex)
@@ -136,7 +137,8 @@ export async function createSignedVersion(admin: Client, caseId: string, forceSn
       y = 770
     }
     page.drawRectangle({ x: 45, y: y - 118, width: 505, height: 126, borderColor: rgb(218 / 255, 224 / 255, 231 / 255), borderWidth: 1 })
-    page.drawText(employeeName(employee) || evidence.typed_name, { x: 58, y: y - 18, size: 13, font: bold, color: dark })
+    const signerName = employeeName(employee) || evidence.typed_name
+    page.drawText(signerName, { x: 58, y: y - 18, size: 13, font: bold, color: dark })
     page.drawText(String(step.assigned_role || 'podepisující'), { x: 58, y: y - 34, size: 8, font: regular, color: muted })
     page.drawText(`Podepsáno: ${new Date(step.acted_at).toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' })}`, { x: 58, y: y - 52, size: 8.5, font: regular, color: dark })
     page.drawText(`Metoda: ruční podpis v ověřeném účtu OLVEND`, { x: 58, y: y - 68, size: 8.5, font: regular, color: dark })
@@ -157,6 +159,15 @@ export async function createSignedVersion(admin: Client, caseId: string, forceSn
         width: lineWidth,
         height: lineHeight,
       })
+      if (placement.nameBaseline !== undefined && placement.nameBaseline >= 0 &&
+          placement.nameBaseline < sourcePage.getHeight() - 10) {
+        const nameWidth = bold.widthOfTextAtSize(signerName, 10)
+        const size = nameWidth > placement.width ? 10 * placement.width / nameWidth : 10
+        sourcePage.drawText(signerName, {
+          x: placement.x + (placement.width - bold.widthOfTextAtSize(signerName, size)) / 2,
+          y: placement.nameBaseline, size, font: bold, color: dark,
+        })
+      }
     }
     const scale = Math.min(150 / signatureImage.width, 48 / signatureImage.height)
     page.drawImage(signatureImage, { x: 370, y: y - 82, width: signatureImage.width * scale, height: signatureImage.height * scale })
