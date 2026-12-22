@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OLVEND | Denní plán tras</title>
+  <link rel="stylesheet" href="./dpp-planning.css?v=1" />
   <style>
     :root {
       --bg: #eef1f5;
@@ -210,6 +211,13 @@
         <button class="btn primary" id="calculateBtn">Vypočítat rozdělení</button>
       </section>
 
+      <section class="dpp-planning" id="dppPlanning" hidden>
+        <h2>Hlídání hodin DPP</h2>
+        <div class="dpp-overview" data-dpp-overview></div>
+        <p data-dpp-status role="status"></p>
+        <details><summary>Označit trasy nebo zapsat skutečnou práci</summary><div data-dpp-editors></div></details>
+      </section>
+
       <div class="guard" id="coverageGuard"><div><strong>Kontrola důležitých lokalit se načítá</strong><br><span>Po výpočtu zde uvidíte, zda nechybí významná nebo kritická návštěva.</span></div><span class="badge blue" id="coverageBadge">Načítám</span></div>
 
       <section class="sheet">
@@ -289,6 +297,7 @@
   <script src="./sidebar.js?v=20260811dispatch"></script>
   <script type="module">
     import { supabase } from './supabase.js';
+    import { mountDppPlanning } from './dpp-planning.js?v=1';
 
     const ROAD_FACTOR = 1.23;
     const AVG_SPEED_KMH = 64;
@@ -304,6 +313,8 @@
       candidateRows: document.getElementById('candidateRows'), plannedLocationBadge: document.getElementById('plannedLocationBadge'),
       unassignedPanel: document.getElementById('unassignedPanel'), unassignedRows: document.getElementById('unassignedRows'), unassignedBadge: document.getElementById('unassignedBadge')
     };
+
+    const dppPlanning = mountDppPlanning(supabase, document.getElementById('dppPlanning'), els.date);
 
     const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[char]));
     const norm = (value) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -1252,6 +1263,9 @@
 
     function renderPlans() {
       const routes = state.routes; const totalStops = routes.reduce((sum, route) => sum + route.stops.length, 0); const totalKm = routes.reduce((sum, route) => sum + route.distanceKm, 0); const own = routes.reduce((sum, route) => sum + route.ownCount, 0); const maxLoad = Math.max(...routes.map((route) => route.totalMinutes),0); const minLoad = Math.min(...routes.filter((route) => route.stops.length).map((route) => route.totalMinutes),maxLoad); const overruns = routes.filter((route) => route.totalMinutes > route.maxHours * 60).length; const conflictCount = (state.unassigned?.length || 0) + overruns;
+      dppPlanning.showDrafts(routes.filter(route => route.stops.length).map(route => ({
+        employeeId: route.employee.id, minutes: route.totalMinutes
+      })));
       const metrics = document.querySelectorAll('.route-metrics .metric strong');
       const deferredStops = flattenUnits(state.autoDeferredUnits || []).length;
       const activeCount = Math.max(0, activeCandidates().length - deferredStops);
@@ -1365,7 +1379,13 @@
         }
         els.status.textContent='Trasy vytvořeny'; els.note.innerHTML=`Vytvořeno ${createdIds.length} tras. <a href="routes.html">Otevřít přehled tras</a>.`; showToast(`Vytvořeno ${createdIds.length} tras.`);
       } catch(error) { console.error(error); els.status.textContent='Uložení selhalo'; showToast(`Nepodařilo se vytvořit trasy: ${error.message}`); els.approve.disabled=false; }
-      finally { els.approve.textContent='Schválit a vytvořit trasy'; }
+      finally {
+        if (createdIds.length) {
+          dppPlanning.showDrafts([]);
+          void dppPlanning.refresh();
+        }
+        els.approve.textContent='Schválit a vytvořit trasy';
+      }
     }
 
     async function loadPublishedShiftTeam(planningDate) {
@@ -1381,7 +1401,10 @@
     }
 
     async function loadData({ preserveDate = false } = {}) {
-      if (!preserveDate || !els.date.value) els.date.value = dateKey(new Date(Date.now()+86400000));
+      if (!preserveDate || !els.date.value) {
+        els.date.value = dateKey(new Date(Date.now()+86400000));
+        void dppPlanning.refresh();
+      }
       els.status.textContent = 'Načítám podklady';
       await loadPublishedShiftTeam(els.date.value);
       const territorySettings = await queryWithRetry('pravidla oblastí', () => supabase.from('operator_territory_settings').select('*').eq('id',true).maybeSingle(), { optional:true });
