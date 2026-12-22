@@ -403,7 +403,7 @@ const otherHealthInsurers = {
 }
 const healthForms = { ...healthFilingFormats,
   '211': { name: 'ZP MV ČR', dataBox: '9swaix3', fileType: 'pdf', portal: 'https://eforms.zpmvcr.cz/eforms/',
-    source: 'https://www.zpmvcr.cz/platci/formulare' },
+    source: 'https://www.zpmvcr.cz/o-nas/aktuality/aktualni-informace-pro-zamestnavatele-a-osvc-prechod-na-nove-elektronicke-formaty' },
 }
 const companyPayer = { number: '', name: 'OLMIKA s.r.o.', street: 'Lidická', houseNumber: '700/19', city: 'Brno', postalCode: '60200' }
 
@@ -411,8 +411,12 @@ function renderHealthForms(host, { month, staff, settlements, missing = [], card
   const payer = sample ? samplePayer : companyPayer
   const blockedPpz = Boolean(missing.length || cardGaps)
   const availableCodes = Object.keys(healthForms)
-  const cardInsurers = new Set(staff.map((employee) => employee.insurerCode).filter((code) => availableCodes.includes(code)))
-  const defaultInsurer = sample ? '211' : cardInsurers.size === 1 ? [...cardInsurers][0] : '111'
+  const cardInsurers = new Map(availableCodes.map(code => [code, 0]))
+  for (const { insurerCode } of staff) {
+    if (cardInsurers.has(insurerCode)) cardInsurers.set(insurerCode, cardInsurers.get(insurerCode) + 1)
+  }
+  const defaultInsurer = sample ? '211' : availableCodes.reduce((selected, code) =>
+    cardInsurers.get(code) > cardInsurers.get(selected) ? code : selected, '111')
   const mentioned = new Set(settlements.filter(({ settlement }) => settlement.details.some((row) => row.healthInsured))
     .map(({ insurerCode }) => insurerCode))
   const unhandled = [...mentioned].filter((code) => !availableCodes.includes(code))
@@ -438,6 +442,7 @@ function renderHealthForms(host, { month, staff, settlements, missing = [], card
     <section class="health-filing" aria-label="Přehled o platbě pojistného">
       <h4>Přehled o platbě pojistného · PPZ / PPPZ</h4>
       <p data-health-totals></p>
+      <p data-zpmv-channel class="muted" hidden>ZP MV ČR · PDF pro datovou schránku. Přehled přebírá výsledky vydaných výplat.</p>
       ${missing.length ? '<p class="muted">Měsíční přehled bude k dispozici po uzavření výplat za celé období.</p>' : ''}
       <form data-health-ppz class="workbench-actions">
         <label class="workbench-field">Druh přehledu<select name="type"><option value="radny">Řádný</option><option value="opravny">Opravný</option></select></label>
@@ -484,6 +489,7 @@ function renderHealthForms(host, { month, staff, settlements, missing = [], card
     const insurerCode = selectedCode()
     const usingPdf = insurerCode === '211'
     host.querySelector('[data-health-contact]').hidden = !usingPdf
+    host.querySelector('[data-zpmv-channel]').hidden = !usingPdf
     for (const control of host.querySelectorAll('[data-zpmv-house]')) control.hidden = !usingPdf
     ppz.querySelector('button').disabled = true
     try {
@@ -557,7 +563,7 @@ function renderHealthForms(host, { month, staff, settlements, missing = [], card
       let content
       if (isPdf) {
         const [pdf, { fillZpmvPdf }, template] = await Promise.all([
-          import('./vendor/pdf/pdf-lib-1.17.1.mjs'), import('./payroll-zpmv-pdf-2027.mjs'),
+          import('./vendor/pdf/pdf-lib-1.17.1.mjs'), import('./payroll-zpmv-pdf-2027.mjs?v=20261222-zpmv-export'),
           fetch(`./assets/payroll/zpmv-${kind}.pdf`),
         ])
         if (!template.ok) throw new Error('Oficiální tiskopis ZP MV ČR se nepodařilo načíst.')
@@ -580,7 +586,7 @@ function renderHealthForms(host, { month, staff, settlements, missing = [], card
         <p>${sample ? 'Zkušební příloha s fiktivními údaji.' : esc(name)}</p>
         ${isPdf && kind === 'hoz' ? '<p class="muted">Vyplněný formulář HOZ otevřete ke kontrole v Adobe Acrobat Readeru.</p>' : ''}
         <div class="workbench-actions">
-          <button class="switch" type="button" data-health-download>Stáhnout ${extension.toUpperCase()}</button>
+          <button class="switch" type="button" data-health-download>${isPdf && !sample ? 'Stáhnout PDF pro datovou schránku' : `Stáhnout ${extension.toUpperCase()}`}</button>
           ${sample ? '' : `<a class="switch" href="${format.portal}" target="_blank" rel="noopener noreferrer">Otevřít portál ${format.name}</a>`}
           ${sample || !format.dataBox ? '' : '<a class="switch" href="https://www.datovka.gov.cz/" target="_blank" rel="noopener noreferrer">Otevřít Datové schránky</a>'}
         </div>

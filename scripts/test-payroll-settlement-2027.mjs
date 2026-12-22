@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
+import * as pdf from '../vendor/pdf/pdf-lib-1.17.1.mjs'
+import fontkit from '../vendor/pdf/fontkit-1.1.1.mjs'
+import { fillZpmvPdf } from '../payroll-zpmv-pdf-2027.mjs'
 import { aggregatePayroll2027, limits2027, plannedMinutesForRoute, settlePayroll2027, vacationInHours } from '../payroll-settlement-2027.mjs'
 import { createJmhzCalculationData2027, createVzpPpz2027, createHealthPpz2027, createHealthHoz2027, healthPaymentDueDate2027, healthPaymentOverview2027 } from '../payroll-filings-2027.mjs'
 import { planTaxCorrection } from '../payroll-jmhz-2027.mjs'
@@ -126,4 +130,32 @@ test('oprava příjmu zahrnuje jen dotčený měsíc a skutečně podané lednov
   assert.deepEqual(planTaxCorrection({ ...input, refundSettled:true }).periods, ['2026-12'])
   assert.equal(planTaxCorrection({ ...input, cause:'tax', effect:'under', fault:'employee', employeeAgreement:'no' }).route, 'notice')
   assert.equal(planTaxCorrection({ errorPeriod:'2026-12', cause:'returned' }).route, 'manual')
+})
+
+test('ZP MV ČR vytváří PDF přehledu a v HOZ zachová datový paket oficiálního formuláře', async () => {
+  const asset = name => readFile(new URL('../assets/' + name, import.meta.url))
+  const [template, hozTemplate, font] = await Promise.all([
+    asset('payroll/zpmv-ppz.pdf'), asset('payroll/zpmv-hoz.pdf'), asset('fonts/Aptos-Narrow.ttf'),
+  ])
+  const options = { month: '2027-01', preparedOn: '2027-02-10', payer: samplePayer }
+  const input = {
+    ...options, kind: 'ppz', type: 'radny', payer: { ...samplePayer, phone: '+420 222 333 444' }, fontkit, font,
+    settlements: januaryDryRun().map((row, index) => ({ ...row, insurerCode: index ? '211' : '111' })).slice(1),
+  }
+  const report = await pdf.PDFDocument.load(await fillZpmvPdf(pdf, template, input))
+  assert.match(report.getTitle(), /ZP MV ČR/)
+  assert.equal(report.getPage(0).getWidth(), 595)
+  await assert.rejects(() => fillZpmvPdf(pdf, template, { ...input, payer: { ...samplePayer, phone: '12345' } }), /devítimístné/)
+  const workers = await pdf.PDFDocument.load(await fillZpmvPdf(pdf, hozTemplate, {
+    ...options, kind: 'hoz', events: sampleHealthEvents,
+  }))
+  const data = workers.catalog.getAcroForm().dict.lookup(pdf.PDFName.of('XFA'), pdf.PDFArray)
+  let packets = ''
+  for (let i = 0; i < data.size() - 1; i += 2) {
+    if (data.get(i).decodeText() === 'datasets') {
+      packets = new TextDecoder().decode(pdf.decodePDFRawStream(data.lookup(i + 1, pdf.PDFRawStream)).decode())
+    }
+  }
+  assert.match(packets, /<ObdPoj>01\/2027<\/ObdPoj>/)
+  assert.match(packets, /<PojDatZme>01\.01\.2027<\/PojDatZme>/)
 })
