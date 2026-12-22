@@ -5,6 +5,7 @@ import {
   describeContractDraft, describeEmploymentInformation, draftTypes, missingContractDraftFields,
   missingEmploymentInformationFields, renderContractDraft,
 } from './contract-draft.mjs'
+import { drawSignatureAtRole } from './signature-placement.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -202,9 +203,10 @@ async function buildEmploymentDocument(admin: ReturnType<typeof createClient>, b
   return await insertDocument(admin, { employee_id: body.employee_id, contract_id: contract.id, document_type: body.document_type, title: body.title || `${title} - ${employeeName(employee)}`, version_no: contract.version_no, lifecycle_state: 'prepared', effective_from: body.effective_from || contract.valid_from, effective_to: contract.valid_to, template_code: `OLVEND-${body.document_type}`, template_version: '2027.1', generated_data: { contract_snapshot: contract, employer: COMPANY } }, bytes, fileName)
 }
 
+const contractTemplate = 'olmika_contract_v1'
 const informationTemplate = 'olmika_employment_info_v1'
 const draftDocuments = [
-  { kind: 'contract', template: 'olmika_contract_v1', snapshot: 'payroll_contract_draft_snapshot',
+  { kind: 'contract', template: contractTemplate, snapshot: 'payroll_contract_draft_snapshot',
     fields: missingContractDraftFields, describe: describeContractDraft },
   { kind: 'information', template: informationTemplate, snapshot: 'payroll_employment_information_snapshot',
     fields: missingEmploymentInformationFields, describe: describeEmploymentInformation },
@@ -275,15 +277,15 @@ async function prepareEmploymentDraft(
   const model = draft.describe(source, code)
   const version = information ? Math.max(0, ...(documents || []).filter((d) => d.note).map((d) => d.version_no)) + 1 : 1
   const edition = `${version}.0`
-  const bytes = await renderContractDraft({ ...model, edition }, { PDFDocument, rgb, fontkit, ...await getAssets(), company: COMPANY })
+  const { bytes, signaturePlacements } = await renderContractDraft({ ...model, edition }, { PDFDocument, rgb, fontkit, ...await getAssets(), company: COMPANY })
   let document
   try {
     document = await insertDocument(admin, {
       employee_id: source.employee_id, contract_id: id, document_type: type,
       title: `${code} · ${model.label} · vydání ${edition}`, version_no: version,
       lifecycle_state: 'draft', effective_from: source.valid_from, effective_to: source.valid_to,
-      template_code: draft.template, template_version: '1.0',
-      generated_data: { source_fingerprint: fingerprint }, updated_by: actor.id,
+      template_code: draft.template, template_version: signaturePlacements ? '1.1' : '1.0',
+      generated_data: { source_fingerprint: fingerprint, signature_placements: signaturePlacements }, updated_by: actor.id,
     }, bytes, `${code}_${cleanName(model.label)}_${cleanName(model.name)}_v${edition}.pdf`)
   } catch (error) {
     if ((error as { code?: string }).code !== '23505') throw error
@@ -379,7 +381,8 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   const { data: source, error: downloadError } = await admin.storage.from(document.storage_bucket).download(document.storage_path)
   if (downloadError || !source) throw new Error(downloadError?.message || 'Zdrojový dokument se nepodařilo načíst.')
   const sourceBytes = new Uint8Array(await source.arrayBuffer())
-  const sourceSha256 = document.file_sha256 || await hash(sourceBytes)
+  const sourceSha256 = await hash(sourceBytes)
+  if (document.file_sha256 && document.file_sha256 !== sourceSha256) throw new Error('Obsah dokumentu neodpovídá původnímu otisku.')
   const pdf = await PDFDocument.load(sourceBytes, { updateMetadata: false })
   pdf.registerFontkit(fontkit); const fonts = await loadFonts(); const regular = await pdf.embedFont(fonts.regular, { subset: true }); const bold = await pdf.embedFont(fonts.bold, { subset: true })
   const signedAt = new Date(); const signedLabel = signedAt.toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' }); const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim()
@@ -404,6 +407,11 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   evidencePage.drawText(String(request.consent_text || ''), { x: 45, y: y - 10, size: 9, font: regular, color: dark, maxWidth: 500, lineHeight: 13 })
   evidencePage.drawText('VLASTNORUČNÍ PODPIS', { x: 45, y: 348, size: 8, font: bold, color: muted })
   const signatureImage = await pdf.embedPng(signatureBytes)
+  if (document.template_code === contractTemplate) {
+    drawSignatureAtRole(pdf, document.generated_data?.signature_placements, 'employee', signatureImage, {
+      signerName: employeeName(employee), font: bold, color: dark,
+    })
+  }
   const signatureScale = Math.min(205 / signatureImage.width, 72 / signatureImage.height)
   evidencePage.drawImage(signatureImage, { x: 45, y: 265, width: signatureImage.width * signatureScale, height: signatureImage.height * signatureScale })
   evidencePage.drawText(`Otisk podpisu SHA-256: ${signatureSha256.slice(0, 32)}…`, { x: 270, y: 292, size: 7.5, font: regular, color: muted })
@@ -646,6 +654,11 @@ async function finishRoleSigning(admin: ReturnType<typeof createClient>, request
       throw new Error('Kontrolní otisk podpisového záznamu nesouhlasí.')
     }
     const signature = await pdf.embedPng(bytes)
+    if (document.template_code === contractTemplate) {
+      drawSignatureAtRole(pdf, document.generated_data?.signature_placements, step.signer_role, signature, {
+        signerName: ev.signer_name, font: bold, color: ink,
+      })
+    }
     const scale = Math.min(167 / signature.width, 59 / signature.height)
     page.drawText(payrollRoleLabels[step.signer_role], { x: 45, y, size: 13, font: bold, color: accent })
     page.drawText(`${ev.signer_name}  ·  ${new Date(step.signed_at).toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' })}`, { x: 45, y: y - 22, size: 11, font: bold, color: ink })
