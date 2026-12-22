@@ -32,3 +32,10 @@ export function signatureEmail({ title, name, roles, expiresAt, appUrl }) {
     </table></td></tr></table></body></html>`;
   return { subject, html, text };
 }
+
+export function signedCopyEmail(title) {
+  const subject = 'Podepsané vyhotovení smlouvy z OLVENDU';
+  const text = `Dobrý den,\n\nv příloze posíláme finální PDF se všemi podpisy: ${title}.\n\nOLMIKA s.r.o.`;
+  const html = `<div style="font:15px/1.5 Arial,sans-serif;color:#182230"><p style="font-size:22px;font-weight:bold">OL<span style="color:#d5101a">VEND</span></p><p>Dobrý den,</p><p>v příloze posíláme finální PDF se všemi podpisy.</p><p><strong>${escape(title)}</strong></p><p>OLMIKA s.r.o.</p></div>`;
+  return { subject, html, text };
+}

@@ -24,7 +24,7 @@ export function payrollSigningEntries(documents, assignedSteps, employeeId, now 
   for (const step of assignedSteps) {
     if (!step.document?.id) continue
     const entry = entries.get(step.document.id) || {
-      document: step.document, roles: [], state: 'waiting_signature',
+      document: step.document, roles: [], state: step.completed_at ? 'completed' : 'waiting_signature',
     }
     entry.roles.push(step)
     entries.set(step.document.id, entry)
@@ -33,6 +33,12 @@ export function payrollSigningEntries(documents, assignedSteps, employeeId, now 
     ...entry,
     mine: entry.state === 'waiting_signature'
       && (entry.ownLegacyStep || entry.roles.some(step => isPendingSignature(step, now))),
-    sortDate: entry.document.signed_at || entry.request?.created_at || entry.roles[0]?.created_at || entry.document.created_at,
+    sortDate: entry.document.signed_at || entry.request?.created_at || entry.roles[0]?.completed_at || entry.roles[0]?.created_at || entry.document.created_at,
   }))
+}
+
+export function signingHistoryMatches(entry, query) {
+  const normalize = value => String(value || '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs-CZ')
+  const haystack = normalize(`${entry.title} ${entry.note}`)
+  return normalize(query).trim().split(/\s+/).every(word => haystack.includes(word))
 }

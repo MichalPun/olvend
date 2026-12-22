@@ -72,7 +72,7 @@
   <script src="./sidebar.js?v=20261221-signing-workspace"></script>
   <script type="module">
     import { supabase } from './supabase.js'
-    import { isPendingSignature, payrollSigningEntries } from './payroll-signing-overview.mjs?v=20261221'
+    import { isPendingSignature, payrollSigningEntries } from './payroll-signing-overview.mjs?v=20261222'
     const $=id=>document.getElementById(id)
     const els={user:$('userLabel'),status:$('statusLine'),list:$('caseList'),detail:$('detailPanel'),refresh:$('refreshBtn'),newBtn:$('newCaseBtn'),dialog:$('newCaseDialog'),form:$('newCaseForm'),close:$('closeDialogBtn'),cancel:$('cancelDialogBtn'),create:$('createCaseBtn'),signers:$('signerOptions')}
     const BUCKET='approval-documents'
@@ -199,11 +199,12 @@
       const signed = item.state === 'completed'
       const ownRoles = item.roles.map(step => `<div class="signer"><strong>${esc(step.role_label)}</strong>${badge(step.status === 'signed' ? 'completed' : 'waiting_signature', step.status === 'signed' ? 'Podpis uložen' : 'Čeká na vás')}</div>`).join('')
       const pdfLabel = signed ? 'Otevřít podepsané PDF' : 'Otevřít PDF k podpisu'
+      const signedRole = signed && item.roles.find(step => step.completed_at)
       els.detail.innerHTML = `<div class="panel-head"><div><h2>${esc(d.title)}</h2><p>${esc(item.subtitle)}</p></div>${badge(item.state, signed ? 'Podepsáno' : null)}</div><div class="detail-body">
         ${signed && d.signed_at ? `<p>Dokončeno ${date(d.signed_at)}</p>` : ''}
         ${ownRoles ? `<div class="signers">${ownRoles}</div>` : ''}
         ${item.mine ? '<p>Svůj podpis připojíte v mobilním OLVENDU.</p><a class="btn" href="mobile.html?section=podpisy">Otevřít podpisy v mobilním OLVENDU</a>' : ''}
-        <div class="sign-box">${d.storage_path ? `<button class="btn secondary" type="button" id="openPersonnelPdf">${pdfLabel}</button>` : 'PDF je dostupné v mobilním OLVENDU v přidělené podpisové roli.'}</div>
+        <div class="sign-box">${d.storage_path || signedRole ? `<button class="btn secondary" type="button" id="openPersonnelPdf">${pdfLabel}</button>` : 'PDF je dostupné v mobilním OLVENDU v přidělené podpisové roli.'}</div>
       </div>`
       const button = $('openPersonnelPdf')
       if (!button) return
@@ -212,9 +213,12 @@
         if (!tab) return setStatus('Povolte otevření PDF v nové kartě.', 'error')
         tab.opener = null
         try {
-          const {data,error} = await supabase.storage.from(d.storage_bucket || 'payroll-employee-documents').createSignedUrl(d.storage_path, 120)
-          if (error || !data?.signedUrl) throw error || new Error('Odkaz není dostupný.')
-          tab.location.replace(data.signedUrl)
+          const {data,error} = d.storage_path
+            ? await supabase.storage.from(d.storage_bucket || 'payroll-employee-documents').createSignedUrl(d.storage_path, 120)
+            : await supabase.functions.invoke('payroll-document-generator', {body:{action:'open_signed_role_document', step_id:signedRole.id}})
+          const url = data?.signedUrl || data?.url
+          if (error || !url) throw error || new Error('Odkaz není dostupný.')
+          tab.location.replace(url)
         } catch {
           tab.close()
           if (revision === detailRevision) setStatus('PDF se nepodařilo otevřít.', 'error')
@@ -230,7 +234,16 @@
       const sourceDoc=documents.find(x=>x.case_id===c.id&&x.document_kind==='primary'),signedBundle=documents.find(x=>x.case_id===c.id&&x.document_kind==='signed_bundle'),signedSnapshot=documents.filter(x=>x.case_id===c.id&&x.document_kind==='signed_snapshot').sort((a,b)=>new Date(b.created_at)-new Date(a.created_at))[0],displayDoc=signedBundle||signedSnapshot||sourceDoc,cSteps=steps.filter(x=>x.case_id===c.id),cEvents=events.filter(x=>x.case_id===c.id),ownStep=cSteps.find(x=>x.assigned_employee_id===currentEmployee.id&&x.status==='pending')
       let documentUrl='';if(displayDoc){const {data,error}=await supabase.storage.from(BUCKET).createSignedUrl(displayDoc.storage_path,900);if(!error)documentUrl=data?.signedUrl||''}
       if (revision !== detailRevision) return
-      els.detail.innerHTML=`<div class="panel-head"><div><h2>${esc(c.title)}</h2><p>Spis #${c.case_number} · kontrolní otisk zdroje ${esc(sourceDoc?.sha256?.slice(0,16)||'—')}…</p></div>${badge(c.state)}</div><div class="detail-body"><div class="detail-grid"><div class="metric"><span>Politika</span><strong>${esc(c.policy_code)}</strong></div><div class="metric"><span>Částka bez DPH</span><strong>${money(c.amount_ex_vat)}</strong></div><div class="metric"><span>Opakované / 12 měsíců</span><strong>${money(c.recurring_12m_ex_vat)}</strong></div><div class="metric"><span>Protistrana</span><strong>${esc(c.counterparty||'—')}</strong></div></div><p style="color:var(--muted);line-height:1.55">${esc(c.description||'')}</p>${signedBundle?'<p style="color:var(--green);font-weight:800">Zobrazeno je finální uzamčené PDF s podpisovou doložkou.</p>':''}${documentUrl?`<iframe class="document-frame" src="${esc(documentUrl)}#toolbar=1&navpanes=0"></iframe><div style="margin-top:8px"><a class="btn secondary" href="${esc(documentUrl)}" target="_blank" rel="noopener">Otevřít dokument samostatně</a></div>`:'<div class="empty">Dokument se nepodařilo otevřít.</div>'}<div class="sign-box"><h3>Podpisy</h3><div class="signers">${cSteps.map(s=>`<div class="signer"><div><strong>${esc(person(s.assigned_employee_id))}</strong><small style="display:block;color:var(--muted);margin-top:3px">${esc(s.assigned_role||'podpisující')} · ${s.acted_at?date(s.acted_at):'čeká'}${s.signature_method?' · ruční podpis':''}</small></div>${badge(s.status==='signed'?'completed':s.status==='rejected'?'rejected':'waiting_signature')}</div>`).join('')}</div>${ownStep?`<div class="sign-confirm"><span><strong>Podpis dokončete v mobilní aplikaci OLVEND.</strong><br>Mobil vyžádá ruční podpis, přesné jméno a souhlas a uloží úplnou digitální stopu.</span></div><div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn" href="mobile.html?section=podpisy">Otevřít mobilní podpis</a><button class="btn secondary" id="rejectBtn" type="button">Odmítnout</button></div>`:c.state==='completed'?'<p style="color:var(--green);font-weight:800">Všechny požadované podpisy jsou dokončené.</p>':'<p>Pro tento účet nyní není otevřený podpisový krok.</p>'}</div><div class="sign-box"><h3>Auditní stopa</h3><div class="timeline">${cEvents.map(e=>`<div class="event"><strong>${esc(e.event_type)}</strong><small>${date(e.event_at)} · ${esc(person(e.actor_employee_id))}${e.note?` · ${esc(e.note)}`:''}</small></div>`).join('')||'<span>Bez událostí.</span>'}</div></div></div>`
+      const copyEvents = cEvents.filter(event => ['signed_copy_sent','signed_copy_failed','signed_copy_cancelled'].includes(event.event_type))
+      const autoCopies = cEvents.some(event => event.event_type === 'signed_copy_queued')
+      const copyRows = autoCopies ? cSteps.filter(step => step.status === 'signed').map(step => {
+        const event = copyEvents.find(item => item.metadata?.recipient_employee_id === step.assigned_employee_id)
+        const state = event?.event_type === 'signed_copy_sent' ? 'Převzato e-mailovou službou'
+          : event?.event_type === 'signed_copy_failed' ? 'Odeslání selhalo'
+            : event?.event_type === 'signed_copy_cancelled' ? 'Odeslání zrušeno' : 'Ve frontě'
+        return `<div class="signer"><strong>${esc(person(step.assigned_employee_id))}</strong><small>${esc(state)}</small></div>`
+      }).join('') : ''
+      els.detail.innerHTML=`<div class="panel-head"><div><h2>${esc(c.title)}</h2><p>Spis #${c.case_number} · kontrolní otisk zdroje ${esc(sourceDoc?.sha256?.slice(0,16)||'—')}…</p></div>${badge(c.state)}</div><div class="detail-body"><div class="detail-grid"><div class="metric"><span>Politika</span><strong>${esc(c.policy_code)}</strong></div><div class="metric"><span>Částka bez DPH</span><strong>${money(c.amount_ex_vat)}</strong></div><div class="metric"><span>Opakované / 12 měsíců</span><strong>${money(c.recurring_12m_ex_vat)}</strong></div><div class="metric"><span>Protistrana</span><strong>${esc(c.counterparty||'—')}</strong></div></div><p style="color:var(--muted);line-height:1.55">${esc(c.description||'')}</p>${signedBundle?'<p style="color:var(--green);font-weight:800">Zobrazeno je finální uzamčené PDF s podpisovou doložkou.</p>':''}${documentUrl?`<iframe class="document-frame" src="${esc(documentUrl)}#toolbar=1&navpanes=0"></iframe><div style="margin-top:8px"><a class="btn secondary" href="${esc(documentUrl)}" target="_blank" rel="noopener">Otevřít dokument samostatně</a></div>`:'<div class="empty">Dokument se nepodařilo otevřít.</div>'}<div class="sign-box"><h3>Podpisy</h3><div class="signers">${cSteps.map(s=>`<div class="signer"><div><strong>${esc(person(s.assigned_employee_id))}</strong><small style="display:block;color:var(--muted);margin-top:3px">${esc(s.assigned_role||'podpisující')} · ${s.acted_at?date(s.acted_at):'čeká'}${s.signature_method?' · ruční podpis':''}</small></div>${badge(s.status==='signed'?'completed':s.status==='rejected'?'rejected':'waiting_signature')}</div>`).join('')}</div>${ownStep?`<div class="sign-confirm"><span><strong>Podpis dokončete v mobilní aplikaci OLVEND.</strong><br>Mobil vyžádá ruční podpis, přesné jméno a souhlas a uloží úplnou digitální stopu.</span></div><div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn" href="mobile.html?section=podpisy">Otevřít mobilní podpis</a><button class="btn secondary" id="rejectBtn" type="button">Odmítnout</button></div>`:c.state==='completed'?'<p style="color:var(--green);font-weight:800">Všechny požadované podpisy jsou dokončené.</p>':'<p>Pro tento účet nyní není otevřený podpisový krok.</p>'}</div>${copyRows ? `<div class="sign-box"><h3>Odeslání vyhotovení</h3><div class="signers">${copyRows}</div></div>` : ''}<div class="sign-box"><h3>Auditní stopa</h3><div class="timeline">${cEvents.map(e=>`<div class="event"><strong>${esc(e.event_type)}</strong><small>${date(e.event_at)} · ${esc(person(e.actor_employee_id))}${e.note?` · ${esc(e.note)}`:''}</small></div>`).join('')||'<span>Bez událostí.</span>'}</div></div></div>`
       const reject=$('rejectBtn');if(reject)reject.addEventListener('click',()=>act(ownStep.id,'reject'))
     }
 
