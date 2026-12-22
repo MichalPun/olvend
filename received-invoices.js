@@ -393,7 +393,7 @@ async function load() {
       supabase.from('stock_locations').select('id,name').eq('location_type','warehouse').eq('active',true).order('name'),
       supabase.from('products').select('id,name,sku,base_unit,product_category').eq('active',true).order('name'),
       financeMailboxStatus().catch((error)=>({account:null,stats:{statuses:{}},unavailable:true,api_error:error.message})),
-      supabase.rpc('finance_payment_aging_summary').catch(()=>({data:null,error:true}))
+      Promise.resolve(supabase.rpc('finance_payment_aging_summary')).catch((error)=>({data:null,error}))
     ])
     if(intakeError)throw intakeError;if(locationError)throw locationError;if(productError)throw productError
     rows=(data||[]).map((row)=>({...row,supplier_id:row.supplier_company_id,confidence:row.extraction_confidence??0,source:row.source_provider,approval:row.approved_at?'Schváleno v OLVENDU':'Čeká na kontrolu'}));intakeRows=intake||[];stockLocations=locations||[];stockProducts=products||[]

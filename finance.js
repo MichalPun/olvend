@@ -314,7 +314,7 @@ async function load(){
       supabase.rpc('get_finance_dashboard_v3',{p_month:`${period}-01`}),
       financeMailboxStatus().catch((error)=>({account:null,stats:{statuses:{}},unavailable:true,api_error:error.message})),
       supabase.functions.invoke('finance-document-ai',{body:{action:'health'}}).catch(()=>({data:null,error:true})),
-      supabase.rpc('finance_payment_aging_summary').catch(()=>({data:null,error:true}))
+      Promise.resolve(supabase.rpc('finance_payment_aging_summary')).catch((error)=>({data:null,error}))
     ])
     if(error)throw error
     const totals=aging.data?.totals?.filter(row=>row.scope==='all')||[]
