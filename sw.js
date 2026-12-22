@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v340-mobile-tax-choices';
+const CACHE_NAME = 'olvend-v341-payroll-tax-notices';
 const APP_SHELL = [
   './',
   './index.html',

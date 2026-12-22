@@ -40,6 +40,7 @@ export function bindMobileTaxChoices(client, root = document) {
     inputs.taxpayer_credit.checked = current.taxpayer_credit
     inputs.disability_level.value = current.disability_level ?? 0
     inputs.ztp_p_credit.checked = current.ztp_p_credit
+    inputs.student_credit.checked = current.student_credit
     inputs.claims_children.checked = current.claims_children
     form.querySelector('[data-tax-choices]').disabled = !['open', 'returned'].includes(current.status)
     submit.hidden = form.querySelector('[data-tax-choices]').disabled
@@ -62,6 +63,7 @@ export function bindMobileTaxChoices(client, root = document) {
         p_taxpayer_credit: inputs.taxpayer_credit.checked,
         p_disability_level: Number(inputs.disability_level.value),
         p_ztp_p_credit: inputs.ztp_p_credit.checked,
+        p_student_credit: inputs.student_credit.checked,
         p_claims_children: inputs.claims_children.checked,
       })
       if (error) throw error

@@ -419,6 +419,49 @@ async function saveProfileForm() {
   } catch (error) { setState(`Uložení selhalo: ${error.message}`, 'error') } finally { el.saveProfile.disabled = false }
 }
 
+const taxCollection = {
+  dialog: $('taxCollectionDialog'), status: $('taxCollectionStatus'),
+  people: $('taxCollectionPeople'), publish: $('publishTaxCollection'), refresh: $('refreshTaxCollection'),
+  year: null, targets: [],
+}
+
+async function loadTaxCollection(publish = false) {
+  taxCollection.refresh.disabled = true
+  taxCollection.publish.disabled = true
+  taxCollection.status.textContent = publish ? 'Připravuji upozornění…' : 'Načítám přehled…'
+  try {
+    const { data, error } = await supabase.rpc('payroll_start_tax_collection', {
+      p_year: taxCollection.year, p_employee_ids: publish ? taxCollection.targets : null,
+    })
+    if (error) throw error
+    const people = data || []
+    const canPublish = person => person.eligible && ['ready', 'missing_email'].includes(person.notice_status)
+    const labels = {
+      ready: 'Připraveno k rozeslání', missing_email: 'Chybí e-mail', mobile_only: 'Zpřístupněno v mobilu, chybí e-mail', no_account: 'Chybí účet do mobilu',
+      completed: 'Už vyplněno', queued: 'Čeká na odeslání', sending: 'Odesílá se',
+      sent: 'Odesláno', failed: 'Odeslání selhalo', cancelled: 'Upozornění zrušeno',
+    }
+    taxCollection.targets = people.filter(canPublish).map(person => person.employee_id)
+    taxCollection.people.innerHTML = people.length ? people.map(person => `<div class="data-point"><strong>${esc(person.employee_name)}</strong><span>${esc(labels[person.notice_status])}</span></div>`).join('')
+      : '<p>Pro tento rok nejsou způsobilé mzdové karty.</p>'
+    taxCollection.status.textContent = `${taxCollection.year} · Prohlášení se zpřístupní v mobilní sekci Moje. Každý dostane vlastní e-mail, pokud má vyplněnou adresu.`
+    taxCollection.publish.disabled = !taxCollection.targets.length
+    if (publish) await load()
+  } catch (error) {
+    taxCollection.status.textContent = error.message
+  } finally { taxCollection.refresh.disabled = false }
+}
+
+$('taxCollectionBtn').addEventListener('click', () => {
+  taxCollection.year = Number(el.year.value)
+  taxCollection.people.textContent = ''
+  taxCollection.dialog.showModal()
+  loadTaxCollection()
+})
+$('closeTaxCollection').addEventListener('click', () => taxCollection.dialog.close())
+taxCollection.refresh.addEventListener('click', () => loadTaxCollection())
+taxCollection.publish.addEventListener('click', () => loadTaxCollection(true))
+
 function renderTax() {
   const tax = taxFor(state.activeEmployeeId)
   const choices = choicesForTax(tax)
@@ -444,7 +487,7 @@ function renderTaxChoices(tax, choices) {
   const statuses = { open: 'Čeká na zaměstnance', submitted: 'Ke kontrole', returned: 'Vráceno k doplnění', reviewed: 'Zkontrolováno' }
   const answers = { olmika: 'Učiní prohlášení u OLMIKY', elsewhere: 'Prohlášení ve stejném období u jiného zaměstnavatele', decline: 'Nyní prohlášení u OLMIKY neučiní' }
   const credits = [choices.taxpayer_credit && 'Poplatník', choices.disability_level && (choices.disability_level === 3 ? 'Invalidita III.' : 'Invalidita I./II.'),
-    choices.ztp_p_credit && 'ZTP/P', choices.claims_children && 'Děti'].filter(Boolean)
+    choices.ztp_p_credit && 'ZTP/P', choices.student_credit && 'Student', choices.claims_children && 'Děti'].filter(Boolean)
   el.taxPanel.insertAdjacentHTML('beforeend', `<article class="record-card">
     <div class="record-card-head"><div><h4>Odpověď z mobilu</h4><p>${esc(statuses[choices.status])}${choices.submitted_at ? ` · ${dateTimeLabel(choices.submitted_at)}` : ''}</p></div>
       <div class="record-actions">${choices.status === 'submitted' ? '<button class="btn small primary" id="approveTaxChoices" type="button">Potvrdit kontrolu</button>' : ''}
@@ -496,7 +539,7 @@ async function saveTaxAndGenerate() {
   if (choices && (choices.status !== 'reviewed' || choices.choice !== 'olmika' ||
       choices.from_month !== payload.valid_from_month || choices.taxpayer_credit !== payload.taxpayer_credit ||
       choices.disability_level !== payload.disability_credit_level || choices.ztp_p_credit !== payload.ztp_p_credit ||
-      payload.student_credit || payload.other_employer_declaration)) {
+      choices.student_credit !== payload.student_credit || payload.other_employer_declaration)) {
     return setState('Údaje neodpovídají potvrzené odpovědi. Případnou změnu vraťte zaměstnanci k doplnění.', 'error')
   }
   if (payload.other_employer_declaration) return setState('Nelze vytvořit běžné prohlášení: zaměstnanec označil souběžné prohlášení u jiného plátce.', 'error')
