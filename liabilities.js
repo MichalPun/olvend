@@ -125,47 +125,81 @@ function renderCardSettlements(){
   const relevant=latest?cardTerminals.filter(row=>Number(row.settlement_id)===Number(latest.id)).sort((a,b)=>Math.abs(Number(b.variance))-Math.abs(Number(a.variance))):[]
   $('cardTerminalBody').innerHTML=relevant.length?relevant.map(row=>`<tr><td><span class="cell-main">TID ${escapeHtml(row.terminal_id)}${row.evidence_number?` · EV${escapeHtml(row.evidence_number)}`:''}</span><span class="cell-sub">${escapeHtml(row.machine_name||'Terminál není propojený s automatem')}</span></td><td>${integer(row.transaction_count)}</td><td class="money">${money(row.reported_card_amount)}</td><td class="money">${money(row.provider_card_amount)}</td><td class="money" style="color:${row.control_state==='ok'?'#067647':'#b42318'}">${money(row.variance)}</td><td>${badge(stateMap,row.control_state)}</td></tr>`).join(''):'<tr><td colspan="6"><div class="empty">Po načtení výpisu se tu zobrazí kontrola jednotlivých terminálů.</div></td></tr>'
 }
-function targetRows(kind){return kind==='invoice'?invoiceTargets:liabilities}
-function targetLabel(row,kind){
-  const number=kind==='invoice'?row.internal_number:row.internal_number
+const bankTargetLabels={invoice:'Faktura',liability:'Závazek'}
+const bankTargetKey=target=>`${target.kind}:${target.row.id}`
+const normalizeBankSearch=text=>String(text??'').normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim()
+
+function bankTargetsForTransaction(tx){
+  if(!tx||Number(tx.amount)>=0||!tx.currency)return []
+  return [
+    ...invoiceTargets.map(row=>({row,kind:'invoice'})),
+    ...liabilities.map(row=>({row,kind:'liability'}))
+  ].filter(({row,kind})=>String(row.currency||'').toUpperCase()===String(tx.currency).toUpperCase()
+    && targetRemaining(row,kind)>.009
+    && row.payment_status!=='cancelled' && !row.historical_only)
+}
+function targetLabel({row,kind}){
+  const number=kind==='invoice'?row.internal_number||row.document_number:row.internal_number
   const name=kind==='invoice'?row.supplier_name:row.payee_name||row.description
   const vs=row.variable_symbol?` · VS ${row.variable_symbol}`:''
-  return `${number} · ${name||'Bez názvu'} · zbývá ${money(targetRemaining(row,kind),row.currency)}${vs}`
+  return [bankTargetLabels[kind],number,name||'Bez názvu',`zbývá ${money(targetRemaining(row,kind),row.currency)}${vs}`].filter(Boolean).join(' · ')
 }
 function renderTargetOptions(){
-  const kind=$('bankTargetKind').value,q=$('bankTargetSearch').value.trim().toLowerCase(),current=$('bankTargetSelect').value
-  const rows=targetRows(kind).filter(row=>targetRemaining(row,kind)>.009&&(!q||`${row.internal_number||''} ${kind==='invoice'?row.supplier_name||'':row.payee_name||row.description||''} ${row.variable_symbol||''} ${row.bank_account||''} ${row.total_amount||''}`.toLowerCase().includes(q))).sort((a,b)=>candidateScore(b,kind)-candidateScore(a,kind)||String(a.due_date||'').localeCompare(String(b.due_date||''))).slice(0,250)
-  $('bankTargetSelect').innerHTML=rows.map(row=>`<option value="${Number(row.id)}">${candidateScore(row,kind)>=60?'★ ':''}${escapeHtml(targetLabel(row,kind))}</option>`).join('')
-  if(current&&rows.some(row=>String(row.id)===current))$('bankTargetSelect').value=current
-  if(!$('bankTargetSelect').value&&rows.length)$('bankTargetSelect').value=String(rows[0].id)
+  const kind=$('bankTargetKind').value
+  const q=normalizeBankSearch($('bankTargetSearch').value)
+  const select=$('bankTargetSelect'),current=select.value
+  const targets=bankTargetsForTransaction(activeBankRow)
+  const rows=targets.filter(target=>{
+    const {row}=target
+    return (kind==='all'||target.kind===kind)&&(!q||normalizeBankSearch([
+      targetLabel(target),row.document_number,row.description,row.bank_account,row.bank_code,row.total_amount,
+      money(row.total_amount,row.currency)
+    ].join(' ')).includes(q))
+  }).map(target=>({...target,score:candidateScore(target.row,target.kind)}))
+    .sort((a,b)=>b.score-a.score||String(a.row.due_date||'').localeCompare(String(b.row.due_date||'')))
+  select.innerHTML='<option value="">Vyberte doklad</option>'+rows.map(target=>
+    `<option value="${escapeHtml(bankTargetKey(target))}">${target.score>=60?'★ ':''}${escapeHtml(targetLabel(target))}</option>`).join('')
+  select.value=rows.some(target=>bankTargetKey(target)===current)?current:''
+  $('bankTargetCount').textContent=`${integer(rows.length)} z ${integer(targets.length)} otevřených dokladů v ${activeBankRow?.currency||'—'}`
   updateTargetHint()
 }
-function selectedTarget(){const kind=$('bankTargetKind').value,id=Number($('bankTargetSelect').value);return targetRows(kind).find(row=>Number(row.id)===id)}
-function updateTargetHint(){
-  const row=selectedTarget(),kind=$('bankTargetKind').value
-  if(!row){$('bankTargetHint').textContent='Pro toto hledání není žádný otevřený doklad.';return}
-  const remaining=targetRemaining(row,kind),txRemaining=Number(activeBankRow?.remaining_to_match||0),suggested=Math.min(remaining,txRemaining)
-  if(!$('bankMatchAmount').value||Number($('bankMatchAmount').value)>remaining+.01||Number($('bankMatchAmount').value)>txRemaining+.01)$('bankMatchAmount').value=suggested.toFixed(2)
-  $('bankTargetHint').innerHTML=`<strong>Vybraný doklad:</strong> ${escapeHtml(targetLabel(row,kind))}<br>Z bankovní platby lze ještě přiřadit ${money(txRemaining,activeBankRow?.currency)}.`
+function selectedTarget(){
+  const key=$('bankTargetSelect').value
+  return key?bankTargetsForTransaction(activeBankRow).find(target=>bankTargetKey(target)===key):null
+}
+function updateTargetHint(resetAmount=false){
+  const target=selectedTarget(),amount=$('bankMatchAmount'),hint=$('bankTargetHint')
+  $('bankMatchSave').disabled=!target
+  amount.disabled=!target
+  if(!target){
+    amount.value=''
+    hint.textContent=$('bankTargetSelect').options.length>1
+      ? 'Vyberte otevřenou fakturu nebo závazek. Jinou měnu je třeba párovat s doloženým přepočtem.'
+      : 'Pro zvolený typ, hledání a měnu platby není k dispozici žádný otevřený doklad.'
+    return
+  }
+  const remaining=targetRemaining(target.row,target.kind),txRemaining=Number(activeBankRow.remaining_to_match||0)
+  const suggested=Math.min(remaining,txRemaining)
+  amount.max=suggested.toFixed(2)
+  if(resetAmount||!amount.value||Number(amount.value)>suggested)amount.value=suggested.toFixed(2)
+  hint.innerHTML=`<strong>Vybraný doklad:</strong> ${escapeHtml(targetLabel(target))}<br>Z bankovní platby lze ještě přiřadit ${money(txRemaining,activeBankRow.currency)}.`
 }
 function openBankMatch(row){
   activeBankRow=row
   $('bankMatchTransaction').innerHTML=`<div><span>Datum</span><strong>${date(row.booked_on)}</strong></div><div><span>Protistrana</span><strong>${escapeHtml(row.counterparty_name||'—')}</strong></div><div><span>VS</span><strong>${escapeHtml(row.variable_symbol||'—')}</strong></div><div><span>Zbývá přiřadit</span><strong>${money(row.remaining_to_match,row.currency)}</strong></div>`
-  $('bankTargetSearch').value='';$('bankMatchNote').value='';$('bankMatchAmount').value=Number(row.remaining_to_match||0).toFixed(2)
-  const bestInvoice=invoiceTargets.filter(r=>targetRemaining(r,'invoice')>.009).sort((a,b)=>candidateScore(b,'invoice',row)-candidateScore(a,'invoice',row))[0]
-  const bestLiability=liabilities.filter(r=>targetRemaining(r,'liability')>.009).sort((a,b)=>candidateScore(b,'liability',row)-candidateScore(a,'liability',row))[0]
-  $('bankTargetKind').value=candidateScore(bestLiability||{},'liability',row)>candidateScore(bestInvoice||{},'invoice',row)?'liability':'invoice'
+  $('bankTargetSearch').value='';$('bankMatchNote').value='';$('bankMatchAmount').value=''
+  $('bankTargetSelect').value='';$('bankTargetKind').value='all'
   renderTargetOptions();$('bankMatchModal').classList.add('show');$('bankTargetSearch').focus()
 }
 function closeBankMatch(){$('bankMatchModal').classList.remove('show');activeBankRow=null}
 async function saveBankMatch(){
   const target=selectedTarget(),button=$('bankMatchSave'),amount=Number($('bankMatchAmount').value)
   if(!activeBankRow||!target){setStatus('Vyberte konkrétní doklad.','error');return}
-  if(!Number.isFinite(amount)||amount<=0){setStatus('Zadejte platnou částku párování.','error');return}
+  if(!Number.isFinite(amount)||amount<=0||amount>Number($('bankMatchAmount').max)){setStatus('Zadejte částku do výše zbývající platby a zůstatku dokladu.','error');return}
   button.disabled=true;button.textContent='Ukládám…'
   try{
     if(preview){closeBankMatch();return}
-    const {error}=await supabase.rpc('finance_manual_match_bank_transaction_v1',{p_bank_transaction_id:activeBankRow.id,p_target_kind:$('bankTargetKind').value,p_target_id:target.id,p_amount:amount,p_note:$('bankMatchNote').value.trim()||null})
+    const {error}=await supabase.rpc('finance_manual_match_bank_transaction_v1',{p_bank_transaction_id:activeBankRow.id,p_target_kind:target.kind,p_target_id:target.row.id,p_amount:amount,p_note:$('bankMatchNote').value.trim()||null})
     if(error)throw error
     closeBankMatch();await load();activeTab='bank';showActiveTab();setStatus('Bankovní platba byla spárována a zůstatky dokladu jsou přepočítané.','success','Ruční potvrzení')
   }catch(error){console.error(error);setStatus(`Párování se nepodařilo: ${error.message}`,'error')}
@@ -337,16 +371,25 @@ function showActiveTab(){
   $('liabilityPanel').style.display=activeTab==='liabilities'?'block':'none';$('instructionPanel').style.display=activeTab==='instructions'?'block':'none';$('orderPanel').style.display=activeTab==='orders'?'block':'none';$('bankPanel').style.display=activeTab==='bank'?'block':'none'
 }
 function renderAll(){renderMetrics();renderLiabilities();renderRecurring();renderInstructions();renderOrders();renderBank();renderCardSettlements()}
+async function loadDocumentPages(buildQuery){
+  const rows=[],pageSize=500
+  for(let offset=0;;offset+=pageSize){
+    const {data,error}=await buildQuery().range(offset,offset+pageSize-1)
+    if(error)return {error}
+    rows.push(...data)
+    if(data.length<pageSize)return {data:rows}
+  }
+}
 async function load(){
   if(preview){liabilities=[{id:1,source_provider:'recurring_commitment',internal_number:'PZ-26-000001',description:'Ukázkový leasing',payee_name:'DEMO Leasing',category:'Splátky a financování',due_date:'2026-12-08',currency:'CZK',total_amount:12768.79,actual_remaining_amount:12768.79,bank_unconfirmed_amount:12768.79,ordered_amount:0,orderable_remaining_amount:12768.79,bank_confirmed_amount:0,payment_status:'unpaid',accounting_status:'not_prepared'}];instructions=[{id:1,title:'Mzdy a odvody – listopad',sender_address:'ucetni@example.cz',message_received_at:'2026-11-28',period_from:'2026-11-01',period_to:'2026-11-30',currency:'CZK',total_amount:45200,confidence:98,status:'needs_review',warnings:['Ověřit účet jedné položky.']}];instructionItems=[{instruction_id:1,payee_name:'Ukázkový zaměstnanec',amount:45200,currency:'CZK'}];invoiceTargets=[{id:2,internal_number:'FP-DEMO-01',supplier_name:'DEMO dodavatel',document_number:'DEMO-2026-01',due_date:'2026-11-22',currency:'CZK',total_amount:1234.56,operational_remaining_amount:1234.56,variable_symbol:'20260001',bank_account:'123456789/0100'}];orders=[];bank=[{id:11,booked_on:'2026-11-20',counterparty_name:'DEMO Italia',amount:-220.44,currency:'EUR',remaining_to_match:220.44,workflow_state:'review',match_state:'review',missing_document_candidate:true,review_reason:'Doklad je v Money vedený v korunách.',age_days:9,message:'Náhradní díly',matched_targets:[]}];bankCandidates=[{bank_transaction_id:11,invoice_id:12,internal_number:'FP260999',supplier_name:'DEMO Italia',invoice_amount:5531.83,invoice_currency:'CZK',bank_amount:220.44,bank_currency:'EUR',confidence:95,direct_reference:false,date_distance:10,reason:'Shoduje se dodavatel a přepočet odpovídá kurzu 25,09 CZK/EUR.'}];cardSettlements=[{id:1,settlement_date:'2026-11-29',control_date:'2026-11-28',provider:'Global Payments',merchant_id:'728650001',currency:'CZK',transaction_count:464,reported_card_amount:11365,gross_amount:11264,card_variance:101,fee_amount:390.82,net_amount:10873.18,warning_terminal_count:4,control_state:'warning',status:'awaiting_bank'}];cardTerminals=[];financeCategories=[{category_key:'loan',label:'Splátky a financování'},{category_key:'premises',label:'Nájem a provoz'}];recurringCommitments=[{id:1,name:'Ukázkový leasing',commitment_type:'leasing',supplier_name:'DEMO Leasing',amount:12768.79,currency:'CZK',frequency:'monthly',every_n_months:1,starts_on:'2026-12-08',next_due_on:'2027-01-08',liability_lead_days:30,requires_document:false,active:true,open_occurrences:2,nearest_due_date:'2026-12-08',payment_account:'123456789',payment_details:{bank_account:'123456789',bank_code:'0100',variable_symbol:'12345'}}];recurringOccurrences=[{id:1,commitment_id:1,commitment_name:'Ukázkový leasing',supplier_name:'DEMO Leasing',due_date:'2026-12-08',expected_amount:12768.79,currency:'CZK',status:'confirmed',liability_id:1,liability_number:'PZ-26-000001',liability_payment_status:'unpaid',requires_document:false},{id:2,commitment_id:1,commitment_name:'Ukázkový leasing',supplier_name:'DEMO Leasing',due_date:'2027-01-08',expected_amount:13149.79,currency:'CZK',status:'expected',requires_document:false}];renderAll();setStatus('Vývojový náhled je připravený.','success','Smyšlená demo data');return}
   try{
     const [{data:l,error:le},{data:o,error:oe},{data:b,error:be},{data:review,error:re},{data:candidates,error:candidateError},{data:invoices,error:ie},{data:instructionRows,error:instructionError},{data:itemRows,error:itemError},{data:recurringRows,error:recurringError},{data:occurrenceRows,error:occurrenceError},{data:categoryRows,error:categoryError}]=await Promise.all([
-      supabase.from('finance_liability_overview_v1').select('*').order('due_date',{ascending:false}),
+      loadDocumentPages(()=>supabase.from('finance_liability_overview_v1').select('*').order('due_date',{ascending:false}).order('id')),
       supabase.from('finance_payment_batches').select('*').order('requested_execution_date',{ascending:false}),
       supabase.from('finance_bank_transaction_overview_v2').select('*').eq('work_queue_scope','current').order('booked_on',{ascending:false}).order('id',{ascending:false}).limit(500),
       supabase.from('finance_bank_transaction_overview_v2').select('*').eq('work_queue_scope','current').in('workflow_state',['review','partial_review','waiting_document']).order('booked_on',{ascending:false}).order('id',{ascending:false}),
       supabase.rpc('finance_paid_invoice_reconciliation_candidates_v4'),
-      supabase.from('finance_received_invoice_overview_v1').select('id,internal_number,supplier_name,document_number,due_date,currency,total_amount,operational_remaining_amount,variable_symbol,bank_account,payment_status').gt('operational_remaining_amount',.009).order('due_date',{ascending:false}),
+      loadDocumentPages(()=>supabase.from('finance_received_invoice_overview_v1').select('id,internal_number,supplier_name,document_number,due_date,currency,total_amount,operational_remaining_amount,variable_symbol,bank_account,payment_status').gt('operational_remaining_amount',.009).order('due_date',{ascending:false}).order('id')),
       supabase.from('finance_payment_instructions_v3').select('*').order('message_received_at',{ascending:false}).limit(250),
       supabase.from('finance_payment_instruction_items_v3').select('*').order('line_number'),
       supabase.from('finance_recurring_commitment_overview_v3').select('*').order('active',{ascending:false}).order('nearest_due_date'),
@@ -386,7 +429,7 @@ $('bankSearchInput').addEventListener('input',renderBank);$('bankStateFilter').a
 $('resetBankFiltersBtn').addEventListener('click',()=>{$('bankSearchInput').value='';$('bankStateFilter').value='review_latest';renderBank();$('bankSearchInput').focus()})
 $('instructionBody').addEventListener('click',event=>{const review=event.target.closest('[data-review-instruction]'),historical=event.target.closest('[data-historical-instruction]');if(review)openInstructionReview(Number(review.dataset.reviewInstruction));else if(historical)materializeInstruction(Number(historical.dataset.historicalInstruction),true)})
 $('bankBody').addEventListener('click',event=>{const paidButton=event.target.closest('[data-match-paid]'),matchButton=event.target.closest('[data-match-bank]'),unmatchButton=event.target.closest('[data-unmatch-id]'),resolveButton=event.target.closest('[data-resolve-bank]'),reopenButton=event.target.closest('[data-reopen-bank]');if(paidButton)matchPaidMoneyInvoice(Number(paidButton.dataset.matchPaid),Number(paidButton.dataset.invoiceId));else if(matchButton){const row=bank.find(item=>Number(item.id)===Number(matchButton.dataset.matchBank));if(row)openBankMatch(row)}else if(unmatchButton)rejectManualMatch(Number(unmatchButton.dataset.unmatchId));else if(resolveButton){const row=bank.find(item=>Number(item.id)===Number(resolveButton.dataset.resolveBank));if(row)openBankResolve(row)}else if(reopenButton)reopenBank(Number(reopenButton.dataset.reopenBank))})
-$('bankTargetKind').addEventListener('change',renderTargetOptions);$('bankTargetSearch').addEventListener('input',renderTargetOptions);$('bankTargetSelect').addEventListener('change',updateTargetHint)
+$('bankTargetKind').addEventListener('change',renderTargetOptions);$('bankTargetSearch').addEventListener('input',renderTargetOptions);$('bankTargetSelect').addEventListener('change',()=>updateTargetHint(true))
 $('bankMatchClose').addEventListener('click',closeBankMatch);$('bankMatchCancel').addEventListener('click',closeBankMatch);$('bankMatchSave').addEventListener('click',saveBankMatch);$('bankMatchModal').addEventListener('click',event=>{if(event.target===$('bankMatchModal'))closeBankMatch()})
 $('bankResolveClose').addEventListener('click',closeBankResolve);$('bankResolveCancel').addEventListener('click',closeBankResolve);$('bankResolveSave').addEventListener('click',resolveBank);$('bankCreateLiability').addEventListener('click',createLiabilityFromBank);$('bankResolveModal').addEventListener('click',event=>{if(event.target===$('bankResolveModal'))closeBankResolve()})
 $('instructionReviewClose').addEventListener('click',closeInstructionReview);$('instructionReviewCancel').addEventListener('click',closeInstructionReview);$('instructionReviewSave').addEventListener('click',saveInstructionAndMaterialize);$('instructionReviewHistorical').addEventListener('click',()=>{const id=activeInstruction?.id;closeInstructionReview();if(id)materializeInstruction(id,true)});$('instructionReviewModal').addEventListener('click',event=>{if(event.target===$('instructionReviewModal'))closeInstructionReview()})
