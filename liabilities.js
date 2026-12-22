@@ -194,23 +194,67 @@ function openInstructionReview(id){
   $('instructionReviewTitle').textContent=activeInstruction.title
   $('instructionReviewWarnings').innerHTML=warnings.length?`<strong>AI potřebuje ověřit:</strong><br>${warnings.map(escapeHtml).join('<br>')}`:'<strong>Údaje vypadají úplně.</strong> Před převzetím je porovnejte s originálem.'
   $('instructionReviewItems').innerHTML=items.map(item=>`<tr data-instruction-item="${item.id}"><td><select class="field-control" data-field="liability_type">${Object.entries(liabilityTypeLabels).map(([value,label])=>`<option value="${value}" ${value===item.liability_type?'selected':''}>${label}</option>`).join('')}</select></td><td><input class="field-control" data-field="payee_name" value="${escapeHtml(item.payee_name||'')}" /></td><td><input class="field-control" data-field="bank_account" value="${escapeHtml(item.iban||[item.bank_account,item.bank_code].filter(Boolean).join('/'))}" placeholder="Účet/kód nebo IBAN" /></td><td><input class="field-control" data-field="variable_symbol" value="${escapeHtml(item.variable_symbol||'')}" /></td><td><input class="field-control" data-field="due_date" type="date" value="${escapeHtml(item.due_date||'')}" /></td><td><input class="field-control" data-field="amount" type="number" min="0.01" step="0.01" value="${Number(item.amount||0)}" /></td></tr>`).join('')
-  $('instructionReviewNote').value='';$('instructionReviewModal').classList.add('show')
+  $('instructionReviewNote').value='';$('instructionReviewError').textContent='';$('instructionReviewModal').classList.add('show')
 }
 function closeInstructionReview(){$('instructionReviewModal').classList.remove('show');activeInstruction=null}
 async function saveInstructionAndMaterialize(){
   if(!activeInstruction)return
+  const instructionId=activeInstruction.id
+  const submit=$('instructionReviewSave')
+  const feedback=$('instructionReviewError')
+  if(submit.disabled)return
+  feedback.textContent=''
+  submit.disabled=true
   try{
-    const updates=[...$('instructionReviewItems').querySelectorAll('[data-instruction-item]')].map(row=>{
-      const value=field=>row.querySelector(`[data-field="${field}"]`).value.trim(),account=value('bank_account'),iban=/^[A-Z]{2}/i.test(account)?account.replace(/\s/g,'').toUpperCase():null,parts=iban?[]:account.split('/')
-      const patch={liability_type:value('liability_type'),payee_name:value('payee_name'),bank_account:iban?null:parts[0]?.replace(/\s/g,'')||null,bank_code:iban?null:parts[1]?.replace(/\D/g,'')||null,iban,variable_symbol:value('variable_symbol')||null,due_date:value('due_date')||null,amount:Number(value('amount')),updated_at:new Date().toISOString()}
-      if(!patch.payee_name)throw new Error('U každé položky musí být příjemce.');if(!iban&&(!patch.bank_account||!patch.bank_code))throw new Error('U každé položky doplňte účet včetně kódu banky nebo IBAN.');if(!patch.due_date)throw new Error('U každé položky doplňte splatnost.');if(!(patch.amount>0))throw new Error('Částka musí být vyšší než nula.')
-      return {id:Number(row.dataset.instructionItem),patch}
+    const items=[...$('instructionReviewItems').querySelectorAll('[data-instruction-item]')].map(row=>{
+      const id=row.dataset.instructionItem
+      const saved=instructionItems.find(item=>String(item.id)===id)
+      const value=field=>row.querySelector(`[data-field="${field}"]`).value.trim()
+      const account=value('bank_account')
+      const iban=/^[A-Z]{2}/i.test(account)?account.replace(/\s/g,'').toUpperCase():null
+      const parts=iban?[]:account.split('/')
+      const item={
+        id,last_seen_at:saved?.updated_at,liability_type:value('liability_type'),payee_name:value('payee_name'),
+        bank_account:iban?null:parts[0]?.replace(/\s/g,'')||null,
+        bank_code:iban?null:parts[1]?.replace(/\D/g,'')||null,
+        iban,variable_symbol:value('variable_symbol')||null,due_date:value('due_date')||null,amount:Number(value('amount'))
+      }
+      if(!item.payee_name)throw new Error('U každé položky musí být příjemce.')
+      if(!iban&&(!item.bank_account||!item.bank_code))throw new Error('U každé položky doplňte účet včetně kódu banky nebo IBAN.')
+      if(!item.due_date)throw new Error('U každé položky doplňte splatnost.')
+      if(!Number.isFinite(item.amount)||item.amount<=0)throw new Error('Částka musí být vyšší než nula.')
+      return item
     })
-    if(!preview){for(const update of updates){const {error}=await supabase.from('finance_payment_instruction_items_v3').update(update.patch).eq('id',update.id);if(error)throw error}}
-    const id=activeInstruction.id,note=$('instructionReviewNote').value.trim();closeInstructionReview()
-    if(!preview){const result=await supabase.rpc('finance_materialize_payment_instruction_v1',{p_instruction_id:id,p_historical:false,p_note:note||'Zkontrolováno uživatelem.'});if(result.error)throw result.error;const retried=await supabase.rpc('finance_retry_unmatched_bank_v2');if(retried.error)throw retried.error}
-    await load();activeTab='instructions';showActiveTab();setStatus('Podklad byl opraven a převeden do závazků. Platební příkaz nevznikl.','success','Bez automatické platby')
-  }catch(error){setStatus(error.message,'error')}
+    let alreadyAccepted=false
+    let pairingError=false
+    if(!preview){
+      const {data,error}=await supabase.rpc('finance_review_payment_instruction',{
+        p_instruction_id:instructionId,p_items:items,p_note:$('instructionReviewNote').value.trim()||'Zkontrolováno uživatelem.'
+      })
+      if(error)throw error
+      alreadyAccepted=data?.status==='already_accepted'
+      if(!alreadyAccepted){
+        try{
+          const retried=await supabase.rpc('finance_retry_unmatched_bank_v2')
+          pairingError=Boolean(retried.error)
+        }catch{
+          pairingError=true
+        }
+      }
+    }
+    closeInstructionReview()
+    await load()
+    activeTab='instructions'
+    showActiveTab()
+    if(alreadyAccepted)setStatus('Tento podklad už byl převzat do závazků.','success')
+    else if(pairingError)setStatus('Podklad byl převzat do závazků. Obnovení párování s bankou se nezdařilo.','warning')
+    else setStatus('Podklad byl opraven a převeden do závazků. Platební příkaz nevznikl.','success','Bez automatické platby')
+  }catch(error){
+    feedback.textContent=error.message||'Podklad se nepodařilo převzít.'
+    setStatus(feedback.textContent,'error')
+  }finally{
+    submit.disabled=false
+  }
 }
 async function materializeInstruction(id,historical=false){
   const prompt=historical?'Označit tento podklad pouze jako historický? Nevznikne z něj otevřený závazek ani platební příkaz.':'Převzít položky jako otevřené závazky? Platební příkaz se nevytvoří automaticky.'
