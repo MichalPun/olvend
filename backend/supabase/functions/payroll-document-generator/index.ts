@@ -130,6 +130,23 @@ async function buildTaxDeclaration(admin: ReturnType<typeof createClient>, emplo
   if (Number(declaration.tax_year) < 2027 || String(declaration.form_version) !== '28') throw new Error('Automatické PDF je nyní nastaveno pro oficiální vzor 28 od roku 2027.')
   const { data: children, error: childrenError } = await admin.from('payroll_tax_declaration_children').select('*').eq('declaration_version_id', declarationId).order('claim_order')
   if (childrenError) throw new Error(childrenError.message)
+  const { data: choices, error: choicesError } = await admin.from('payroll_tax_self_service')
+    .select('status,choice,from_month,taxpayer_credit,disability_level,ztp_p_credit,claims_children')
+    .eq('declaration_id', declarationId).maybeSingle()
+  if (choicesError) throw new Error('Odpověď zaměstnance se nepodařilo ověřit.')
+  if (choices) {
+    if (choices.status !== 'reviewed' || choices.choice !== 'olmika') {
+      throw new Error('Prohlášení vyžaduje zkontrolovanou odpověď zaměstnance pro OLMIKU.')
+    }
+    if (choices.from_month !== declaration.valid_from_month || choices.taxpayer_credit !== declaration.taxpayer_credit ||
+        choices.disability_level !== declaration.disability_credit_level || choices.ztp_p_credit !== declaration.ztp_p_credit ||
+        declaration.student_credit || declaration.other_employer_declaration) {
+      throw new Error('Údaje neodpovídají potvrzené odpovědi zaměstnance. Případnou změnu vraťte k doplnění.')
+    }
+    if (choices.claims_children !== Boolean(children?.some(child => child.claimed))) {
+      throw new Error('Zkontrolujte evidenci dětí podle odpovědi zaměstnance.')
+    }
+  }
 
   const templateResponse = await fetch(TAX_FORM_2027)
   if (!templateResponse.ok) throw new Error('Oficiální tiskopis Finanční správy se nepodařilo načíst.')
