@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { calculateMonthlyTaxAdvance2027 as calculate, contractsForPayrollMonth } from '../payroll-2027.mjs'
+import { calculateMonthlyTaxAdvance2027 as calculate, contractsForPayrollMonth, employeesForPayrollMonth } from '../payroll-2027.mjs'
 
 const income = (kind, czk) => ({ kind, taxableCents: Math.round(czk * 100) })
 const run = (earnings, settings = {}) => calculate({ month: '2027-01', declarationSigned: false, earnings, ...settings })
@@ -61,4 +61,22 @@ test('označí změnu sazby uprostřed období, první nástup ponechá samostat
     contract('dpp', 'dpp', '2027-01-18'),
   ], '2027-01')
   assert.deepEqual(result.map(({ changesInMonth }) => changesInMonth), [true, false])
+})
+
+test('lednový seznam vynechává neaktivní karty bez doloženého vztahu k měsíci', () => {
+  const employees = [
+    { id: 'template', active: false },
+    { id: 'former', active: false, employment_end_date: '2026-12-31' },
+    { id: 'resignation', active: false, employment_end_date: '2027-01-21' },
+    { id: 'new', active: true },
+    { id: 'february', active: true, employment_start_date: '2027-02-01' },
+    { id: 'january', active: false },
+  ]
+  const contracts = contractsForPayrollMonth([
+    { employee_id: 'template', id: 'draft', record_state: 'draft' },
+    { employee_id: 'former', id: 'terminated', record_state: 'locked', valid_to: '2026-12-31' },
+    { employee_id: 'january', id: 'valid', record_state: 'locked', valid_from: '2027-01-01' },
+  ], '2027-01')
+  assert.deepEqual(employeesForPayrollMonth(employees, contracts, '2027-01-01', '2027-01-31').map(person => person.id),
+    ['resignation', 'new', 'january'])
 })

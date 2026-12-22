@@ -45,7 +45,7 @@ async function fillPrintPpz(pdf, template, fontkit, font, payer, result, period,
   write(payer.number.slice(8), span(883, 2), 326)
   write(payer.postalCode, [46, 66, 87, 117, 138], 371)
   write(payer.city, span(176, 27), 371)
-  write(payer.phone?.replace(/ /g, ''), span(742, 9), 371)
+  write(payer.phone, span(742, 9), 371)
   const [month, year] = period.split('/')
   write(month, [239, 259], 438)
   write(year, span(300, 4), 438)
@@ -78,7 +78,9 @@ export async function fillZpmvPdf(pdf, template, form) {
   if (kind === 'ppz') {
     if (!['radny', 'opravny'].includes(form.type)) throw new TypeError('Zvolte řádný nebo opravný přehled.')
     const result = healthPpzTotals2027({ month, insurerCode: '211', settlements: form.settlements })
-    return fillPrintPpz(pdf, template, form.fontkit, form.font, payer, result, period, printDate(preparedOn), form.type === 'opravny')
+    const phone = String(payer.phone || '').replace(/ /g, '').replace(/^(?:\+420|00420)(?=\d{9}$)/, '')
+    if (phone && !/^\d{9}$/.test(phone)) throw new TypeError('Pro tiskopis ZP MV ČR zadejte devítimístné české telefonní číslo.')
+    return fillPrintPpz(pdf, template, form.fontkit, form.font, { ...payer, phone }, result, period, printDate(preparedOn), form.type === 'opravny')
   } else if (kind === 'hoz') {
     const events = form.events || []
     if (!events.length || events.some((row) => !Object.hasOwn(healthEventCodes, row.code) || !validDate(row.date) ||

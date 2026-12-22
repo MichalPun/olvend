@@ -1,6 +1,6 @@
-import { contractsForPayrollMonth } from './payroll-2027.mjs'
+import { contractsForPayrollMonth, employeesForPayrollMonth } from './payroll-2027.mjs?v=20261222-payroll-roster'
 import { januaryDryRun } from './payroll-dry-run-2027.mjs'
-import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=20261221-hpp-after-route'
+import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=20261222-zpmv-export'
 
 const byId = (id) => document.getElementById(id)
 const period = byId('period')
@@ -83,19 +83,15 @@ async function loadPeriod() {
 
   const from = `${period.value}-01`
   const activeContracts = contractsForPayrollMonth(contracts, period.value)
-  const staffWithContracts = new Set(activeContracts.map(({ employee_id }) => employee_id))
   const profileByEmployee = new Map(profiles.map((profile) => [profile.employee_id, profile]))
-  staff = employees.filter((employee) => staffWithContracts.has(employee.id) || (
-    (employee.active || (employee.employment_end_date && employee.employment_end_date >= from)) &&
-    (!employee.employment_start_date || employee.employment_start_date <= monthEnd) &&
-    (!employee.employment_end_date || employee.employment_end_date >= from)
-  )).map((employee) => ({
+  staff = employeesForPayrollMonth(employees, activeContracts, from, monthEnd).map((employee) => ({
     ...employee,
     taxResidency: profileByEmployee.get(employee.id)?.tax_residency_code,
     insurerCode: profileByEmployee.get(employee.id)?.health_insurer_code?.trim(),
     verified: Boolean(profileByEmployee.get(employee.id)?.data_verified_at),
   })).sort((a, b) => `${a.surname} ${a.name}`.localeCompare(`${b.surname} ${b.name}`, 'cs'))
-  allContracts = activeContracts
+  const staffIds = new Set(staff.map(employee => employee.id))
+  allContracts = activeContracts.filter(contract => staffIds.has(contract.employee_id))
   declarations = statements
   legacyDeclarations = legacy
   declarationsWithChildren = new Set(children.map((child) => child.declaration_version_id))
