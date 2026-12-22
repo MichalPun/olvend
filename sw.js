@@ -1,4 +1,4 @@
-const CACHE_NAME = 'olvend-v338-signed-document-archive';
+const CACHE_NAME = 'olvend-v339-payroll-reading-copies';
 const APP_SHELL = [
   './',
   './index.html',
