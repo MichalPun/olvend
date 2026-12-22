@@ -73,7 +73,19 @@ function renderRecurring(){
   const occurrences=[...recurringOccurrences].filter(row=>!['cancelled'].includes(row.status)).sort((a,b)=>String(a.due_date).localeCompare(String(b.due_date))).slice(0,30)
   $('recurringOccurrenceBody').innerHTML=occurrences.length?occurrences.map(row=>`<tr><td>${date(row.due_date)}</td><td><span class="cell-main">${escapeHtml(row.commitment_name)}</span><span class="cell-sub">${escapeHtml(row.supplier_name||'Bez příjemce')}</span></td><td class="money">${money(row.expected_amount,row.currency)}</td><td>${row.liability_number?`<span class="cell-main">${escapeHtml(row.liability_number)}</span><span class="cell-sub">${escapeHtml(paymentMap[row.liability_payment_status]?.[0]||row.liability_payment_status||'')}</span>`:row.invoice_id?`Faktura #${integer(row.invoice_id)}`:row.requires_document?'Čeká na doklad':'Založí se automaticky'}</td><td>${badge(recurringStateMap,row.status)}</td><td>${['expected','document_missing','confirmed'].includes(row.status)?`<button class="btn ghost small" data-skip-recurring="${row.id}" type="button">Přeskočit</button>`:'—'}</td></tr>`).join(''):'<tr><td colspan="6"><div class="empty">Žádné budoucí splatnosti.</div></td></tr>'
 }
-function renderOrders(){$('orderBody').innerHTML=orders.length?orders.map(r=>`<tr><td><span class="cell-main">${escapeHtml(r.batch_number)}</span><span class="cell-sub">${escapeHtml(r.bank_provider)}</span></td><td>${date(r.requested_execution_date)}</td><td>${integer(r.payment_count)}</td><td class="money">${money(r.total_amount,r.currency)}</td><td>${badge(orderMap,r.status)}</td></tr>`).join(''):'<tr><td colspan="5"><div class="empty">Zatím nejsou evidované žádné platební příkazy.</div></td></tr>'}
+function renderOrders(){
+  const dateTime=value=>value?new Date(value).toLocaleString('cs-CZ',{dateStyle:'short',timeStyle:'short'}):'—'
+  $('orderBody').innerHTML=orders.length?orders.map(row=>{
+    const editLink=['draft','ready'].includes(row.status)
+      ? `<a class="btn secondary small" href="payment-orders.html?edit=${encodeURIComponent(row.id)}${preview?'&amp;preview=1':''}" aria-label="Upravit příkaz ${escapeHtml(row.batch_number)}">Upravit</a>`
+      : ''
+    const description=[row.title||row.bank_provider,Number(row.revision)>1?`revize ${integer(row.revision)}`:''].filter(Boolean).join(' · ')
+    const exportStatus=row.exported_at
+      ? `<span class="badge good">Stažen</span><span class="cell-sub">${dateTime(row.exported_at)}</span>`
+      : '<span class="badge">Ještě nestažen</span>'
+    return `<tr><td><span class="cell-main">${escapeHtml(row.batch_number)}</span><span class="cell-sub">${escapeHtml(description)}</span></td><td>${dateTime(row.created_at)}</td><td>${date(row.requested_execution_date)}</td><td>${integer(row.payment_count)}</td><td class="money">${money(row.total_amount,row.currency)}</td><td>${exportStatus}</td><td>${badge(orderMap,row.status)}</td><td>${editLink}</td></tr>`
+  }).join(''):'<tr><td colspan="8"><div class="empty">Zatím nejsou evidované žádné platební příkazy.</div></td></tr>'
+}
 function instructionPeriod(row){return [date(row.period_from),date(row.period_to)].filter(value=>value!=='—').join('–')||'—'}
 function renderInstructions(){
   const review=instructions.filter(row=>row.status==='needs_review')
