@@ -2762,6 +2762,8 @@
     .mobile-signing-history-row small{display:block;margin-top:3px;color:#475467;font-size:11px}
     .mobile-signing-history-row .secondary-btn{width:auto;min-width:60px;min-height:44px;margin:0;padding:7px 9px}
     .mobile-signing-history-row>div{min-width:0}
+    .mobile-signing-history-row.has-reading-copy{align-items:flex-start;flex-direction:column;gap:7px}
+    .mobile-signing-history-actions{display:flex;gap:6px;flex-wrap:wrap}
     .mobile-signing-sheet[hidden]{display:none}body.mobile-signing-open{overflow:hidden}.mobile-signing-sheet{position:fixed;inset:0;z-index:180;display:grid;align-items:end}.mobile-signing-sheet-card{position:relative;z-index:1;width:min(100%,520px);max-height:92svh;margin:0 auto;overflow:auto;border-radius:24px 24px 0 0;background:#fff;box-shadow:0 -18px 48px rgba(16,24,40,.24)}.mobile-signing-sheet-card>header{position:sticky;top:0;padding:16px 17px;display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border-bottom:1px solid #eaecf0;background:#fff}.mobile-signing-sheet-card>header span{color:#d5101a;font-size:8px;font-weight:950;letter-spacing:.07em}.mobile-signing-sheet-card>header h2{margin:4px 0 0;font-size:21px}.mobile-signing-sheet-card>header button{width:38px;height:38px;border:1px solid #d0d5dd;border-radius:11px;background:#f2f4f7;font-size:21px}.mobile-signing-sheet-body{padding:17px;display:grid;gap:13px}.mobile-signing-sheet-body>p{margin:0;color:#667085;font-size:12px;line-height:1.5}.mobile-signing-consent{padding:13px;display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start;border:1px solid #d0d5dd;border-radius:14px;color:#344054;font-size:11px;line-height:1.5}.mobile-signing-consent input{width:20px;height:20px}.mobile-signing-name>span{display:block;margin-bottom:6px;color:#475467;font-size:10px;font-weight:850}.mobile-signing-name input{width:100%;min-height:48px;padding:10px 12px;border:1px solid #d0d5dd;border-radius:12px;font:inherit}.mobile-signing-delivery{padding:12px;border-radius:13px;color:#175cd3;background:#eff8ff;font-size:10px;font-weight:800;line-height:1.45}.mobile-signing-legal{padding:11px;border-left:3px solid #d5101a;color:#475467!important;background:#fff7f7;font-size:10px!important}.mobile-signing-sheet-card>footer{position:sticky;bottom:0;padding:13px 17px;display:grid;grid-template-columns:1fr 1.4fr;gap:9px;border-top:1px solid #eaecf0;background:#fff}.mobile-signing-sheet-card>footer button{min-height:50px;margin:0;border-radius:13px}
     .mobile-signature-block{padding:13px;border:1px solid #d0d5dd;border-radius:15px;background:#f8fafc}.mobile-signature-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:9px}.mobile-signature-head span{color:#344054;font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:.05em}.mobile-signature-head button{min-height:34px;padding:6px 10px;border:1px solid #d0d5dd;border-radius:9px;color:#344054;background:#fff;font-size:10px;font-weight:900}.mobile-signature-canvas{display:block;width:100%;height:145px;border:1px dashed #98a2b3;border-radius:12px;background:#fff;touch-action:none}.mobile-signature-help{display:block;margin-top:7px;color:#667085;font-size:9px;line-height:1.4}.mobile-signature-block.has-ink .mobile-signature-canvas{border-style:solid;border-color:#12b76a;box-shadow:0 0 0 3px rgba(18,183,106,.08)}
     .task-card-action{width:100%;color:inherit;text-align:left;cursor:pointer;font:inherit}
@@ -10379,9 +10381,12 @@
       const shown = entries.filter(entry => signingHistoryMatches(entry, query))
       section.querySelector('.mobile-signing-history-list').innerHTML = shown
         .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
-        .map(({title, note, action, id, label, actionLabel = label}) => `<article class="mobile-signing-history-row">
+        .map(({title, note, action, id, label, readingCopyStepId, actionLabel = label}) => `<article class="mobile-signing-history-row${readingCopyStepId ? ' has-reading-copy' : ''}">
           <div><strong>${escapeHtml(title)}</strong><small>${escapeHtml(note)}</small></div>
-          <button class="secondary-btn" type="button" ${action}="${escapeHtml(String(id))}" aria-label="${escapeHtml(`${actionLabel} – ${title}`)}">${escapeHtml(label)}</button>
+          <div class="mobile-signing-history-actions">
+            <button class="secondary-btn" type="button" ${action}="${escapeHtml(String(id))}" aria-label="${escapeHtml(`${readingCopyStepId ? 'Podepsané PDF' : actionLabel} – ${title}`)}">${readingCopyStepId ? 'Podepsané PDF' : escapeHtml(label)}</button>
+            ${readingCopyStepId ? `<button class="secondary-btn" type="button" data-mobile-reading-copy-step="${escapeHtml(readingCopyStepId)}" aria-label="${escapeHtml(`Čtecí kopie – ${title}`)}">Čtecí kopie</button>` : ''}
+          </div>
         </article>`).join('') || '<p class="mobile-signing-empty">Žádný dokument neodpovídá hledání.</p>'
     }
 
@@ -10409,10 +10414,14 @@
       const pendingHtml = approvalPendingHtml + payrollPendingHtml
       els.mobileSigningList.innerHTML = pendingHtml || '<div class="card"><strong>Nic nečeká na váš podpis.</strong></div>'
 
+      const readingCopySteps = new Map(state.signingRequests
+        .filter(request => request.role_signing && request.completed_at && request.has_reading_copy)
+        .map(request => [request.document_id, request.id]))
       const archive = state.employeeDocuments.filter(document => document.lifecycle_state === 'signed').map(document => ({
         title:document.title, date:document.signed_at, note:signingDocumentTypeLabel(document.document_type)
           + (document.signed_at ? ` · ${new Date(document.signed_at).toLocaleDateString('cs-CZ')}` : ''),
         action:'data-mobile-signed-document', id:document.id, label:'Otevřít PDF',
+        readingCopyStepId:readingCopySteps.get(document.id),
       }))
       const progress = []
       const signedApprovalCases = new Set(pendingApprovals.map(step => step.case_id))
@@ -10443,6 +10452,7 @@
             title:request.document.title, date:request.completed_at,
             note:`${signingDocumentTypeLabel(request.document.document_type)} · ${new Date(request.completed_at).toLocaleDateString('cs-CZ')}`,
             action:'data-mobile-signed-role-document', id:request.id, label:'Otevřít PDF',
+            readingCopyStepId:readingCopySteps.get(request.document_id),
           })
           continue
         }
@@ -10658,10 +10668,10 @@
       })
     }
 
-    function openMobileSignedRoleDocument(stepId) {
+    function openMobileSignedRoleDocument(stepId, readingCopy = false) {
       return openSigningPdf(async () => {
         const { data, error } = await supabase.functions.invoke('payroll-document-generator', {
-          body: { action: 'open_signed_role_document', step_id: stepId },
+          body: { action: 'open_signed_role_document', step_id: stepId, reading_copy: readingCopy },
         })
         if (error) throw error
         return data?.url
@@ -26423,6 +26433,7 @@
         const requestButton = event.target.closest('[data-mobile-sign-request]')
         const documentButton = event.target.closest('[data-mobile-signed-document]')
         const signedRoleButton = event.target.closest('[data-mobile-signed-role-document]')
+        const readingCopyButton = event.target.closest('[data-mobile-reading-copy-step]')
         const approvalButton = event.target.closest('[data-mobile-approval-step]')
         const approvalCaseButton = event.target.closest('[data-mobile-approval-case]')
         const finalizeRoleButton = event.target.closest('[data-mobile-role-finalize]')
@@ -26430,6 +26441,7 @@
         if (requestButton) openMobileSigning(requestButton.dataset.mobileSignRequest)
         if (documentButton) openEmployeeDocument(documentButton.dataset.mobileSignedDocument).catch(handleError)
         if (signedRoleButton) openMobileSignedRoleDocument(signedRoleButton.dataset.mobileSignedRoleDocument).catch(handleError)
+        if (readingCopyButton) openMobileSignedRoleDocument(readingCopyButton.dataset.mobileReadingCopyStep, true).catch(handleError)
         if (approvalButton) openMobileApprovalSigning(approvalButton.dataset.mobileApprovalStep)
         if (approvalCaseButton) openApprovalSignedDocument(approvalCaseButton.dataset.mobileApprovalCase).catch(handleError)
       })

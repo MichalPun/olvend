@@ -34,6 +34,7 @@ const money = (value: unknown) => `${Number(value || 0).toLocaleString('cs-CZ', 
 const employeeName = (employee: any) => [employee?.name, employee?.surname].filter(Boolean).join(' ')
 const CONTRACT_DOCUMENTS = new Set(['employment_contract', 'dpp', 'dpc', 'amendment', 'termination'])
 const RESTRICTED_DELIVERY_DOCUMENTS = new Set(['wage_notice'])
+const PAYROLL_READING_COPIES = 'payroll-reading-copies'
 
 function bytesToBase64(bytes: Uint8Array) {
   let binary = ''
@@ -564,6 +565,12 @@ async function getRoleSigning(admin: ReturnType<typeof createClient>, actor: any
   return { step, request, document }
 }
 
+function readingCopyPath(request: any, document: any) {
+  return request?.status === 'signed' && document?.lifecycle_state === 'signed' &&
+    /^[0-9a-f]{64}$/.test(document.file_sha256 || '')
+    ? `${request.id}/${document.file_sha256}.pdf` : null
+}
+
 async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: any) {
   const select = 'id,signer_role,signed_at,payroll_signing_requests!inner(id,document_id,employee_id,status,expires_at,created_at,completed_at,delivery_email,delivery_status,role_signing,payroll_employee_documents(id,title,document_type,file_sha256,lifecycle_state,signed_at))'
   const assigned = () => admin.from('payroll_signature_steps').select(select)
@@ -574,7 +581,19 @@ async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: an
       .order('signed_at', { ascending: false }),
   ])
   for (const result of results) if (result.error) throw new Error(result.error.message)
-  return results.flatMap(result => result.data || []).flatMap((step: any) => {
+  const steps = results.flatMap(result => result.data || [])
+  const copyPaths = [...new Set(steps.flatMap((step: any) => {
+    const request = step.payroll_signing_requests
+    const path = readingCopyPath(request, request?.payroll_employee_documents)
+    return step.signed_at && path ? [path] : []
+  }))]
+  const readingCopies = new Set<string>()
+  if (copyPaths.length) {
+    const { data, error } = await admin.from('payroll_reading_copy_files').select('storage_path').in('storage_path', copyPaths)
+    if (error) console.error('Could not list payroll reading copies', error.code)
+    for (const copy of data || []) readingCopies.add(copy.storage_path)
+  }
+  return steps.flatMap((step: any) => {
     const request = step.payroll_signing_requests
     const document = request?.payroll_employee_documents
     if (!document) return []
@@ -584,6 +603,7 @@ async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: an
     const roleDetails = completed ? {
       completed_at: request.completed_at,
       delivery_status: step.signer_role === 'employee' ? request.delivery_status : null,
+      has_reading_copy: step.signed_at != null && readingCopies.has(readingCopyPath(request, document) || ''),
     } : {
       consent_text: payrollRoleConsent(step, request),
       delivery_email: step.signer_role === 'employee' ? request.delivery_email : null,
@@ -598,7 +618,7 @@ async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: an
   })
 }
 
-async function openSignedRoleDocument(admin: ReturnType<typeof createClient>, actor: any, stepId: string) {
+async function openSignedRoleDocument(admin: ReturnType<typeof createClient>, actor: any, stepId: string, readingCopy: boolean) {
   const { step, request, document } = await getRoleSigning(admin, actor, stepId)
   if (!step.signed_at || request.status !== 'signed' || document.lifecycle_state !== 'signed' ||
       !document.locked_at || document.employee_id !== request.employee_id ||
@@ -606,8 +626,12 @@ async function openSignedRoleDocument(admin: ReturnType<typeof createClient>, ac
       document.storage_path !== `${request.employee_id}/${request.id}-signed.pdf`) {
     throw new Error('Podepsané vyhotovení zatím není k dispozici.')
   }
-  const { data, error } = await admin.storage.from(document.storage_bucket).createSignedUrl(document.storage_path, 120)
-  if (error || !data?.signedUrl) throw new Error('Podepsané PDF se nepodařilo otevřít.')
+  const path = readingCopy ? readingCopyPath(request, document) : document.storage_path
+  const unavailable = readingCopy ? 'Čtecí kopie se nepodařila otevřít.' : 'Podepsané PDF se nepodařilo otevřít.'
+  if (!path) throw new Error(unavailable)
+  const bucket = readingCopy ? PAYROLL_READING_COPIES : document.storage_bucket
+  const { data, error } = await admin.storage.from(bucket).createSignedUrl(path, 120)
+  if (error || !data?.signedUrl) throw new Error(unavailable)
   return data.signedUrl
 }
 
@@ -786,7 +810,7 @@ Deno.serve(async (req) => {
     if (body.action === 'role_signing_options') return json(await roleSigningOptions(admin, actor, String(body.document_id)))
     if (body.action === 'prepare_role_signing') return json(await prepareRoleSigning(admin, actor, body))
     if (body.action === 'list_role_signing') return json({ steps: await listRoleSigning(admin, actor) })
-    if (body.action === 'open_signed_role_document') return json({ url: await openSignedRoleDocument(admin, actor, String(body.step_id)) })
+    if (body.action === 'open_signed_role_document') return json({ url: await openSignedRoleDocument(admin, actor, String(body.step_id), body.reading_copy === true) })
     if (body.action === 'open_role_signing') return json({ url: await openRoleSigning(admin, actor, String(body.step_id)) })
     if (body.action === 'sign_role_document') return json(await signRoleDocument(req, admin, actor, body))
     if (body.action === 'verify_signed_delivery') return json(await verifySignedDelivery(admin, actor, body))
