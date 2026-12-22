@@ -67,7 +67,7 @@ async function sendSignedCopy(request: any, document: any, signedBytes: Uint8Arr
     ? ''
     : ' Do 7 dnů ode dne jeho doručení můžete od dokumentu písemně odstoupit, pokud jste ještě nezačal(a) plnit.'
   const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
+    method: 'POST', signal: AbortSignal.timeout(10_000),
     headers: {
       Authorization: `Bearer ${resendApiKey}`,
       'Content-Type': 'application/json',
@@ -81,7 +81,7 @@ async function sendSignedCopy(request: any, document: any, signedBytes: Uint8Arr
       attachments: [{ filename: fileName, content: bytesToBase64(signedBytes), content_type: 'application/pdf' }],
     }),
   })
-  const result = await response.json().catch(async () => ({ message: await response.text() }))
+  const result = await response.json().catch(() => null)
   if (!response.ok) throw new Error(String(result?.message || result?.error || 'E-mailová služba zprávu odmítla.'))
   if (typeof result?.id !== 'string' || !result.id) throw new Error('E-mailová služba nevrátila identifikátor zprávy.')
   return result.id
@@ -557,25 +557,50 @@ async function getRoleSigning(admin: ReturnType<typeof createClient>, actor: any
 }
 
 async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: any) {
-  const { data, error } = await admin.from('payroll_signature_steps')
-    .select('id,signer_role,signed_at,payroll_signing_requests(id,document_id,employee_id,status,expires_at,created_at,delivery_email,role_signing,payroll_employee_documents(id,title,document_type,file_sha256))')
-    .eq('employee_id', actor.id).limit(80)
-  if (error) throw new Error(error.message)
-  return (data || []).flatMap((step: any) => {
+  const select = 'id,signer_role,signed_at,payroll_signing_requests!inner(id,document_id,employee_id,status,expires_at,created_at,completed_at,delivery_email,delivery_status,role_signing,payroll_employee_documents(id,title,document_type,file_sha256,lifecycle_state,signed_at))'
+  const assigned = () => admin.from('payroll_signature_steps').select(select)
+    .eq('employee_id', actor.id).eq('payroll_signing_requests.role_signing', true)
+  const results = await Promise.all([
+    assigned().in('payroll_signing_requests.status', ['sent', 'opened']),
+    assigned().eq('payroll_signing_requests.status', 'signed').not('signed_at', 'is', null)
+      .order('signed_at', { ascending: false }),
+  ])
+  for (const result of results) if (result.error) throw new Error(result.error.message)
+  return results.flatMap(result => result.data || []).flatMap((step: any) => {
     const request = step.payroll_signing_requests
     const document = request?.payroll_employee_documents
-    if (!request?.role_signing || !document || !['sent', 'opened'].includes(request.status)) return []
+    if (!document) return []
+    const completed = request.status === 'signed' && document.lifecycle_state === 'signed'
+    if (request.status === 'signed' && !completed) return []
     if (!step.signed_at && new Date(request.expires_at).getTime() <= Date.now()) return []
+    const roleDetails = completed ? {
+      completed_at: request.completed_at,
+      delivery_status: step.signer_role === 'employee' ? request.delivery_status : null,
+    } : {
+      consent_text: payrollRoleConsent(step, request),
+      delivery_email: step.signer_role === 'employee' ? request.delivery_email : null,
+      legal_notice: `Jeden ze tří podpisů. Podpis bude svázán s touto verzí dokumentu (${document.file_sha256?.slice(0, 16) || 'ověřený podpisovou službou'}…).`,
+    }
     return [{
       id: step.id, document_id: document.id, document, role_signing: true,
       status: step.signed_at ? 'signed' : 'sent', created_at: request.created_at,
       signer_role: step.signer_role, role_label: payrollRoleLabels[step.signer_role],
-      consent_text: payrollRoleConsent(step, request),
-      document_regime: 'contract_conclusion',
-      delivery_email: step.signer_role === 'employee' ? request.delivery_email : null,
-      legal_notice: `Jeden ze tří podpisů. Podpis bude svázán s touto verzí dokumentu (${document.file_sha256?.slice(0, 16) || 'ověřený podpisovou službou'}…).`,
+      document_regime: 'contract_conclusion', ...roleDetails,
     }]
   })
+}
+
+async function openSignedRoleDocument(admin: ReturnType<typeof createClient>, actor: any, stepId: string) {
+  const { step, request, document } = await getRoleSigning(admin, actor, stepId)
+  if (!step.signed_at || request.status !== 'signed' || document.lifecycle_state !== 'signed' ||
+      !document.locked_at || document.employee_id !== request.employee_id ||
+      document.storage_bucket !== 'payroll-employee-documents' ||
+      document.storage_path !== `${request.employee_id}/${request.id}-signed.pdf`) {
+    throw new Error('Podepsané vyhotovení zatím není k dispozici.')
+  }
+  const { data, error } = await admin.storage.from(document.storage_bucket).createSignedUrl(document.storage_path, 120)
+  if (error || !data?.signedUrl) throw new Error('Podepsané PDF se nepodařilo otevřít.')
+  return data.signedUrl
 }
 
 async function openRoleSigning(admin: ReturnType<typeof createClient>, actor: any, stepId: string) {
@@ -748,6 +773,7 @@ Deno.serve(async (req) => {
     if (body.action === 'role_signing_options') return json(await roleSigningOptions(admin, actor, String(body.document_id)))
     if (body.action === 'prepare_role_signing') return json(await prepareRoleSigning(admin, actor, body))
     if (body.action === 'list_role_signing') return json({ steps: await listRoleSigning(admin, actor) })
+    if (body.action === 'open_signed_role_document') return json({ url: await openSignedRoleDocument(admin, actor, String(body.step_id)) })
     if (body.action === 'open_role_signing') return json({ url: await openRoleSigning(admin, actor, String(body.step_id)) })
     if (body.action === 'sign_role_document') return json(await signRoleDocument(req, admin, actor, body))
     if (body.action === 'verify_signed_delivery') return json(await verifySignedDelivery(admin, actor, body))

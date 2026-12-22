@@ -76,6 +76,13 @@
       versionValue: APP_VERSION,
       versionNote: ""
     },
+    "approval-signing.html": {
+      currentLabel: "Podpisové spisy",
+      activeKey: "approval-signing",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
     "tasks.html": {
       currentLabel: "Manažerský blok",
       activeKey: "tasks",
@@ -512,6 +519,7 @@
           label: "Úkoly a schvalování",
           children: [
             { key: "approvals", href: "approval-center.html", label: "Schvalování" },
+            { key: "approval-signing", href: "approval-signing.html", label: "Podpisové spisy" },
             { key: "tasks", href: "tasks.html", label: "Manažerský blok" }
           ]
         },
