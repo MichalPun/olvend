@@ -14,7 +14,7 @@ test('zrušené duplicity zůstanou v evidenci, ale nezobrazují dluh ani prodle
   const code=script.slice(script.indexOf('const paymentMap'),script.indexOf('function matchesIntakeTab'))
   const api=runInNewContext(code+`\n;({dueMarkup,invoicePaymentBadge,isOverdue,remainingAmount,
     renderMetrics,renderInvoiceTabCounts,matchesTab,setTab:tab=>activeTab=tab})`,{
-    rows,intakeRows:[],activeTab:'all',today:new Date('2026-12-22T12:00:00'),
+    rows,invoiceAging:null,intakeRows:[],activeTab:'all',today:new Date('2026-12-22T12:00:00'),
     escapeHtml:String,date:String,money:String,integer:String,
     $:id=>{if(!elements.has(id))elements.set(id,{});return elements.get(id)}
   })

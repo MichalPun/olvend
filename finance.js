@@ -1,3 +1,4 @@
+import { agingCount, agingTotal } from './finance-aging-core.mjs?v=20261222'
 import { supabase } from './supabase.js'
 import { financeMailboxStatus } from './mail-api.js?v=20261121finance-mail-status-v3'
 
@@ -211,7 +212,12 @@ function renderLive(data){
   if(bankRows.length)renderCashflow(bankRows);else emptyBlock('cashflowChart','Bankovní výpis zatím nemá data pro zvolené období.')
   const attention=[]
   if(Number(data.duplicate_order_warning_count||0))attention.push(['Možná duplicitní platba',`${integer(data.duplicate_order_warning_count)} faktury v příkazu`,'Na faktuře už je plná bankovní úhrada; příkaz je potřeba před odesláním prověřit.','bad'])
-  if(Number(data.overdue_count||0))attention.push(['Po splatnosti',`${integer(data.overdue_count)} dokladů · ${money(data.overdue_amount)}`,'Otevřené přijaté faktury a závazky po datu splatnosti.','warn'])
+  if(Number(data.overdue_count||0)){
+    const overdueText=data.payment_aging
+      ? agingTotal(data.payment_aging.totals.filter(row=>row.scope==='all'),'overdue_amount',agingMoney)
+      : money(data.overdue_amount)
+    attention.push(['Po splatnosti',`${integer(data.overdue_count)} dokladů · ${overdueText}`,'Rozpis příkazů je v části Splatnost závazků.','warn'])
+  }
   if(Number(data.ordered_count||0))attention.push(['Čeká na banku',`${integer(data.ordered_count)} dokladů`,'Příkaz existuje, ale úhrada zatím není potvrzená výpisem.','info'])
   attention.push(['Účetní stav','Oddělený','Tento pohled neobsahuje MD/D ani nenahrazuje zaúčtování v Money S3.','good'])
   renderAttention(attention)
@@ -255,6 +261,48 @@ function renderLive(data){
   $('integrationList').innerHTML=integrations.map((row)=>`<div class="integration"><div><strong>${escapeHtml(row[0])}</strong><span>${escapeHtml(row[1])}</span></div><span class="badge ${row[2]}">${escapeHtml(row[3])}</span></div>`).join('')
 }
 
+const agingMoney=(value,currency='CZK')=>new Intl.NumberFormat('cs-CZ',{style:'currency',currency,maximumFractionDigits:2}).format(Number(value||0))
+
+function renderPaymentAging(aging){
+  const scopes=aging?.totals
+  $('machineOverduePanel').hidden=!scopes
+  if(!scopes){
+    for(const id of ['metricOpen','metricOverdue','metricDueSoon','agingTotal'])$(id).textContent='—'
+    for(const id of ['metricOpenNote','metricOverdueNote','metricDueSoonNote'])$(id).textContent='Údaje se nepodařilo načíst'
+    emptyBlock('agingChart','Přehled splatnosti se nepodařilo načíst.')
+    return
+  }
+  const totals=scopes.filter(row=>row.scope==='all')
+  const machines=scopes.filter(row=>row.scope==='machines')
+  const bankDate=aging.last_bank_date?monthDay(aging.last_bank_date):'výpis není načten'
+  const open=agingTotal(totals,'open_amount',agingMoney)
+  $('metricOpen').textContent=open
+  $('metricOpenNote').textContent=`${integer(agingCount(totals,'open_count'))} otevřených faktur a závazků`
+  $('metricOverdue').textContent=agingTotal(totals,'overdue_amount',agingMoney)
+  $('metricOverdueNote').textContent=`Bez příkazu ${agingTotal(totals,'overdue_without_order',agingMoney)} · v příkazech ${agingTotal(totals,'overdue_in_order',agingMoney)}`
+  $('metricDueSoon').textContent=agingTotal(totals,'due_soon_amount',agingMoney)
+  $('metricDueSoonNote').textContent=`${integer(agingCount(totals,'due_soon_count'))} dokladů do 7 dnů`
+  $('agingTotal').textContent=open
+  const chart=[
+    ['Po splatnosti · bez příkazu','overdue_without_order','bad'],
+    ['Po splatnosti · v příkazech','overdue_in_order','amber'],
+    ['Dnes až za 7 dnů','due_soon_amount','blue'],
+    ['Později nebo bez splatnosti','later','green']
+  ]
+  const chartTotals=totals.map(row=>({...row,later:Math.max(0,Number(row.open_amount)-Number(row.overdue_amount)-Number(row.due_soon_amount))}))
+  const local=chartTotals.find(row=>row.currency==='CZK')||{}
+  const maximum=Math.max(1,...chart.map(([,key])=>Number(local[key]||0)))
+  $('agingChart').innerHTML=chart.map(([label,key,tone])=>`<div class="chart-row"><div class="chart-label"><span>${label}</span><strong>${agingTotal(chartTotals,key,agingMoney)}</strong></div><div class="bar ${tone}"><span style="width:${Number(local[key]||0)/maximum*100}%"></span></div></div>`).join('')
+  $('machineOverdueAmount').textContent=agingTotal(machines,'overdue_amount',agingMoney)
+  $('machineOverdueNote').textContent=`Podle označení splátek v evidenci · bez příkazu ${agingTotal(machines,'overdue_without_order',agingMoney)} · v příkazech ${agingTotal(machines,'overdue_in_order',agingMoney)} · poslední odchozí pohyb ve výpisu ${bankDate}`
+  $('machineOverdueRows').innerHTML=aging.machine_items.length?aging.machine_items.map(row=>
+    `<tr><td><strong>${escapeHtml(row.reference)}</strong><span class="cell-sub">${escapeHtml(row.description)}</span></td><td>${monthDay(row.date)}</td><td class="money">${agingMoney(row.amount,row.currency)}</td><td class="money">${agingMoney(row.in_order,row.currency)}</td></tr>`).join('')
+    :'<tr><td colspan="4">V evidenci nejsou označené splátky strojů po splatnosti.</td></tr>'
+}
+
+function monthDay(dateValue){
+  return new Intl.DateTimeFormat('cs-CZ').format(new Date(`${dateValue}T12:00:00`))
+}
 function missingSchema(error){return /finance_received|schema cache|does not exist|could not find/i.test(String(error?.message||error||''))}
 
 async function load(){
@@ -262,16 +310,20 @@ async function load(){
   setStatus('Načítám finanční přehled…')
   try{
     const period=$('periodSelect').value
-    const [{data,error},mailbox,aiResult]=await Promise.all([
+    const [{data,error},mailbox,aiResult,aging]=await Promise.all([
       supabase.rpc('get_finance_dashboard_v3',{p_month:`${period}-01`}),
       financeMailboxStatus().catch((error)=>({account:null,stats:{statuses:{}},unavailable:true,api_error:error.message})),
-      supabase.functions.invoke('finance-document-ai',{body:{action:'health'}}).catch(()=>({data:null,error:true}))
+      supabase.functions.invoke('finance-document-ai',{body:{action:'health'}}).catch(()=>({data:null,error:true})),
+      supabase.rpc('finance_payment_aging_summary').catch(()=>({data:null,error:true}))
     ])
     if(error)throw error
-    renderLive({ ...(data || {}), mailbox, ai:aiResult?.data || null })
+    const totals=aging.data?.totals?.filter(row=>row.scope==='all')||[]
+    renderLive({ ...(data || {}), mailbox, ai:aiResult?.data || null, payment_aging:aging.data,
+      overdue_count:agingCount(totals,'overdue_count') })
+    renderPaymentAging(aging.data)
     setStatus('Finanční přehled je aktuální.','success','Automaty + fakturace + závazky · banka podle posledního výpisu')
   }catch(error){
-    console.error(error);renderLive({})
+    console.error(error);renderLive({});renderPaymentAging(null)
     setStatus(missingSchema(error)?'Databázové závazkové jádro zatím není nasazené.':`Přehled se nepodařilo načíst: ${error.message}`,'error','Ukázková čísla se v ostrém provozu nezobrazují')
   }
 }

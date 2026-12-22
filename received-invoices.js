@@ -1,3 +1,4 @@
+import { agingTotal } from './finance-aging-core.mjs?v=20261222'
 import { supabase } from './supabase.js'
 import { mailApi, financeMailboxStatus } from './mail-api.js'
 import { parseMoneyReceivedInvoicesXml, sha256Hex } from './money-received-invoices-core.mjs?v=20261121money-import-v2'
@@ -20,6 +21,7 @@ const demoRows = [
 ]
 
 let rows = [], intakeRows = [], stockLocations = [], stockProducts = [], activeAllocations = [], activeTab = 'all', activeIntakeTab = 'review', selected = new Set(), activeRow = null, activeIntakeRow = null
+let invoiceAging=null
 let moneyImport = { file:null, parsed:null, sha256:null }
 let productMappingAllocationId = null
 let invoiceSort = { key:'internal_number', direction:'desc' }, focusedRowId = null
@@ -85,7 +87,13 @@ function filteredRows() {
 function renderMetrics() {
   $('metricNew').textContent = intakeRows.filter((r)=>r.status==='needs_review').length; $('metricReview').textContent = rows.filter((r) => r.status === 'approval').length
   $('metricReady').textContent = money(rows.filter((r) => r.status === 'ready_for_payment').reduce((s,r) => s + remainingAmount(r), 0))
-  $('metricOverdue').textContent = money(rows.filter(isOverdue).reduce((s,r) => s + remainingAmount(r), 0))
+  const overdue=rows.filter(isOverdue)
+  $('metricOverdue').textContent = invoiceAging
+    ? agingTotal(invoiceAging,'overdue_amount',money)
+    : money(overdue.reduce((sum,row)=>sum+remainingAmount(row),0))
+  $('metricOverdueBreakdown').textContent = invoiceAging
+    ? `Bez příkazu ${agingTotal(invoiceAging,'overdue_without_order',money)} · v příkazech ${agingTotal(invoiceAging,'overdue_in_order',money)}`
+    : ''
   $('metricPaid').textContent = rows.filter((r) => r.payment_status === 'paid').length
 }
 
@@ -379,19 +387,21 @@ async function fetchAllInvoiceRows(){
 async function load() {
   if (preview) { rows = [...demoRows]; stockLocations=[{id:1,name:'BLUČINA'}];stockProducts=[{id:101,name:'White chocolate vending 1 kg',sku:'WC-1KG',base_unit:'kg',product_category:'ingredient'},{id:102,name:'Čaj Lemon 1 kg',sku:'TEA-LEMON',base_unit:'kg',product_category:'ingredient'}];intakeRows=[{id:1,file_name:'faktura-2026-118.pdf',mime_type:'application/pdf',size_bytes:184220,sender_address:'dodavatel@example.cz',subject:'Faktura 2026-118',message_received_at:new Date().toISOString(),discovered_at:new Date().toISOString(),status:'needs_review',document_class:'invoice',extraction_confidence:83,sha256:'a'.repeat(64),storage_path:'preview/faktura.pdf',warnings:['Chybí dodavatel'],extracted_payload:{document_number:'2026-118',total_amount:12540,currency:'CZK',due_date:'2026-11-30',variable_symbol:'2026118',text_excerpt:'Faktura č. 2026-118\nCelkem k úhradě 12 540,00 Kč'}}]; renderAll();renderAutomation({account:{last_sync_at:new Date().toISOString()},stats:{statuses:{invoice_created:62,needs_review:1}}}); setStatus('Vývojový náhled knihy přijatých faktur je připravený.', 'success', 'Ukázková data · bez zápisu'); return }
   try {
-    const [data,{data:intake,error:intakeError},{data:locations,error:locationError},{data:products,error:productError},mailbox]=await Promise.all([
+    const [data,{data:intake,error:intakeError},{data:locations,error:locationError},{data:products,error:productError},mailbox,aging]=await Promise.all([
       fetchAllInvoiceRows(),
       supabase.from('finance_document_intake_queue').select('id,file_name,mime_type,size_bytes,sender_address,subject,message_received_at,discovered_at,processed_at,status,error_message,document_class,document_kind,extraction_confidence,extracted_payload,warnings,invoice_id,storage_path,sha256').in('document_kind',['unknown','invoice']).order('discovered_at',{ascending:false}).limit(250),
       supabase.from('stock_locations').select('id,name').eq('location_type','warehouse').eq('active',true).order('name'),
       supabase.from('products').select('id,name,sku,base_unit,product_category').eq('active',true).order('name'),
-      financeMailboxStatus().catch((error)=>({account:null,stats:{statuses:{}},unavailable:true,api_error:error.message}))
+      financeMailboxStatus().catch((error)=>({account:null,stats:{statuses:{}},unavailable:true,api_error:error.message})),
+      supabase.rpc('finance_payment_aging_summary').catch(()=>({data:null,error:true}))
     ])
     if(intakeError)throw intakeError;if(locationError)throw locationError;if(productError)throw productError
     rows=(data||[]).map((row)=>({...row,supplier_id:row.supplier_company_id,confidence:row.extraction_confidence??0,source:row.source_provider,approval:row.approved_at?'Schváleno v OLVENDU':'Čeká na kontrolu'}));intakeRows=intake||[];stockLocations=locations||[];stockProducts=products||[]
+    invoiceAging=aging.data?.totals?.filter(row=>row.scope==='invoices')||null
     renderAll();renderAutomation(mailbox)
     setStatus('Přijaté faktury jsou aktuální.','success',`${intakeRows.filter((row)=>row.status==='needs_review').length} ke kontrole · ${rows.length} faktur v evidenci`)
   }
-  catch (error) { console.error(error); rows = []; intakeRows=[]; renderAll(); setStatus(missingSchema(error) ? 'Databázové závazkové jádro zatím není nasazené.' : `Faktury se nepodařilo načíst: ${error.message}`,'error','Ukázková data se v ostrém provozu nezobrazují') }
+  catch (error) { console.error(error); rows = []; intakeRows=[]; invoiceAging=null; renderAll(); setStatus(missingSchema(error) ? 'Databázové závazkové jádro zatím není nasazené.' : `Faktury se nepodařilo načíst: ${error.message}`,'error','Ukázková data se v ostrém provozu nezobrazují') }
 }
 
 async function updateInvoice(id,patch,successText){
