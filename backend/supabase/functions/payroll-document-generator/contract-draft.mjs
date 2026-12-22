@@ -1,3 +1,5 @@
+import { drawContractSignatureLines } from './signature-placement.mjs'
+
 const filled = (value) => typeof value === 'string' && value.trim().length > 0
 const isDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
 const isNumber = (value) => value != null && value !== '' && Number.isFinite(Number(value))
@@ -333,13 +335,11 @@ export async function renderContractDraft(model, { PDFDocument, rgb, fontkit, fo
     y -= 9
   }
 
+  let signaturePlacements
   if (!model.information) {
-    room(82)
-    y -= 35
-    rule(left, left + 205, y, muted)
-    rule(right - 205, right, y, muted)
-    text('Za zaměstnavatele', left, y - 15, 9, regular, muted)
-    text('Zaměstnanec', right - 205, y - 15, 9, regular, muted)
+    room(88)
+    const pageIndex = doc.getPageCount() - 1
+    signaturePlacements = drawContractSignatureLines(page, pageIndex, left, right, y - 51, regular, muted)
   }
 
   const pages = doc.getPages()
@@ -353,5 +353,5 @@ export async function renderContractDraft(model, { PDFDocument, rgb, fontkit, fo
 
   doc.setTitle(`${model.code} · ${model.label}`)
   doc.setAuthor(company.name)
-  return doc.save({ useObjectStreams: false })
+  return { bytes: await doc.save({ useObjectStreams: false }), signaturePlacements }
 }
