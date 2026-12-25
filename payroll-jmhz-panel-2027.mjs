@@ -85,8 +85,7 @@ export function renderJmhzPanel(host, { month, calculation }) {
       </form>
     </section>
     <section class="worksheet-section"><h3>Přihlášky a odhlášky zaměstnanců</h3>
-      <p><a class="switch" href="./payroll-registration.html">Otevřít registrace ČSSZ</a></p>
-      <p class="muted">Už vyplněné XML ověřte zde.</p>
+      <p class="muted">Ověření již připraveného XML REGZEC.</p>
       <form class="workbench-form" data-registration>
         <div class="workbench-row">${payer}${xmlInput('source', 'XML podklad REGZEC')}</div>${actions}
       </form>

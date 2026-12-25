@@ -1,6 +1,7 @@
 import { attendanceForPayroll2027,payrollMealFacts2027,regularSickReview2027 } from './backend/supabase/functions/_shared/payroll/payroll-allowances-2027.mjs?v=20261221-hpp-after-route'
 import { downloadAccountingPayrollPdf2027 } from './payroll-accounting-report-2027.mjs'
-import { renderJmhzPanel } from './payroll-jmhz-panel-2027.mjs?v=payroll-registration'
+import { renderJmhzPanel } from './payroll-jmhz-panel-2027.mjs?v=payroll-obligations'
+import { renderCsszTasks } from './payroll-registration-queue.mjs'
 import { limits2027 } from './payroll-settlement-2027.mjs'
 import { createJmhzCalculationData2027, createHealthPpz2027, createHealthHoz2027, healthEventCodes, healthFilingFormats, healthPaymentDueDate2027, healthPaymentOverview2027, healthPpzTotals2027 } from './payroll-filings-2027.mjs'
 import { samplePayer, sampleHealthEvents } from './payroll-dry-run-2027.mjs'
@@ -648,14 +649,38 @@ export function renderFilingPilot(host, entries) {
     JSON.stringify(createJmhzCalculationData2027({ month, settlements: entries }), null, 2), 'application/json')
 }
 
-export async function renderCompanyFilings(host, { client, staff, contracts, month }) {
+export async function renderCompanyFilings(host, { client, staff, contracts, month, registration }) {
   const saved = data(await client.from('payroll_settlements_2027')
     .select('employee_id,result,source_snapshot')
     .eq('period_month', month + '-01').not('published_at', 'is', null))
   const covered = new Set(saved.map((row) => row.employee_id))
   const missing = staff.filter((employee) => !covered.has(employee.id))
   if (!host.isConnected) return
-  host.innerHTML = `<header class="person-heading"><h2>Podání a výstupy za měsíc</h2></header>
+  host.innerHTML = `<header class="person-heading"><div><h2>Povinnosti a podání</h2><p>Vydané výplaty ${saved.length} z ${staff.length} · období ${esc(month)}</p></div></header>
+    <section class="worksheet-section">
+      <h3>Přihlášky a odhlášky ČSSZ</h3>
+      <p class="muted">Události se hledají v mzdových úvazcích. Stav v OLVENDU potvrďte podle evidence ČSSZ.</p>
+      ${registration?.draftsAvailable ? '' : '<p class="error-text">Stav uložených návrhů se nepodařilo načíst.</p>'}
+      <div data-cssz-queue></div>
+    </section>
+    <section class="worksheet-section">
+      <h3>Měsíční hlášení JMHZ</h3>
+      ${missing.length ? `<p class="muted">Výplata ještě není vydaná u ${missing.map(employee => esc(`${employee.name} ${employee.surname}`)).join(', ')}.</p>` : ''}
+      <p class="muted">Mzdové částky vycházejí z vydaných výplat. Úplné podání zatím vyžaduje XML podklad.</p>
+      <div class="workbench-actions"><button type="button" class="switch" data-real-jmhz ${saved.length && !missing.length ? '' : 'disabled'}>Stáhnout mzdová data pro JMHZ</button></div>
+      <details>
+        <summary>Připravené XML a opravná podání</summary>
+        <div data-jmhz-panel></div>
+      </details>
+    </section>
+    <section class="worksheet-section">
+      <h3>Zdravotní pojišťovny</h3>
+      <p class="muted">${saved.length && !missing.length ? 'Výsledky vydaných výplat jsou k dispozici pro přípravu měsíčních přehledů.' : 'Měsíční přehledy přebírají výsledky po vydání všech výplat.'}</p>
+      <details>
+        <summary>Přehledy pojistného a oznámení změn</summary>
+        <div data-health-forms></div>
+      </details>
+    </section>
     <section class="worksheet-section">
       <h3>Vyúčtování mezd pro účetní</h3>
       <p class="muted">${saved.length && !missing.length ? 'Doklad zahrnuje všechny vydané výplaty za měsíc.' : 'PDF bude dostupné po uzavření výplat celého měsíce.'}</p>
@@ -675,18 +700,15 @@ export async function renderCompanyFilings(host, { client, staff, contracts, mon
         </form>
         <div data-meal-rule-status role="status"></div>
       </details>
-    </section>
-    <section class="worksheet-section" data-health-forms></section>
-    <section class="worksheet-section"><h3>JMHZ</h3><p>Vydané výplaty ${saved.length} z ${staff.length}</p>
-      ${missing.length ? `<p class="muted">K dořešení ${missing.map((employee) => esc(`${employee.name} ${employee.surname}`)).join(', ')}.</p>` : ''}
-      <div class="workbench-actions"><button type="button" class="switch" data-real-jmhz ${saved.length && !missing.length ? '' : 'disabled'}>Mzdová data pro JMHZ</button></div>
-      <div data-jmhz-panel></div>
     </section>`
-  const registration = new Map(contracts.map((contract) => [contract.id, contract.jmhz_employment_id]))
+  renderCsszTasks(host.querySelector('[data-cssz-queue]'), {
+    month, tasks: registration?.tasks || [], employees: registration?.employees || staff,
+  })
+  const idByContract = new Map(contracts.map((contract) => [contract.id, contract.jmhz_employment_id]))
   const settlements = saved.map((row) => ({
     employeeId: row.employee_id, insurerCode: row.source_snapshot.insurerCode, paymentMethod:row.source_snapshot.paymentMethod,
     settlement: row.result,
-    registrationByContract: Object.fromEntries(row.result.details.map((contract) => [contract.id, registration.get(contract.id) || null])),
+    registrationByContract: Object.fromEntries(row.result.details.map((contract) => [contract.id, idByContract.get(contract.id) || null])),
   }))
   renderHealthForms(host.querySelector('[data-health-forms]'), { month, staff, settlements, missing, cardGaps: staff.filter((employee) => !employee.insurerCode).length })
   const mealRuleForm=host.querySelector('[data-meal-rule]')
