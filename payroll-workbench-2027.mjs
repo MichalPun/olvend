@@ -1,6 +1,6 @@
 import { attendanceForPayroll2027,payrollMealFacts2027,regularSickReview2027 } from './backend/supabase/functions/_shared/payroll/payroll-allowances-2027.mjs?v=20261221-hpp-after-route'
 import { downloadAccountingPayrollPdf2027 } from './payroll-accounting-report-2027.mjs'
-import { renderJmhzPanel } from './payroll-jmhz-panel-2027.mjs'
+import { renderJmhzPanel } from './payroll-jmhz-panel-2027.mjs?v=payroll-registration'
 import { limits2027 } from './payroll-settlement-2027.mjs'
 import { createJmhzCalculationData2027, createHealthPpz2027, createHealthHoz2027, healthEventCodes, healthFilingFormats, healthPaymentDueDate2027, healthPaymentOverview2027, healthPpzTotals2027 } from './payroll-filings-2027.mjs'
 import { samplePayer, sampleHealthEvents } from './payroll-dry-run-2027.mjs'

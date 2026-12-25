@@ -1,4 +1,6 @@
-import { applyClosedWagesToMonthlyXml, linkMonthlyCorrection, planTaxCorrection, validateFilingXml } from './payroll-jmhz-2027.mjs'
+import { applyClosedWagesToMonthlyXml, linkMonthlyCorrection, planTaxCorrection, validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
+
+import { beginPayrollIsds } from './payroll-isds.mjs'
 
 const option = (value, label) => `<option value="${value}">${label}</option>`
 const choice = (name, label, values) => `<label class="workbench-field">${label}<select name="${name}" required>${option('', 'Vyberte')}${values.map(([value, title]) => option(value, title)).join('')}</select></label>`
@@ -26,13 +28,22 @@ function save(result) {
 function wireExport(form, prepare) {
   const message = form.querySelector('output')
   const download = form.querySelector('[data-file-download]')
+  const databox = form.querySelector('[data-isds]')
   let prepared
   let revision = 0
   download.onclick = () => { if (prepared) save(prepared) }
+  databox.onclick = async () => {
+    if (!prepared) return
+    const started = revision
+    databox.disabled = true
+    try { await beginPayrollIsds(prepared) } catch (error) {
+      if (started === revision) message.textContent = error.message
+    } finally { databox.disabled = false }
+  }
   const invalidate = () => {
     revision++
     prepared = null
-    download.hidden = true
+    download.hidden = databox.hidden = true
     message.textContent = ''
   }
   form.addEventListener('change', invalidate)
@@ -49,7 +60,7 @@ function wireExport(form, prepare) {
       if (started === revision) {
         prepared = result
         message.textContent = result.summary
-        download.hidden = false
+        download.hidden = databox.hidden = false
       }
     } catch (error) {
       if (started === revision) message.textContent = error.message
@@ -60,7 +71,7 @@ function wireExport(form, prepare) {
 }
 
 const payer = '<label class="workbench-field">Variabilní symbol ČSSZ<input name="payer" type="text" inputmode="numeric" pattern="[0-9]{10}" maxlength="10" required></label>'
-const actions = '<div class="workbench-actions"><button type="submit" class="switch">Ověřit XML</button><button type="button" class="switch" hidden data-file-download>Stáhnout ověřené XML</button></div><output role="status" aria-live="polite"></output>'
+const actions = '<div class="workbench-actions"><button type="submit" class="switch">Ověřit XML</button><button type="button" class="switch" hidden data-file-download>Stáhnout ověřené XML</button><button type="button" class="switch primary" hidden data-isds>Připravit v datové schránce</button></div><output role="status" aria-live="polite"></output>'
 const portal = '<a href="https://eportal.cssz.cz/" target="_blank" rel="noopener">Otevřít ePortál ČSSZ</a>'
 
 export function renderJmhzPanel(host, { month, calculation }) {
@@ -73,8 +84,9 @@ export function renderJmhzPanel(host, { month, calculation }) {
         ${actions}
       </form>
     </section>
-    <section class="worksheet-section"><h3>Registrace zaměstnance · REGZEC 2027</h3>
-      <p class="muted">Vložte vyplněný XML soubor registrace. ČSSZ přijímá novou datovou větu od 24. 12. 2026. Atributy podle kódu akce ověřte v pokynech verze 1.5.</p>
+    <section class="worksheet-section"><h3>Přihlášky a odhlášky zaměstnanců</h3>
+      <p><a class="switch" href="./payroll-registration.html">Otevřít registrace ČSSZ</a></p>
+      <p class="muted">Už vyplněné XML ověřte zde.</p>
       <form class="workbench-form" data-registration>
         <div class="workbench-row">${payer}${xmlInput('source', 'XML podklad REGZEC')}</div>${actions}
       </form>
@@ -128,7 +140,7 @@ export function renderJmhzPanel(host, { month, calculation }) {
   wireExport(registration, async (fields) => {
     const source = await readFile(fields.source)
     const status = await validateFilingXml(source, { payer: fields.payer.value, registration: true })
-    return { xml: source, name: 'REGZEC_2027.xml', summary: `XSD ${status.version} vyhovuje. Počet registračních vět: ${status.count}.` }
+    return { xml: source, name: status.kind === 'reg' ? 'REGZEC_2027.xml' : 'REGZEC_2026.xml', summary: `XSD ${status.version} vyhovuje. Počet registračních vět: ${status.count}.` }
   })
   wireExport(correction, async (fields) => {
     const [before, after] = await Promise.all([readFile(fields.original), readFile(fields.source)])
