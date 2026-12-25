@@ -69,7 +69,9 @@ Seznam odeslaných zpráv se načítá z ISDS. Příjem, vyhledání adresáta, 
 
 ### Přímé podání REGZEC
 
-V Registracích ČSSZ uložte návrh, ověřte XML a otevřete kontrolu přes **Připravit v datové schránce**. Kontrola ověří XML proti uloženému návrhu a zobrazí pevného příjemce e-Podání ČSSZ `5ffu6xk`. Při náhledu server nepoužívá transport do ISDS.
+V Registracích ČSSZ uložte návrh, ověřte XML a otevřete kontrolu přes **Připravit v datové schránce**. Kontrola ověří XML proti uloženému návrhu a zobrazí pevného příjemce e-Podání ČSSZ `5ffu6xk`. Náhled probíhá v OLVENDU.
+
+Tlačítka **Připravit přihlášky hromadně** a **Připravit odhlášky hromadně** pracují s uloženými návrhy za vybrané období. Náhled ukáže zařazené úvazky a důvody vynechání ostatních. Úvazky stejného formátu a variabilního symbolu se spojují do jednoho XML. Pokud má dávka více formátů nebo variabilních symbolů, připojí se samostatné XML přílohy do jedné datové zprávy.
 
 Použije se stávající účet firemní schránky s oprávněním odesílat. Před nasazením aplikujte `database/isds_outbox_submissions.sql`. Ostré odesílání REGZEC se zapíná samostatně proměnnou `OLVEND_ISDS_REGZEC_ENABLED=true`. Pro ověření nanečisto tento přepínač ponechte vypnutý. Ke skutečnému odeslání je zároveň nutné potvrzení uživatele v náhledu. Evidence zaznamenává číslo zprávy nebo stav pokusu a brání druhému odeslání stejné přihlášky či odhlášky při potvrzeném nebo nejasném výsledku.
 

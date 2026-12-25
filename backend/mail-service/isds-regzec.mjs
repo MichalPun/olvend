@@ -1,4 +1,4 @@
-import { DOMParser } from '@xmldom/xmldom'
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
 
 const recipient = '5ffu6xk'
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
@@ -48,11 +48,78 @@ function inspectRegistration(input, saved, today) {
   if (row.getAttribute('act') !== actionNumber || row.getAttribute('dat') !== today || row.getAttribute('dep') !== fields.office ||
     company.getAttribute('vs') !== fields.payer || job.getAttribute('rel') !== fields.activity || !personMatches ||
     job.getAttribute(starts ? 'fro' : 'to') !== effective) throw invalidXml()
-  return { fileName, subject: starts ? 'REGZEC – přihláška zaměstnance' : 'REGZEC – odhláška zaměstnance' }
+  return { doc, row, namespace, payer:fields.payer, fileName,
+    subject: starts ? 'REGZEC – přihláška zaměstnance' : 'REGZEC – odhláška zaměstnance' }
+}
+
+function batchFiles(entries, action, today) {
+  const grouped = new Map()
+  for (const { filing, details } of entries) {
+    const key = `${details.namespace}:${details.payer}`
+    if (!grouped.has(key)) grouped.set(key, [])
+    grouped.get(key).push({ filing, details })
+  }
+  const actionNumber = action === 'start' ? '1' : '2'
+  return Array.from(grouped.values(), (group, index) => {
+    const [{ filing, details }] = group
+    if (group.length === 1) return { name:details.fileName, xml:filing.xml }
+    const { doc, namespace, row } = details
+    const root = row.parentNode
+    row.setAttribute('sqnr', '1')
+    for (const [offset, entry] of group.slice(1).entries()) {
+      const additional = doc.importNode(entry.details.row, true)
+      additional.setAttribute('sqnr', String(offset + 2))
+      root.appendChild(additional)
+    }
+    return { name:`REGZEC_A${actionNumber}_${today}_davka_${namespace.split('/').at(-1)}_${index + 1}.xml`,
+      xml:new XMLSerializer().serializeToString(doc) }
+  })
 }
 
 export function createRegzecOutbox({ store, outbox, sendingEnabled, today = todayInPrague }) {
+  async function prepareBatch({ employee, action, input }) {
+    const filings = input.filings
+    if (!Array.isArray(filings) || !filings.length || filings.length > 50 ||
+      !['start','end'].includes(input.action) ||
+      filings.some(filing => !uuid.test(filing?.contractId || '')) ||
+      new Set(filings.map(filing => filing.contractId)).size !== filings.length) {
+      throw error('Vyberte až 50 různých úvazků pro přihlášení nebo odhlášení.')
+    }
+    const sending = action === 'regzec-send'
+    if (sending && !sendingEnabled) throw error('Ostré odesílání REGZEC je vypnuté.', 403)
+    const processed = await Promise.all(filings.map(async filing => {
+      const filingKey = `${filing.contractId}:${input.action}`
+      const [saved, recorded] = await Promise.all([
+        store.loadFiling(filing.contractId, input.action),
+        store.findFiling(filingKey),
+      ])
+      if (recorded) return { filing, state:recorded.state, messageId:recorded.message_id }
+      if (!saved) throw invalidXml()
+      return { filing, filingKey, details:inspectRegistration({ ...filing, action:input.action }, saved, today()) }
+    }))
+    const ready = processed.filter(entry => entry.details)
+    const files = batchFiles(ready, input.action, today())
+    const subject = input.action === 'start' ? 'REGZEC – hromadná přihláška' : 'REGZEC – hromadná odhláška'
+    if (!sending) {
+      return { recipient, subject, files:files.map(file => file.name), sendingEnabled:Boolean(sendingEnabled) && ready.length > 0,
+        included:ready.map(entry => entry.filing.contractId),
+        excluded:processed.filter(entry => entry.state).map(({ filing, state, messageId }) =>
+          ({ contractId:filing.contractId, state, messageId })),
+      }
+    }
+    if (processed.length !== ready.length) {
+      throw error('Od kontroly se změnil stav podání. Otevřete nový náhled dávky a ověřte odeslané zprávy v ISDS.', 409)
+    }
+    const keys = ready.map(entry => entry.filingKey)
+    return outbox({ employee, action:'send',
+      ...(keys.length === 1 ? { filingKey:keys[0] } : { filingKeys:keys }),
+      input:{ recipient, subject, requestId:input.requestId, confirmed:input.confirmed,
+        files:files.map(file => ({ name:file.name, base64:Buffer.from(file.xml,'utf8').toString('base64') })),
+      } })
+  }
+
   return async ({ employee, action, input }) => {
+    if (input?.filings !== undefined) return prepareBatch({ employee, action, input })
     if (!uuid.test(input?.contractId || '') || !['start', 'end'].includes(input.action)) throw invalidXml()
     const saved = await store.loadFiling(input.contractId, input.action)
     if (!saved) throw invalidXml()

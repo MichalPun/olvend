@@ -4,6 +4,8 @@ import { createRegzecOutbox } from '../backend/mail-service/isds-regzec.mjs'
 import { registrationXml } from '../payroll-cssz-registration.mjs'
 
 const contractId = 'c65c851d-0a76-4877-8cb7-c3505bc59902'
+const secondContractId = '75aa40c9-8794-476f-b6a4-4d61f5295e60'
+const thirdContractId = 'a4d77746-af4a-4a46-8513-39c994446fd4'
 const employee = { name:'Zkušební', surname:'Jednatel' }
 const profile = { birth_date:'1985-01-21', data_verified_at:'2026-01-01', birth_surname:'Jednatel', national_id:'850121/1234',
   gender:'male', place_of_birth:'Brno', country_of_birth_code:'Česká republika', citizenship_code:'CZ', tax_residency_code:'CZ',
@@ -25,19 +27,27 @@ const input = { contractId, action:'start', xml:filing.xml, fileName:filing.name
 const records = new Map()
 const store = {
   async loadFiling(id, action) {
-    if (id === contractId) return action === 'start' ? { contract, fields, profile }
+    if ([contractId, secondContractId, thirdContractId].includes(id)) return action === 'start' ? { contract, fields, profile }
       : { contract:ended, fields:endFields, profile }
   },
   async findFiling(key) {
     return [...records.values()].find(record => record.filing_key === key && ['sending', 'sent'].includes(record.state))
   },
   async find(intent) { return records.get(intent.id) },
-  async reserve(intent) {
-    if (await this.findFiling(intent.filing_key)) return null
+  async reserve(intent, filingKeys = [intent.filing_key]) {
+    for (const key of filingKeys) if (await this.findFiling(key)) return null
     records.set(intent.id, { ...intent, state:'sending' })
+    if (filingKeys.length > 1) {
+      for (const key of filingKeys) records.set(key, { ...intent, state:'sending', filing_key:key, parent_submission_id:intent.id })
+    }
     return true
   },
-  async finish(intent, values) { Object.assign(records.get(intent.id), values) },
+  async finish(intent, values) {
+    Object.assign(records.get(intent.id), values)
+    for (const record of records.values()) {
+      if (record.parent_submission_id === intent.id) Object.assign(record, values)
+    }
+  },
 }
 const dry = createRegzecOutbox({ store, today })
 const call = (handler, action, values = input, operator = 'admin') => handler({ employee:operator, action, input:values })
@@ -74,4 +84,37 @@ const entry = records.get(input.requestId)
 assert.equal(entry.filing_key, contractId + ':start')
 assert.equal(entry.state, 'sent')
 assert.equal(entry.xml, undefined)
+
+const selection = [contractId, secondContractId, thirdContractId].map(id =>
+  ({ contractId:id, fileName:filing.name, xml:filing.xml }))
+const batch = { filings:selection, action:'start', requestId:'1b855203-989c-4041-9018-647abb869442' }
+const batchPreview = await call(dry, 'regzec-preview', batch)
+assert.deepEqual(batchPreview.included, [secondContractId, thirdContractId])
+assert.deepEqual(batchPreview.excluded.map(item => item.state), ['sent'])
+assert.equal(batchPreview.files.length, 1)
+assert.equal(batchPreview.sendingEnabled, false)
+assert.equal(records.size, 1)
+await assert.rejects(call(dry, 'regzec-preview', { ...batch, filings:[selection[1], selection[1]] }), { status:400 })
+
+const batchClient = {
+  ...client,
+  async createMessage(message) {
+    transmissions++
+    assert.match(message, /<dbIDRecipient>5ffu6xk<\/dbIDRecipient>/)
+    const body = message.match(/<dmEncodedContent>([^<]+)<\/dmEncodedContent>/g)
+    assert.equal(body.length, 1)
+    const submission = Buffer.from(body[0].replace(/<\/?dmEncodedContent>/g,''),'base64').toString()
+    assert.deepEqual([...submission.matchAll(/sqnr="(\d+)"/g)].map(match=>match[1]), ['1','2'])
+    return '987654322'
+  },
+}
+const liveBatch = createRegzecOutbox({ store, today, sendingEnabled:true,
+  outbox:createOutboxFlow({ client:batchClient, enabled:true, store }) })
+await assert.rejects(call(liveBatch, 'regzec-send', { ...batch, confirmed:true }), { status:409 })
+assert.equal(transmissions, 1)
+assert.deepEqual(await call(liveBatch, 'regzec-send', { ...batch, filings:selection.slice(1), confirmed:true }), { messageId:'987654322' })
+assert.equal((await store.findFiling(secondContractId + ':start')).message_id, '987654322')
+assert.equal((await store.findFiling(thirdContractId + ':start')).message_id, '987654322')
+assert.equal((await call(liveBatch, 'regzec-preview',batch)).included.length, 0)
+assert.equal(transmissions, 2)
 console.log('REGZEC: náhled A1 a A2, ochrana údajů, blokace ostrého režimu a evidence simulované zprávy prošly.')
