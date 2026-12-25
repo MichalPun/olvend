@@ -1,0 +1,91 @@
+import { registrationKind } from './payroll-cssz-registration.mjs'
+
+const datePattern = /^\d{4}-\d{2}-\d{2}$/
+const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/
+const date = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeZone: 'UTC' })
+const startLabel = 'Přihláška'
+const endLabel = 'Ověřit odhlášku'
+const evidenceLabel = 'Ověřit evidenci ČSSZ'
+
+function addDays(day, offset) {
+  const utc = new Date(day + 'T00:00:00Z')
+  utc.setUTCDate(utc.getUTCDate() + offset)
+  return utc.toISOString().slice(0, 10)
+}
+
+export function csszTasksForMonth(month, contracts, drafts = []) {
+  if (!monthPattern.test(month)) return []
+  const from = month + '-01'
+  const [year, value] = month.split('-').map(Number)
+  const to = new Date(Date.UTC(year, value, 0)).toISOString().slice(0, 10)
+  const oldestEnd = addDays(from, -8)
+  const latestStart = addDays(to, 8)
+  const saved = new Set(drafts.map(draft => `${draft.contract_id}:${draft.action}`))
+  const firstDates = new Map()
+  for (const contract of contracts) {
+    if (!contract.version_group_id || !datePattern.test(contract.valid_from)) continue
+    const old = firstDates.get(contract.version_group_id)
+    if (!old || contract.valid_from < old) firstDates.set(contract.version_group_id, contract.valid_from)
+  }
+  const tasks = []
+  for (const contract of contracts) {
+    if (!contract.current_version || !Object.hasOwn(registrationKind, contract.employment_kind)) continue
+    const start = firstDates.get(contract.version_group_id) || contract.valid_from
+    const end = contract.valid_to
+    const endInPeriod = datePattern.test(end) && end >= oldestEnd && end <= to
+    if (endInPeriod) {
+      tasks.push({ contract, date: end, action: 'end', label: endLabel, saved: saved.has(contract.id + ':end'),
+        note: contract.jmhz_employment_id ? 'Konec je evidovaný v OLVENDU. Ověřte ho v ČSSZ.' : 'Chybí ID zaměstnání pro odhlášku.' })
+    }
+    const endsBeforeMonth = datePattern.test(end) && end < from
+    if (contract.jmhz_employment_id || contract.status === 'ended' || endsBeforeMonth ||
+      (datePattern.test(start) && start > latestStart)) continue
+    const newStart = datePattern.test(start) && start >= from && start >= '2027-01-01' && contract.valid_from === start
+    const label = newStart ? startLabel : evidenceLabel
+    const note = contract.record_state !== 'locked' ? 'Úvazek čeká na uzamčení na mzdové kartě.'
+      : newStart ? 'Chybí ID zaměstnání z evidence ČSSZ.' : 'U tohoto vztahu chybí ID zaměstnání nebo doložený začátek.'
+    tasks.push({ contract, date: start, action: 'start', label, note, saved: saved.has(contract.id + ':start') })
+  }
+  return tasks.sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.action.localeCompare(b.action))
+}
+
+export function renderCsszTasks(host, { month, tasks, employees }) {
+  const people = new Map(employees.map(person => [person.id, person]))
+  if (!tasks.length) {
+    const empty = document.createElement('p')
+    empty.className = 'muted'
+    empty.textContent = 'Z úvazků pro toto období nevyplývá žádná další registrace ke kontrole.'
+    host.replaceChildren(empty)
+    return
+  }
+  const table = document.createElement('table')
+  const header = table.createTHead().insertRow()
+  for (const label of ['Zaměstnanec a úvazek', 'Událost', 'Stav v OLVENDU', '']) {
+    const th = document.createElement('th')
+    th.scope = 'col'
+    th.textContent = label
+    header.append(th)
+  }
+  const body = table.createTBody()
+  for (const task of tasks) {
+    const { contract } = task
+    const employee = people.get(contract.employee_id)
+    const row = body.insertRow()
+    const name = employee ? `${employee.surname} ${employee.name}` : 'Zaměstnanecká karta'
+    row.insertCell().textContent = `${name} · ${registrationKind[contract.employment_kind]} · ${contract.job_title || 'bez pozice'}`
+    row.insertCell().textContent = task.date ? `${task.label} · ${date.format(new Date(task.date + 'T00:00:00Z'))}` : task.label
+    row.insertCell().textContent = task.saved ? `Návrh uložený. ${task.note}` : task.note
+    const link = document.createElement('a')
+    const locked = contract.record_state === 'locked'
+    link.href = locked ? './payroll-registration.html?' + new URLSearchParams({
+      month, contract: contract.id, action: task.action,
+    }) + '#draft' : './payroll-cards.html'
+    link.className = 'switch'
+    link.textContent = locked ? 'Otevřít podklad' : 'Mzdové karty'
+    row.insertCell().append(link)
+  }
+  const wrap = document.createElement('div')
+  wrap.className = 'table-wrap'
+  wrap.append(table)
+  host.replaceChildren(wrap)
+}

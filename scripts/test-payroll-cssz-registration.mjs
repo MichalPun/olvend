@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { csszTasksForMonth } from '../payroll-registration-queue.mjs'
 import { registrationXml, officialMatch, estimateNkpz } from '../payroll-cssz-registration.mjs'
 import { createPayrollGateway, readGatewayConfig } from '../backend/mail-service/isds-payroll.mjs'
 
@@ -38,6 +39,24 @@ const official = { payer:input.payer, date:input.eventDate, activity:'S', id:'90
 assert.equal(officialMatch([official],base).id,'900001')
 assert.throws(()=>officialMatch([official,official],base),/více shodných/)
 assert.throws(()=>officialMatch([{...official,payer:'7721234568'}],base),/chybí jednoznačná/)
+
+const registrationContracts = [
+  { ...contract, id:'new' },
+  { ...end.contract, id:'old', status:'ended' },
+  { ...contract, id:'history', current_version:false, version_group_id:'existing', valid_from:'2025-01-01' },
+  { ...contract, id:'amended', version_group_id:'existing' },
+  { ...contract, id:'next', valid_from:'2027-02-08' },
+  { ...contract, id:'later', valid_from:'2027-02-09' },
+  { ...contract, id:'confirmed', jmhz_employment_id:'88888' },
+]
+const monthlyTasks = csszTasksForMonth('2027-01', registrationContracts, [{ contract_id:'new', action:'start' }])
+assert.deepEqual(monthlyTasks.map(task => [task.contract.id, task.action, task.label, task.saved]), [
+  ['amended', 'start', 'Ověřit evidenci ČSSZ', false],
+  ['old', 'end', 'Ověřit odhlášku', false],
+  ['new', 'start', 'Přihláška', true],
+  ['next', 'start', 'Přihláška', false],
+])
+
 
 const config = { mode: 'test', atsId: '123', portal: 'https://www.datovka-test.gov.cz', recipient: '1test23' }
 assert.equal(readGatewayConfig({OLVEND_ISDS_MODE:'production'}),null)

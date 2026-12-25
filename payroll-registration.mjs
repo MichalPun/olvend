@@ -1,6 +1,7 @@
 import { supabase } from './supabase.js'
 import { beginPayrollIsds, initializePayrollIsds } from './payroll-isds.mjs?v=datova-schranka'
 import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
+import { csszTasksForMonth, renderCsszTasks } from './payroll-registration-queue.mjs'
 import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs'
 
 const $ = id => document.getElementById(id)
@@ -17,7 +18,8 @@ const dateLabel = value => value ? value.split('-').reverse().join('.') : 'bez k
 const drafts = new Map()
 const profileByEmployee = new Map()
 const employeeById = new Map()
-const requestedId = new URLSearchParams(location.search).get('contract')
+const requested = new URLSearchParams(location.search)
+const requestedId = requested.get('contract')
 let contracts = []
 let selected
 let registry = []
@@ -73,7 +75,8 @@ function availableOic(profile, input) {
 function initialData(contract, action) {
   const earlier = contracts.filter(row => row.version_group_id && row.version_group_id === contract.version_group_id)
     .map(row => row.valid_from).filter(Boolean).sort()
-  return { company: 'OLMIKA s.r.o.', eventDate: earlier[0] || contract.valid_from,
+  const payers = [...new Set(registry.map(row => row.payer).filter(value => /^\d{10}$/.test(value || '')))]
+  return { company: 'OLMIKA s.r.o.', payer: payers.length === 1 ? payers[0] : '', eventDate: earlier[0] || contract.valid_from,
     activity: contract.employment_kind === 'executive' ? 'S' : '',
     nkpz: estimateNkpz(contract, contracts),
     workmode: contract.employment_kind === 'hpp' ? '' : '4',
@@ -148,6 +151,7 @@ function renderDraft() {
     if (field && field.type !== 'checkbox') field.value = value ?? ''
   }
   updateEndType()
+  renderDraftReadiness()
 }
 
 function updateEndType() {
@@ -157,6 +161,45 @@ function updateEndType() {
     insured.disabled = insured.hidden
   }
 }
+
+function buildRegistration(context) {
+  const { contract, profile, input, action } = context
+  if (action === 'start' && registry.some(row => row.payer === input.payer && row.nationalId === cleanId(profile.national_id) &&
+    row.activity === input.activity && row.date === input.eventDate)) {
+    throw new Error('Vztah je v přiloženém seznamu ČSSZ. Ověřte ho a přiřaďte jeho ID.')
+  }
+  return registrationXml({ ...context, today: today(), knownOic: availableOic(profile, input),
+    previousVersions: contracts.some(row => row.id !== contract.id && row.version_group_id &&
+      row.version_group_id === contract.version_group_id && row.record_state === 'superseded') })
+}
+
+function renderDraftReadiness() {
+  const output = $('draft-readiness')
+  if (!selected) {
+    output.textContent = ''
+    return
+  }
+  try {
+    const context = activeContext()
+    const { missing } = buildRegistration({ ...context, input: { ...context.input, reviewed: 'yes' } })
+    output.textContent = missing.length ? `K doplnění před ověřením XML\n${missing.map(item => `• ${item}`).join('\n')}`
+      : 'Podklady jsou vyplněné. Zkontrolujte je a ověřte XML.'
+  } catch (error) {
+    output.textContent = error.message
+  }
+}
+
+function renderQueue() {
+  const month = $('queue-month').value
+  renderCsszTasks($('registration-queue'), {
+    month, tasks: csszTasksForMonth(month, contracts, [...drafts.keys()].map(key => {
+      const [contract_id, action] = key.split(':')
+      return { contract_id, action }
+    })), employees: [...employeeById.values()],
+  })
+}
+
+$('queue-month').addEventListener('change', renderQueue)
 
 function renderOptions() {
   const query = $('search').value.trim().toLocaleLowerCase('cs')
@@ -180,7 +223,7 @@ $('search').addEventListener('input', () => {
 })
 $('contract').addEventListener('change', syncSelection)
 $('action').addEventListener('change', renderDraft)
-$('draft').addEventListener('input', () => { invalidate(); updateEndType() })
+$('draft').addEventListener('input', () => { invalidate(); updateEndType(); renderDraftReadiness() })
 
 $('save').onclick = async () => {
   const context = activeContext()
@@ -193,6 +236,7 @@ $('save').onclick = async () => {
       contract_id: context.contract.id, action: context.action, fields, updated_at: new Date().toISOString(),
     }))
     drafts.set(draftKey, fields)
+    renderQueue()
     if (revision === version) $('result').textContent = 'Rozpracovaný návrh byl uložen.'
   } catch (error) {
     if (revision === version) $('result').textContent = error.message
@@ -207,14 +251,8 @@ $('draft').onsubmit = async event => {
   $('verify').disabled = true
   try {
     const context = activeContext()
-    const { contract, profile, input, action } = context
-    if (action === 'start' && registry.some(row => row.payer === input.payer && row.nationalId === cleanId(profile.national_id) &&
-      row.activity === input.activity && row.date === input.eventDate)) {
-      throw new Error('Vybraný vztah je už v seznamu ČSSZ. Použijte ověření vztahu a přiřazení ID.')
-    }
-    const result = registrationXml({ ...context, today: today(), knownOic: availableOic(profile, input),
-      previousVersions: contracts.some(row => row.id !== contract.id && row.version_group_id &&
-        row.version_group_id === contract.version_group_id && row.record_state === 'superseded') })
+    const { input } = context
+    const result = buildRegistration(context)
     if (result.missing.length) throw new Error(result.missing.map(item => `• ${item}`).join('\n'))
     const status = await validateFilingXml(result.xml, { payer: input.payer, registration: true })
     if (revision === version) {
@@ -255,6 +293,9 @@ $('registry').onchange = async () => {
     if ($('registry').files[0] !== file) return
     if (!list.length) throw new Error('Export neobsahuje žádné vztahy.')
     registry = list
+    const payer = $('draft').elements.payer
+    if (payer && !payer.value) payer.value = initialData(selected, $('action').value).payer
+    renderDraftReadiness()
     $('match').textContent = `Načteno ${list.length} vztahů z exportu ČSSZ.`
   } catch (error) {
     if ($('registry').files[0] === file) $('match').textContent = error.message
@@ -289,6 +330,7 @@ $('assign').onclick = async () => {
       p_activity: match.activity, p_employment_id: match.id, p_oic: match.oic,
     }))
     contract.jmhz_employment_id = match.id
+    renderQueue()
     profileByEmployee.get(contract.employee_id).cssz_oic = match.oic
     if (revision === version) {
       $('relation').textContent = `${dateLabel(contract.valid_from)} až ${dateLabel(contract.valid_to)} · ID ČSSZ ${match.id}`
@@ -317,6 +359,9 @@ async function init() {
   for (const profile of profiles) profileByEmployee.set(profile.employee_id, profile)
   for (const draft of saved) drafts.set(`${draft.contract_id}:${draft.action}`, draft.fields)
   $('workspace').hidden = false
+  $('queue-month').value = /^\d{4}-(0[1-9]|1[0-2])$/.test(requested.get('month') || '') ? requested.get('month') : today().slice(0, 7)
+  if (requested.get('action') === 'end') $('action').value = 'end'
+  renderQueue()
   renderOptions()
   if (requestedId) $('contract').value = requestedId
   syncSelection()

@@ -1,6 +1,7 @@
 import { contractsForPayrollMonth, employeesForPayrollMonth } from './payroll-2027.mjs?v=20261222-payroll-roster'
 import { januaryDryRun } from './payroll-dry-run-2027.mjs'
-import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=payroll-registration'
+import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=payroll-obligations'
+import { csszTasksForMonth } from './payroll-registration-queue.mjs'
 
 const byId = (id) => document.getElementById(id)
 const period = byId('period')
@@ -19,6 +20,7 @@ const sampleResults = sample ? januaryDryRun({withAllowances:true}) : []
 let client
 let staff = []
 let allContracts = []
+let registration = null
 let declarations = []
 let legacyDeclarations = []
 let declarationsWithChildren = new Set()
@@ -52,6 +54,7 @@ async function loadPeriod() {
   issued = new Map()
   reviewed.clear()
   processButton.disabled = true
+  byId('month-views').hidden = true
   if (!/^2027-(0[1-9]|1[0-2])$/.test(period.value)) {
     byId('status').textContent = 'Zvolte měsíc roku 2027.'
     byId('workspace').hidden = true
@@ -61,11 +64,11 @@ async function loadPeriod() {
   const year = Number(period.value.slice(0, 4))
   byId('status').textContent = 'Načítám mzdové karty pro vybrané období.'
   byId('workspace').hidden = true
-  const [employees, contracts, statements, legacy, profiles, children, published] = await Promise.all([
+  const [employees, contracts, statements, legacy, profiles, children, published, registrationDrafts] = await Promise.all([
     pages(() => client.from('employees').select('id,name,surname,active,employment_start_date,employment_end_date').order('id')),
     pages(() => client.from('payroll_employment_contracts')
-      .select('id,employee_id,version_group_id,version_no,valid_from,valid_to,employment_kind,job_title,pay_type,base_amount,weekly_hours,work_pattern,schedule_days_per_week,schedule_hours_per_week,health_insurance_participation,small_scale_employment,record_state,signed_on,jmhz_employment_id')
-      .or(`valid_from.is.null,valid_from.lte.${monthEnd}`).order('id')),
+      .select('id,employee_id,version_group_id,version_no,current_version,status,valid_from,valid_to,employment_kind,job_title,pay_type,base_amount,weekly_hours,work_pattern,schedule_days_per_week,schedule_hours_per_week,health_insurance_participation,small_scale_employment,record_state,signed_on,jmhz_employment_id')
+      .order('id')),
     pages(() => client.from('payroll_tax_declaration_versions')
       .select('id,employee_id,version_no,status,signed_at,valid_from_month,valid_to_month,taxpayer_credit,disability_credit_level,ztp_p_credit,student_credit,other_employer_declaration')
       .eq('tax_year', year).order('id')),
@@ -75,6 +78,8 @@ async function loadPeriod() {
     pages(() => client.from('payroll_tax_declaration_children').select('declaration_version_id').eq('claimed', true).order('id')),
     pages(() => client.from('payroll_settlements_2027').select('employee_id,result')
       .eq('period_month',period.value+'-01').not('published_at','is',null).order('employee_id')),
+    pages(() => client.from('payroll_cssz_registration_drafts').select('contract_id,action').order('contract_id').order('action'))
+      .catch(() => null),
   ]).catch((error) => {
     if (sequence === loadSequence) showLoadError(error)
     return []
@@ -92,6 +97,11 @@ async function loadPeriod() {
   })).sort((a, b) => `${a.surname} ${a.name}`.localeCompare(`${b.surname} ${b.name}`, 'cs'))
   const staffIds = new Set(staff.map(employee => employee.id))
   allContracts = activeContracts.filter(contract => staffIds.has(contract.employee_id))
+  registration = {
+    employees,
+    tasks: csszTasksForMonth(period.value, contracts, registrationDrafts || []),
+    draftsAvailable: Boolean(registrationDrafts),
+  }
   declarations = statements
   legacyDeclarations = legacy
   declarationsWithChildren = new Set(children.map((child) => child.declaration_version_id))
@@ -127,29 +137,17 @@ function renderWorkspace() {
     `<button class="people-list" data-employee="${esc(employee.id)}" aria-pressed="${employee.id === selectedId}">${esc(employee.name)} ${esc(employee.surname)}</button>`
   ).join('')
   const employee = staff.find(({ id }) => id === selectedId)
-  if (!sample) {
-    const button = document.createElement('button')
-    button.className = 'people-list'
-    button.type = 'button'
-    button.textContent = 'Podání a výstupy'
-    button.setAttribute('aria-pressed', String(selectedId === 'filings'))
-    button.dataset.employee = 'filings'
-    people.append(button)
-  }
-  {
-    const overview = document.createElement('button')
-    overview.className = 'people-list'
-    overview.type = 'button'
-    overview.textContent = 'Přehled měsíce'
-    overview.dataset.employee = 'overview'
-    overview.setAttribute('aria-pressed',String(selectedId === 'overview'))
-    people.prepend(overview)
-  }
+  byId('month-views').hidden = false
+  byId('show-overview').setAttribute('aria-pressed', String(selectedId === 'overview'))
+  byId('show-filings').hidden = sample
+  byId('show-filings').setAttribute('aria-pressed', String(selectedId === 'filings'))
+  byId('show-filings').textContent = registration?.tasks.length
+    ? `Povinnosti a podání · ${registration.tasks.length} ke kontrole ČSSZ` : 'Povinnosti a podání'
   if (selectedId === 'overview') {renderOverview();return}
   if (selectedId === 'filings') {
     detail.innerHTML = '<div data-filings><p class="empty">Načítám uzavřené výplaty.</p></div>'
     const host = detail.querySelector('[data-filings]')
-    renderCompanyFilings(host, { client, staff, contracts: allContracts, month: period.value }).catch((error) => {
+    renderCompanyFilings(host, { client, staff, contracts: allContracts, month: period.value, registration }).catch((error) => {
       if (host.isConnected) host.textContent = 'Podání se nepodařilo načíst. ' + error.message
     })
     return
@@ -165,6 +163,7 @@ function renderOverview() {
   const count = (value, label) => `<span><strong>${value}</strong> ${label}</span>`
   const selectable = values.some(({draft,published})=>draft?.canApprove && !draft.preparedId && !published)
   detail.innerHTML = `<header class="person-heading"><div><h2>${esc(date.format(new Date(period.value+'-01T00:00:00Z')))}</h2><p>Měsíční přehled mezd</p></div></header>
+    ${!sample && registration?.tasks.length ? `<div class="worksheet-section"><p>ČSSZ · ${registration.tasks.length} událostí z úvazků ke kontrole. Přihlášky a odhlášky otevřete v části Povinnosti a podání.</p></div>` : ''}
     <div class="month-metrics">${count(staff.length,'zaměstnanců')} ${count(ready,'ke kontrole')} ${count(blocked,'k dořešení')} ${count(issued.size,'vydaných')}</div>
     ${selectable ? `<div class="workbench-actions monthly-approve"><button class="switch primary" type="button" data-approve-reviewed ${!reviewed.size || batchSaving ? 'disabled' : ''}>Potvrdit zkontrolované (${reviewed.size})</button></div>` : ''}
     <div class="table-wrap">
@@ -460,3 +459,6 @@ async function init() {
 }
 
 init().catch(showLoadError)
+
+byId('show-overview').onclick = () => { selectedId = 'overview'; renderWorkspace() }
+byId('show-filings').onclick = () => { selectedId = 'filings'; renderWorkspace() }
