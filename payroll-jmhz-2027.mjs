@@ -11,6 +11,8 @@ export const filingSchemas = Object.freeze({
     namespace: 'http://schemas.cssz.cz/JMHZ/podani/1.0', root: 'jmhz', forms: 'formularOsoby' },
   reg: { version: '1.5.0.0', main: 'REGZEC27_1_5.xsd', dependencies: ['baseTypes2.xsd'],
     namespace: 'http://schemas.cssz.cz/REGZEC/2027', root: 'REGZEC' },
+  reg2026: { version: '1.4.0.4', main: 'REGZEC25.xsd', dependencies: ['baseTypes2.xsd'],
+    namespace: 'http://schemas.cssz.cz/REGZEC/2025', root: 'REGZEC' },
 })
 const monthPattern = /^(2026|2027|2028)-(0[1-9]|1[0-2])$/
 const schemaLoads = new Map()
@@ -42,7 +44,7 @@ const formsOf = (doc, kind) => Array.from(doc.getElementsByTagNameNS('*', filing
 
 function monthlyMetadata(doc) {
   const kind = schemaFor(doc)
-  if (kind === 'reg') throw new Error('Vyberte soubor měsíčního hlášení.')
+  if (kind === 'reg' || kind === 'reg2026') throw new Error('Vyberte soubor měsíčního hlášení.')
   const header = descendant(doc, 'hlavicka')
   if (!header || header.namespaceURI !== filingSchemas[kind].namespace) throw new Error('Chybí hlavička měsíčního hlášení.')
   const month = textOf(descendant(header, 'rok')) + '-' + textOf(descendant(header, 'mesic')).padStart(2, '0')
@@ -70,7 +72,7 @@ async function loadFilingSchema(kind) {
 export async function validateFilingXml(source, { month, payer, registration = false } = {}) {
   const doc = readFilingXml(source)
   const kind = schemaFor(doc)
-  if (registration !== (kind === 'reg')) throw new Error('Typ souboru neodpovídá zvolené službě.')
+  if (registration !== (kind === 'reg' || kind === 'reg2026')) throw new Error('Typ souboru neodpovídá zvolené službě.')
   if (payer && !/^\d{10}$/.test(payer)) throw new Error('Zadejte desetimístný variabilní symbol ČSSZ.')
   const [{ validateXML }, [schema, ...preload]] = await Promise.all([
     import('./vendor/xmllint/index-browser.mjs'), loadFilingSchema(kind),
@@ -79,7 +81,8 @@ export async function validateFilingXml(source, { month, payer, registration = f
   if (!result.valid) throw new Error(result.errors.slice(0, 4)
     .map((item) => `Řádek ${item.loc?.lineNumber || '–'}: ${item.message}`).join(' '))
   if (registration) {
-    const registerRows = Array.from(doc.getElementsByTagNameNS(filingSchemas.reg.namespace, 'employee'))
+    const registerRows = Array.from(doc.getElementsByTagNameNS(filingSchemas[kind].namespace, 'employee'))
+    if (!registerRows.length) throw new Error('REGZEC neobsahuje žádnou registrační větu.')
     const sequence = registerRows.map((row) => Number(row.getAttribute('sqnr')))
     if (new Set(sequence).size !== sequence.length) throw new Error('REGZEC obsahuje duplicitní pořadová čísla vět.')
     if (payer && registerRows.some((row) => descendant(row, 'comp')?.getAttribute('vs') !== payer)) {

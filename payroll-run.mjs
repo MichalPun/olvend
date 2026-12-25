@@ -1,6 +1,6 @@
 import { contractsForPayrollMonth, employeesForPayrollMonth } from './payroll-2027.mjs?v=20261222-payroll-roster'
 import { januaryDryRun } from './payroll-dry-run-2027.mjs'
-import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=20261222-zpmv-export'
+import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=payroll-registration'
 
 const byId = (id) => document.getElementById(id)
 const period = byId('period')
