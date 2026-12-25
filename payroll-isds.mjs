@@ -1,19 +1,25 @@
 import { supabase } from './supabase.js'
 
-const api = 'https://olvend-mail-service.onrender.com/payroll/isds'
+const service = 'https://olvend-mail-service.onrender.com'
 const referenceKey = 'olvend-isds-reference'
 
-async function call(action, input = {}) {
+async function request(path, input) {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session) throw new Error('Přihlaste se do OLVENDU.')
-  const response = await fetch(`${api}/${action}`, {
+  const response = await fetch(service + path, {
     method: 'POST', headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   })
   const result = await response.json().catch(() => null)
-  if (response.status === 403) throw new Error('K této části datové schránky potřebujete oprávnění v OLVENDU.')
+  if (response.status === 403 && !result?.error) throw new Error('K této části datové schránky potřebujete oprávnění v OLVENDU.')
   if (!response.ok || !result) throw new Error(result?.error || 'Služba ISDS v OLVENDU zatím není dostupná.')
   return result
+}
+
+const call = (action, input = {}) => request('/payroll/isds/' + action, input)
+
+export function regzecOutbox(action, input) {
+  return request('/isds/outbox/regzec-' + action, input)
 }
 
 function openGateway(result) {

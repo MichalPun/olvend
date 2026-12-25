@@ -66,3 +66,11 @@ Adresáta vyhledává služba ISDS podle ID schránky. Formulář připraví bě
 Seznam odeslaných zpráv se načítá z ISDS. Příjem, vyhledání adresáta, sestavení zprávy a kontrola fungují i při vypnutém odesílání. Pro aktivaci odesílání se na schváleném nasazení nejprve použije `database/isds_outbox_submissions.sql` a na serveru se nastaví `OLVEND_ISDS_OUTBOX_ENABLED=true`. Účet ISDS musí mít oprávnění k odeslání. Server před akcí ověří firemní schránku a adresáta a zaznamená jedinečný pokus. Při nejasném výsledku se pokus sám neopakuje. Skutečné odeslání ověřujte ve složce Odeslané.
 
 [Provozní řád ISDS a technická příloha](https://datovka.gov.cz/info/cs/62.html) · [Odeslání zprávy v portálu](https://datovka.gov.cz/info/cs/help/4.11.text.html)
+
+### Přímé podání REGZEC
+
+V Registracích ČSSZ uložte návrh, ověřte XML a otevřete kontrolu přes **Připravit v datové schránce**. Kontrola ověří XML proti uloženému návrhu a zobrazí pevného příjemce e-Podání ČSSZ `5ffu6xk`. Při náhledu server nepoužívá transport do ISDS.
+
+Použije se stávající účet firemní schránky s oprávněním odesílat. Před nasazením aplikujte `database/isds_outbox_submissions.sql`. Ostré odesílání REGZEC se zapíná samostatně proměnnou `OLVEND_ISDS_REGZEC_ENABLED=true`. Pro ověření nanečisto tento přepínač ponechte vypnutý. Ke skutečnému odeslání je zároveň nutné potvrzení uživatele v náhledu. Evidence zaznamenává číslo zprávy nebo stav pokusu a brání druhému odeslání stejné přihlášky či odhlášky při potvrzeném nebo nejasném výsledku.
+
+[ČSSZ – identifikátory datových schránek](https://www.cssz.gov.cz/identifikatory-datovych-schranek-pro-podani-jmhz) · [ČSSZ – formáty REGZEC](https://www.cssz.gov.cz/pro-vyvojare-jmhz)
