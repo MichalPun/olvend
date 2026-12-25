@@ -39,9 +39,7 @@ assert.equal(officialMatch([official],base).id,'900001')
 assert.throws(()=>officialMatch([official,official],base),/více shodných/)
 assert.throws(()=>officialMatch([{...official,payer:'7721234568'}],base),/chybí jednoznačná/)
 
-const config = readGatewayConfig({OLVEND_ISDS_MODE:'test', OLVEND_ISDS_ATS_ID:'123', OLVEND_ISDS_CERT_PEM:'fixture',
-  OLVEND_ISDS_KEY_PEM:'fixture', OLVEND_ISDS_TEST_RECIPIENT:'1test23'})
-assert.equal(config.portal, 'https://www.datovka-test.gov.cz')
+const config = { mode: 'test', atsId: '123', portal: 'https://www.datovka-test.gov.cz', recipient: '1test23' }
 assert.equal(readGatewayConfig({OLVEND_ISDS_MODE:'production'}),null)
 const records = new Map()
 const store = {

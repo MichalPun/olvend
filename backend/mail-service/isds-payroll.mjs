@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto'
+import { createPrivateKey, randomInt, X509Certificate } from 'node:crypto'
 import { request } from 'node:https'
 
 const authNs = 'http://agw-as.cz/ats-ws/v1'
@@ -15,10 +15,22 @@ const getText = (message, name) => message.match(new RegExp(`<(?:[\\w.-]+:)?${na
 const attr = (source, name) => source.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`))?.[1]
 const wsError = (message, status = 400) => Object.assign(new Error(message), { status })
 
+export function validGatewayCertificate(cert, key, now = Date.now()) {
+  try {
+    const certificate = new X509Certificate(cert)
+    const purposes = certificate.keyUsage
+    return !certificate.ca && Date.parse(certificate.validFrom) <= now && now < Date.parse(certificate.validTo) &&
+      (!purposes?.length || purposes.includes('1.3.6.1.5.5.7.3.2') || purposes.includes('2.5.29.37.0')) &&
+      certificate.checkPrivateKey(createPrivateKey(key))
+  } catch {
+    return false
+  }
+}
+
 export function readGatewayConfig(env) {
   const mode = env.OLVEND_ISDS_MODE
   if (!['production', 'test'].includes(mode) || !/^\d+$/.test(env.OLVEND_ISDS_ATS_ID || '') ||
-    !env.OLVEND_ISDS_CERT_PEM || !env.OLVEND_ISDS_KEY_PEM) return null
+    !validGatewayCertificate(env.OLVEND_ISDS_CERT_PEM, env.OLVEND_ISDS_KEY_PEM)) return null
   const domain = mode === 'production' ? 'datovka.gov.cz' : 'datovka-test.gov.cz'
   const recipient = mode === 'production' ? csszRecipient : env.OLVEND_ISDS_TEST_RECIPIENT
   if (!target.test(recipient || '') || (mode === 'test' && recipient === csszRecipient)) return null

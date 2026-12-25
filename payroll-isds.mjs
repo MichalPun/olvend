@@ -43,7 +43,8 @@ export async function initializePayrollIsds(host) {
   const params = new URLSearchParams(location.search)
   const sessionId = params.get('sessionId')
   const reference = params.get('appToken')
-  if (sessionId || reference) history.replaceState(null, '', location.pathname)
+  const gatewayError = params.get('isds') === 'error'
+  if (sessionId || reference || gatewayError) history.replaceState(null, '', location.pathname)
   const status = host.querySelector('output')
   const entries = host.querySelector('ul')
   const test = host.querySelector('button')
@@ -59,7 +60,9 @@ export async function initializePayrollIsds(host) {
       : 'Po kontrole XML pokračujete na přihlášení a potvrzení v datové schránce.'
       : 'Odesílací brána ISDS zatím není propojená.'
     test.hidden = configuration.mode !== 'test'
-    if (sessionId && reference) {
+    if (gatewayError) {
+      status.textContent = 'Datová schránka nepotvrdila dokončení akce. Ověřte výsledek v historii podání.'
+    } else if (sessionId && reference) {
       if (sessionStorage.getItem(referenceKey) !== reference) throw new Error('Tento návrat nepatří k podání otevřenému v této kartě.')
       const result = await call('resume', { sessionId, reference })
       if (result.url) {
