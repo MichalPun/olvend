@@ -119,13 +119,14 @@ const checkClient = createMobileTestClient(checkSettings, async (url, options) =
   if (url.pathname === '/as/processLogin') {
     assert.equal(url.searchParams.get('uri'), checkEndpoint)
     assert.equal(url.searchParams.get('applicationName'), 'OLVEND – ověření datovky')
+    if (options.headers.Cookie) assert.equal(options.headers.Cookie, 'IPCZ-S-COOKIE=check-pending')
     return new Response(null, { status: 302, headers: {
-      'set-cookie': options.headers.Cookie ? 'IPCZ-X-COOKIE=check-session' : 'S-COOKIE=check-pending',
+      'set-cookie': options.headers.Cookie ? 'IPCZ-X-COOKIE=check-session' : 'IPCZ-S-COOKIE=check-pending',
     } })
   }
   assert.equal(options.headers.Authorization, undefined)
   if (url.pathname === '/as/mepWsStateUpdate2') {
-    assert.equal(options.headers.Cookie, 'S-COOKIE=check-pending')
+    assert.equal(options.headers.Cookie, 'IPCZ-S-COOKIE=check-pending')
     return Response.json({ status: 2 })
   }
   assert.equal(options.headers.Cookie, 'IPCZ-X-COOKIE=check-session')
