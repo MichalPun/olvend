@@ -43,9 +43,10 @@ async function pages(query) {
   }
 }
 
-function label(contract) {
+function label(contract, { includeStart = true } = {}) {
   const person = employeeById.get(contract.employee_id)
-  return `${person.surname} ${person.name} · ${registrationKind[contract.employment_kind]} · ${contract.job_title || 'bez pozice'} · ${dateLabel(contract.valid_from)}`
+  const title = `${person.surname} ${person.name} · ${registrationKind[contract.employment_kind]} · ${contract.job_title || 'bez pozice'}`
+  return includeStart ? `${title} · ${contract.valid_from ? dateLabel(contract.valid_from) : 'začátek neuveden'}` : title
 }
 
 function activeContext() {
@@ -344,6 +345,8 @@ function showRegzecReview(preview, input, { description, included = [], excluded
   $('regzec-review-recipient').textContent = preview.recipient ? `e-Podání ČSSZ · ${preview.recipient}` : ''
   $('regzec-review-filing').textContent = description
   $('regzec-review-batch').hidden = !isBatch
+  $('regzec-review-ready').hidden = included.length === 0
+  $('regzec-review-confirmation').hidden = included.length === 0
   $('regzec-review-skipped').hidden = excluded.length === 0
   for (const [id, rows] of [['regzec-review-included',included], ['regzec-review-excluded',excluded]]) {
     $(id).replaceChildren(...rows.map(text => Object.assign(document.createElement('li'), { textContent:text })))
@@ -373,7 +376,7 @@ async function prepareBatch(action) {
     const classified = await Promise.all(candidates.map(async ({ contract }) => {
       const input = { ...initialData(contract, action), reviewed:'yes' }
       const effective = action === 'start' ? input.eventDate : contract.valid_to
-      const name = `${label(contract)} · ${action === 'start' ? 'nástup' : 'skončení'} ${effective ? dateLabel(effective) : 'termín neuveden'}`
+      const name = `${label(contract, { includeStart:false })} · ${action === 'start' ? 'nástup' : 'skončení'} ${effective ? dateLabel(effective) : 'termín neuveden'}`
       try {
         const result = buildRegistration({ contract, action, input,
           employee:employeeById.get(contract.employee_id), profile:profileByEmployee.get(contract.employee_id) || {} })
