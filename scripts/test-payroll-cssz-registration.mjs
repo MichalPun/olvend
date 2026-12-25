@@ -73,6 +73,24 @@ assert.match(csszTasksForMonth('2027-01', [legacyEnd], [
 assert.equal(csszTasksForMonth('2027-01', [{ ...legacyEnd, valid_to:'2027-01-02' }], endDrafts)[0].label,'Ověřit odhlášku')
 assert.equal(csszTasksForMonth('2027-01', [legacyEnd], [{ contract_id:legacyEnd.id, action:'end' }])[0].label,'Ověřit odhlášku')
 
+const inactiveDraft = { ...contract, id:'inactive-draft', employee_id:'inactive', employment_kind:'dpp',
+  status:'draft', record_state:'draft', valid_from:null }
+const inactiveEnd = { ...pendingEnd, employee_id:'inactive' }
+const employeeStates = { employees:[{ id:'inactive', active:false }, { id:'employee', active:true }] }
+const draftsWithoutDates = [
+  inactiveDraft,
+  { ...inactiveDraft, id:'active-draft', employee_id:'employee' },
+  { ...inactiveDraft, id:'signed-draft', signed_on:'2026-12-15' },
+  { ...inactiveDraft, id:'dated-draft', valid_from:'2027-01-05' },
+  { ...inactiveDraft, id:'saved-draft' },
+  inactiveEnd,
+]
+const visibleTasks = csszTasksForMonth('2027-01', draftsWithoutDates,
+  [{ contract_id:'saved-draft', action:'start' }], employeeStates)
+assert.deepEqual(visibleTasks.map(task => [task.contract.id, task.action]), [
+  ['active-draft','start'], ['signed-draft','start'], ['saved-draft','start'], [inactiveEnd.id,'end'], ['dated-draft','start'],
+])
+
 const config = { mode: 'test', atsId: '123', portal: 'https://www.datovka-test.gov.cz', recipient: '1test23' }
 assert.equal(readGatewayConfig({OLVEND_ISDS_MODE:'production'}),null)
 const records = new Map()

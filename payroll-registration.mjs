@@ -1,7 +1,7 @@
 import { supabase } from './supabase.js'
 import { beginPayrollIsds, initializePayrollIsds } from './payroll-isds.mjs?v=datova-schranka'
 import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
-import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=cssz-end-confirmation'
+import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=cssz-inactive-drafts'
 import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs'
 
 const $ = id => document.getElementById(id)
@@ -202,10 +202,13 @@ function renderDraftReadiness() {
 
 function renderQueue() {
   const month = $('queue-month').value
+  const employees = [...employeeById.values()]
+  const registrationDrafts = [...drafts.values()].map(({ contract_id, action, fields }) =>
+    ({ contract_id, action, endConfirmation: fields.endConfirmation }))
   renderCsszTasks($('registration-queue'), {
-    month, tasks: csszTasksForMonth(month, contracts, [...drafts.values()].map(({ contract_id, action, fields }) =>
-      ({ contract_id, action, endConfirmation: fields.endConfirmation })), { includeCompleted: $('show-completed').checked }),
-    employees: [...employeeById.values()],
+    month,
+    tasks: csszTasksForMonth(month, contracts, registrationDrafts, { employees, includeCompleted: $('show-completed').checked }),
+    employees,
   })
 }
 
@@ -402,7 +405,7 @@ async function init() {
   if (!unwrap(await supabase.rpc('has_payroll_card_access'))) throw new Error('K registracím potřebujete přístup ke mzdovým kartám.')
   void initializePayrollIsds($('isds'))
   const [people, profiles, relations, saved] = await Promise.all([
-    pages(() => supabase.from('employees').select('id,name,surname').order('id')),
+    pages(() => supabase.from('employees').select('id,name,surname,active').order('id')),
     pages(() => supabase.from('payroll_employee_profiles').select(
       'employee_id,national_id,birth_date,birth_surname,place_of_birth,country_of_birth_code,gender,citizenship_code,tax_residency_code,street,city,postal_code,country_code,pension_recipient,health_insurer_code,data_verified_at,cssz_oic').order('employee_id')),
     pages(() => supabase.from('payroll_employment_contracts').select(

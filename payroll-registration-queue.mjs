@@ -23,7 +23,7 @@ export function endConfirmationLabel(confirmation) {
   return confirmation.source === 'registry' ? 'Skončení potvrzeno exportem ČSSZ.' : 'Odhlášeno mimo OLVEND podle potvrzení zaměstnavatele.'
 }
 
-export function csszTasksForMonth(month, contracts, drafts = [], { includeCompleted = false } = {}) {
+export function csszTasksForMonth(month, contracts, drafts = [], { employees = [], includeCompleted = false } = {}) {
   if (!monthPattern.test(month)) return []
   const from = month + '-01'
   const [year, value] = month.split('-').map(Number)
@@ -31,6 +31,7 @@ export function csszTasksForMonth(month, contracts, drafts = [], { includeComple
   const oldestEnd = addDays(from, -8)
   const latestStart = addDays(to, 8)
   const saved = new Map(drafts.map(draft => [`${draft.contract_id}:${draft.action}`, draft]))
+  const inactivePeople = new Set(employees.filter(person => person.active === false).map(person => person.id))
   const firstDates = new Map()
   for (const contract of contracts) {
     if (!contract.version_group_id || !datePattern.test(contract.valid_from)) continue
@@ -57,11 +58,14 @@ export function csszTasksForMonth(month, contracts, drafts = [], { includeComple
     const endsBeforeMonth = datePattern.test(end) && end < from
     if (contract.jmhz_employment_id || contract.status === 'ended' || endsBeforeMonth ||
       (datePattern.test(start) && start > latestStart)) continue
+    const savedStart = saved.has(contract.id + ':start')
+    if (inactivePeople.has(contract.employee_id) && contract.status === 'draft' &&
+      contract.record_state === 'draft' && !start && !end && !contract.signed_on && !savedStart) continue
     const newStart = datePattern.test(start) && start >= from && start >= '2027-01-01' && contract.valid_from === start
     const label = newStart ? startLabel : evidenceLabel
     const note = contract.record_state !== 'locked' ? 'Úvazek čeká na uzamčení na mzdové kartě.'
       : newStart ? 'Chybí ID zaměstnání z evidence ČSSZ.' : 'U tohoto vztahu chybí ID zaměstnání nebo doložený začátek.'
-    tasks.push({ contract, date: start, action: 'start', label, note, saved: saved.has(contract.id + ':start') })
+    tasks.push({ contract, date: start, action: 'start', label, note, saved: savedStart })
   }
   return tasks.sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.action.localeCompare(b.action))
 }
