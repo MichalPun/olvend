@@ -58,6 +58,21 @@ assert.deepEqual(monthlyTasks.map(task => [task.contract.id, task.action, task.l
 ])
 
 
+const legacyEnd = { ...end.contract, id:'external-end', record_state:'draft', status:'ended', jmhz_employment_id:null }
+const pendingEnd = { ...end.contract, id:'pending-end', status:'ended' }
+const externalConfirmation = { source:'employer', endDate:legacyEnd.valid_to }
+const endDrafts = [{ contract_id:legacyEnd.id, action:'end', endConfirmation:externalConfirmation }]
+assert.deepEqual(csszTasksForMonth('2027-01', [legacyEnd, pendingEnd], endDrafts).map(task => task.contract.id), ['pending-end'])
+const archivedEnds = csszTasksForMonth('2027-01', [legacyEnd, pendingEnd], endDrafts, { includeCompleted:true })
+assert.equal(archivedEnds[0].label,'Vyřízená odhláška')
+assert.match(archivedEnds[0].note, /potvrzení zaměstnavatele/)
+assert.equal(archivedEnds[1].label,'Ověřit odhlášku')
+assert.match(csszTasksForMonth('2027-01', [legacyEnd], [
+  { ...endDrafts[0], endConfirmation:{ ...externalConfirmation, source:'registry' } },
+], { includeCompleted:true })[0].note, /exportem ČSSZ/)
+assert.equal(csszTasksForMonth('2027-01', [{ ...legacyEnd, valid_to:'2027-01-02' }], endDrafts)[0].label,'Ověřit odhlášku')
+assert.equal(csszTasksForMonth('2027-01', [legacyEnd], [{ contract_id:legacyEnd.id, action:'end' }])[0].label,'Ověřit odhlášku')
+
 const config = { mode: 'test', atsId: '123', portal: 'https://www.datovka-test.gov.cz', recipient: '1test23' }
 assert.equal(readGatewayConfig({OLVEND_ISDS_MODE:'production'}),null)
 const records = new Map()
