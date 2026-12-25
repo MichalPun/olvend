@@ -25,10 +25,14 @@ export function readMobileCheckSettings(env) {
   return { username, code, sender, verifyOnly: true }
 }
 
-function cookie(response, name) {
+function cookie(response, ...names) {
   for (const header of response.headers.getSetCookie()) {
-    const first = header.split(';', 1)[0].trim()
-    if (first.startsWith(name + '=') && /^[^\s\x00-\x1f;,]+$/.test(first)) return first
+    const pair = header.split(';', 1)[0].trim()
+    const separator = pair.indexOf('=')
+    if (separator <= 0) continue
+    const name = pair.slice(0, separator)
+    const value = pair.slice(separator + 1)
+    if (names.includes(name) && /^[^\s\x00-\x1f;,]+$/.test(value)) return pair
   }
   throw failingResult('ISDS neposkytlo přihlašovací relaci.', 502)
 }
@@ -54,7 +58,10 @@ export function createMobileTestClient(settings, exchange = fetch) {
     const response = await call(login, { method: 'POST', headers })
     if (response.status === 401) throw failingResult('ISDS odmítlo přístupové údaje pro Mobilní klíč.', 422)
     if (response.status !== 302) throw failingResult('ISDS nepotvrdilo přihlášení Mobilním klíčem.', 502)
-    return cookie(response, pendingCookie ? 'IPCZ-X-COOKIE' : 'S-COOKIE')
+    // Production emits IPCZ-S-COOKIE. The protocol guide also names S-COOKIE.
+    return pendingCookie
+      ? cookie(response, 'IPCZ-X-COOKIE')
+      : cookie(response, 'IPCZ-S-COOKIE', 'S-COOKIE')
   }
 
   async function soap(url, session, content) {
