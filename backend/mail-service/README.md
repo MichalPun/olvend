@@ -21,6 +21,19 @@ Start Command: npm start
 
 The encryption key can be generated with `openssl rand -hex 32`.
 
+## Zkouška ISDS s Mobilním klíčem
+
+Pro první zkoušku použijte oficiální přihlášení Mobilním klíčem přes webové služby ISDS. Tento způsob používá komunikační kód a potvrzení na telefonu. Systémový certifikát a registrace Odesílací brány se pro Mobilní klíč nepoužívají.
+
+1. Použijte migraci `database/payroll_cssz_registration.sql` a zpřístupněte testovací schránku odesílatele a samostatnou testovací schránku příjemce.
+2. Na účtu odesílatele ve [veřejném testu ISDS](https://www.datovka-test.gov.cz/) aktivujte Mobilní klíč. V **Nastavení → Možnosti přihlášení → Přihlášení Mobilním klíčem → Přihlašování ostatních aplikací** vygenerujte přístupové údaje.
+3. Na serveru nastavte `OLVEND_ISDS_MOBILE_TEST_USERNAME`, `OLVEND_ISDS_MOBILE_TEST_CODE`, `OLVEND_ISDS_MOBILE_TEST_SENDER` a `OLVEND_ISDS_MOBILE_TEST_RECIPIENT`. Poslední dva údaje jsou ID testovacích schránek. Komunikační kód zadává správce přímo do chráněných proměnných serveru. Heslo do datové schránky se nepoužívá.
+4. Ve Mzdách otevřete Registrace ČSSZ a použijte **Přihlásit se Mobilním klíčem**. Po potvrzení v telefonu ověřte zobrazené ID příjemce a použijte **Odeslat zkušební zprávu**. V historii OLVENDU porovnejte číslo zprávy s číslem ve schránce testovacího příjemce.
+
+Tato zkouška používá pouze veřejný test ISDS a pevně dané fiktivní XML. K odeslání je nutné samostatné potvrzení v OLVENDU. Zdroj přístupu se ověřuje proti nastavené schránce odesílatele. Po pokusu o odeslání se relace odhlásí. Test `node scripts/test-payroll-isds-mobile.mjs` ověřuje postup proti simulovanému ISDS.
+
+[ISDS – přihlášení externích aplikací Mobilním klíčem](https://datovka.gov.cz/info/cs/help/15.3.text.html) · [Technická příloha provozního řádu ISDS](https://datovka.gov.cz/info/cs/62.html)
+
 ## Odesílací brána ISDS pro mzdy
 
 OLVEND předává ověřené XML ČSSZ do konceptu datové zprávy. Uživatel se přihlásí a potvrdí odeslání na portálu ISDS. OLVEND potom načte výsledek odeslání a evidenční číslo zprávy. Přijetí podání ČSSZ se ověřuje samostatně podle protokolu a exportu ze Seznamu zaměstnanců.

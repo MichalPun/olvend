@@ -5,6 +5,7 @@ import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
 import { simpleParser } from 'mailparser'
 import { stampInvoicePdf, stampedInvoiceFileName } from './finance-invoice-stamp.mjs'
+import { createMobileTestFlow, readMobileTestSettings } from './isds-mobile-test.mjs'
 import { createPayrollGateway, readGatewayConfig } from './isds-payroll.mjs'
 import { parseBapaOrderEmail } from './bapa-order-parser.mjs'
 
@@ -468,38 +469,40 @@ function isdsValue({ data, error }) {
   if (error) throw new Error('Záznam podání ISDS se nepodařilo uložit nebo načíst.')
   return data
 }
-const payrollGateway = createPayrollGateway({
-  config: encryptionKey ? readGatewayConfig(process.env) : null, encrypt, decrypt,
-  store: {
-    async history(employee) {
-      return isdsValue(await isdsStore.select('token,mode,state,concept_id,message_id,expires_at,created_at').eq('employee_id', employee)
-        .order('created_at', { ascending: false }).limit(25))
-    },
-    async create(entry) {
-      const now = new Date().toISOString()
-      isdsValue(await isdsStore.update({ state: 'failed', payload: null, callback_id: null })
-        .lt('expires_at', now).in('state', ['login', 'confirming']))
-      isdsValue(await isdsStore.update({ state: 'unconfirmed', callback_id: null })
-        .lt('expires_at', now).in('state', ['concept', 'sending']))
-      const { error } = await isdsStore.insert(entry)
-      if (error?.code === '23505') {
-        throw Object.assign(new Error('Už máte otevřené podání ISDS. Pokračujte z historie nebo dokončete přihlášení v otevřené kartě.'), { status: 409 })
-      }
-      isdsValue({ error })
-    },
-    async find(reference, employee) {
-      return isdsValue(await isdsStore.select('*').eq('token', reference).eq('employee_id', employee).maybeSingle())
-    },
-    async claim(entry, sessionId) {
-      const state = entry.state === 'login' ? 'confirming' : 'sending'
-      return isdsValue(await isdsStore.update({ state, callback_id: sessionId }).eq('token', entry.token)
-        .eq('state', entry.state).select('token').maybeSingle())
-    },
-    async finish(entry, values) {
-      return isdsValue(await isdsStore.update(values).eq('token', entry.token).select('token,mode,state,concept_id,message_id,expires_at').single())
-    },
+const payrollIsdsStore = {
+  async history(employee) {
+    return isdsValue(await isdsStore.select('token,mode,state,concept_id,message_id,expires_at,created_at,transport').eq('employee_id', employee)
+      .order('created_at', { ascending: false }).limit(25))
   },
+  async create(entry) {
+    const now = new Date().toISOString()
+    isdsValue(await isdsStore.update({ state: 'failed', payload: null, callback_id: null })
+      .lt('expires_at', now).in('state', ['login', 'confirming']))
+    isdsValue(await isdsStore.update({ state: 'unconfirmed', callback_id: null, payload: null })
+      .lt('expires_at', now).in('state', ['concept', 'sending']))
+    const { error } = await isdsStore.insert(entry)
+    if (error?.code === '23505') {
+      throw Object.assign(new Error('Už máte otevřené podání ISDS. Pokračujte z historie nebo dokončete přihlášení v otevřené kartě.'), { status: 409 })
+    }
+    isdsValue({ error })
+  },
+  async find(reference, employee) {
+    return isdsValue(await isdsStore.select('*').eq('token', reference).eq('employee_id', employee).maybeSingle())
+  },
+  async claim(entry, sessionId) {
+    const state = entry.state === 'login' ? 'confirming' : 'sending'
+    return isdsValue(await isdsStore.update({ state, callback_id: sessionId }).eq('token', entry.token)
+      .eq('state', entry.state).select('token').maybeSingle())
+  },
+  async finish(entry, values) {
+    return isdsValue(await isdsStore.update(values).eq('token', entry.token).select('token,mode,state,concept_id,message_id,expires_at').single())
+  },
+}
+const payrollGateway = createPayrollGateway({
+  config: encryptionKey ? readGatewayConfig(process.env) : null, encrypt, decrypt, store: payrollIsdsStore,
 })
+const mobileTestSettings = encryptionKey ? readMobileTestSettings(process.env) : null
+const payrollMobileTest = createMobileTestFlow({ settings: mobileTestSettings, encrypt, decrypt, store: payrollIsdsStore })
 
 async function routePayrollGateway(req, res, employee, action) {
   const requestOrigin = req.headers.origin
@@ -510,7 +513,9 @@ async function routePayrollGateway(req, res, employee, action) {
   })
   const { data, error } = await access.rpc('has_payroll_card_access')
   if (error || !data) return send(req, res, 403, { error: 'K podání potřebujete mzdovou roli.' })
-  const result = await payrollGateway({ employee: employee.id, action, input: await body(req) })
+  const context = { employee: employee.id, action, input: await body(req) }
+  const result = action.startsWith('mobile-') ? await payrollMobileTest(context) : await payrollGateway(context)
+  if (action === 'status') result.mobileTestAvailable = Boolean(mobileTestSettings)
   res.writeHead(200, { ...cors(req), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' })
   res.end(JSON.stringify(result))
 }
@@ -524,7 +529,7 @@ async function route(req, res) {
   }
   if (req.method === 'GET' && url.pathname === '/finance/invoice-stamped') return stampedInvoice(req, res, url)
   const employee = await currentEmployee(req)
-  const gateway = /^\/payroll\/isds\/(status|history|begin|resume)$/.exec(url.pathname)
+  const gateway = /^\/payroll\/isds\/(status|history|begin|resume|mobile-begin|mobile-status|mobile-send)$/.exec(url.pathname)
   if (req.method === 'POST' && gateway) return routePayrollGateway(req, res, employee, gateway[1])
 
   if (url.pathname.startsWith('/finance/')) requireFinanceManager(employee)

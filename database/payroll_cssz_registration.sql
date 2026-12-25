@@ -33,6 +33,10 @@ create table if not exists public.payroll_isds_submissions (
   payload text
 );
 
+alter table public.payroll_isds_submissions
+  add column if not exists transport text not null default 'gateway'
+  check (transport in ('gateway', 'mobile-test'));
+
 alter table public.payroll_isds_submissions enable row level security;
 revoke all on public.payroll_isds_submissions from public, anon, authenticated;
 grant select, insert, update on public.payroll_isds_submissions to service_role;

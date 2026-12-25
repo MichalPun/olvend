@@ -50,7 +50,9 @@ export function confirmationSoap(sessionId) {
   return `<authConfirmationRequest xmlns="${authNs}">${node('sessionId', sessionId)}</authConfirmationRequest>`
 }
 
-export function conceptSoap({ recipient, subject, reference, fileName, xml }) {
+export function payrollMessageXml({ recipient, subject, reference, fileName, xml }, concept = true) {
+  const operation = concept ? 'SetConcept' : 'CreateMessage'
+  const namespace = concept ? conceptNs : 'http://isds.czechpoint.cz/v20'
   const envelope = [
     node('dmSenderOrgUnit'), node('dmSenderOrgUnitNum'), node('dbIDRecipient', recipient),
     node('dmRecipientOrgUnit'), node('dmRecipientOrgUnitNum'), node('dmToHands'), node('dmAnnotation', subject),
@@ -58,9 +60,9 @@ export function conceptSoap({ recipient, subject, reference, fileName, xml }) {
     node('dmLegalTitleLaw'), node('dmLegalTitleYear'), node('dmLegalTitleSect'), node('dmLegalTitlePar'), node('dmLegalTitlePoint'),
     node('dmPersonalDelivery', false), node('dmAllowSubstDelivery', true),
   ].join('')
-  return `<SetConcept xmlns="${conceptNs}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dmEnvelope>${envelope}</dmEnvelope>` +
+  return `<${operation} xmlns="${namespace}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dmEnvelope>${envelope}</dmEnvelope>` +
     `<dmFiles><dmFile dmMimeType="application/xml" dmFileMetaType="main" dmFileDescr="${escapeXml(fileName)}">` +
-    `<dmEncodedContent>${Buffer.from(xml, 'utf8').toString('base64')}</dmEncodedContent></dmFile></dmFiles></SetConcept>`
+    `<dmEncodedContent>${Buffer.from(xml, 'utf8').toString('base64')}</dmEncodedContent></dmFile></dmFiles></${operation}>`
 }
 
 export function confirmationResult(response, token) {
@@ -120,8 +122,8 @@ function soap(config, endpoint, content, action = '', password) {
 
 export function createPayrollGateway({ store, encrypt, decrypt, config, exchange = soap }) {
   const view = entry => ({
-    state: entry.state, messageId: entry.message_id, reference: entry.token, mode: entry.mode, createdAt: entry.created_at,
-    ...(['login', 'concept'].includes(entry.state) && config?.mode === entry.mode && Date.parse(entry.expires_at) > Date.now()
+    state: entry.state, messageId: entry.message_id, reference: entry.token, mode: entry.mode, createdAt: entry.created_at, expiresAt: entry.expires_at, transport: entry.transport,
+    ...(['login', 'concept'].includes(entry.state) && entry.transport !== 'mobile-test' && config?.mode === entry.mode && Date.parse(entry.expires_at) > Date.now()
       ? { url: gatewayUrl(config, entry.token, entry.concept_id) } : {}),
   })
   return async ({ employee, action, input }) => {
@@ -142,7 +144,7 @@ export function createPayrollGateway({ store, encrypt, decrypt, config, exchange
       throw wsError('Návratový odkaz ISDS je neplatný.')
     }
     const entry = await store.find(reference, employee)
-    if (!entry || entry.mode !== config.mode) throw wsError('Podání nebylo nalezeno.', 404)
+    if (!entry || entry.transport === 'mobile-test' || entry.mode !== config.mode) throw wsError('Podání nebylo nalezeno.', 404)
     if (['sent', 'declined', 'failed', 'unconfirmed'].includes(entry.state)) return view(entry)
     if (Date.parse(entry.expires_at) <= Date.now()) throw wsError('Platnost otevřeného podání vypršela.', 422)
     if (entry.state === 'concept' && entry.callback_id === sessionId) return view(entry)
@@ -158,7 +160,7 @@ export function createPayrollGateway({ store, encrypt, decrypt, config, exchange
           throw wsError('ISDS nevrátilo oprávnění k založení konceptu.', 422)
         }
         const file = JSON.parse(decrypt(entry.payload))
-        const response = await exchange(config, 'konceptEndpoint', conceptSoap({
+        const response = await exchange(config, 'konceptEndpoint', payrollMessageXml({
           ...file, recipient: config.recipient, reference: `OLVEND-${reference}`,
         }), 'SetConcept', attributes.timeLimitedId)
         const concept = getText(response, 'dmID')

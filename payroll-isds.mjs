@@ -47,7 +47,82 @@ export async function initializePayrollIsds(host) {
   if (sessionId || reference || gatewayError) history.replaceState(null, '', location.pathname)
   const status = host.querySelector('output')
   const entries = host.querySelector('ul')
-  const test = host.querySelector('button')
+  const test = host.querySelector('[data-isds-test]')
+  const mobile = host.querySelector('[data-isds-mobile]')
+  const mobileSend = host.querySelector('[data-isds-mobile-send]')
+  let mobileReference
+
+  async function followMobile(reference) {
+    mobile.disabled = true
+    mobileSend.hidden = true
+    try {
+      mobileReference = reference || (await call('mobile-begin')).reference
+      status.textContent = 'Na telefonu potvrďte přihlášení OLVEND – test mezd.'
+      const deadline = Date.now() + 240000
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        const result = await call('mobile-status', { reference: mobileReference })
+        if (result.state === 'ready') {
+          status.textContent = `Přihlášení potvrzeno. Zkušební zpráva půjde do testovací schránky ${result.recipient}.`
+          mobileSend.hidden = false
+          return
+        }
+        if (['declined', 'failed'].includes(result.state)) {
+          status.textContent = 'Přihlášení nebylo potvrzeno. Zkušební zpráva nebyla odeslána.'
+          return
+        }
+      }
+      status.textContent = 'Čas pro potvrzení přihlášení vypršel.'
+    } catch (error) {
+      status.textContent = error.message
+    } finally { mobile.disabled = !mobileSend.hidden }
+  }
+  mobile.onclick = () => followMobile()
+
+  mobileSend.onclick = async () => {
+    if (!mobileReference) return
+    mobile.disabled = mobileSend.disabled = true
+    try {
+      const result = await call('mobile-send', { reference: mobileReference })
+      status.textContent = result.messageId ? `Zkušební zpráva odeslána, ID ${result.messageId}.`
+        : 'Výsledek zkoušky není potvrzený. Ověřte zprávu v testovací datové schránce.'
+      await renderHistory()
+    } catch (error) { status.textContent = error.message }
+    finally {
+      mobile.disabled = mobileSend.disabled = false
+      mobileSend.hidden = true
+    }
+  }
+
+  async function renderHistory() {
+    const records = await call('history')
+    const timestamp = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })
+    entries.replaceChildren(...records.map(record => {
+      const item = document.createElement('li')
+      const state = record.transport === 'mobile-test' && record.state === 'concept'
+        ? 'Přihlášeno Mobilním klíčem' : states[record.state] || 'Neznámý stav'
+      item.textContent = (record.createdAt ? timestamp.format(new Date(record.createdAt)) + ' · ' : '') +
+        (record.mode === 'test' ? 'Test · ' : '') + state +
+        (record.messageId ? ` · datová zpráva ${record.messageId}` : '')
+      if (record.url) {
+        const resume = document.createElement('button')
+        resume.type = 'button'
+        resume.className = 'switch'
+        resume.textContent = record.state === 'login' ? 'Pokračovat k přihlášení' : 'Otevřít koncept'
+        resume.onclick = () => openGateway(record)
+        item.append(' ', resume)
+      } else if (!mobile.hidden && record.transport === 'mobile-test' && ['login', 'concept'].includes(record.state)
+          && Date.parse(record.expiresAt) > Date.now()) {
+        const resume = document.createElement('button')
+        resume.type = 'button'
+        resume.className = 'switch'
+        resume.textContent = 'Pokračovat ve zkoušce'
+        resume.onclick = () => { if (!mobile.disabled) void followMobile(record.reference) }
+        item.append(' ', resume)
+      }
+      return item
+    }))
+  }
   test.onclick = async () => {
     test.disabled = true
     try { openGateway(await call('begin')) } catch (error) { status.textContent = error.message }
@@ -55,11 +130,14 @@ export async function initializePayrollIsds(host) {
   }
   try {
     const configuration = await call('status')
-    status.textContent = configuration.available ? configuration.mode === 'test'
+    status.textContent = configuration.mobileTestAvailable
+      ? 'Mobilní klíč je připravený pro zkušební zprávy bez mzdových údajů.'
+      : configuration.available ? configuration.mode === 'test'
       ? 'Testovací brána posílá pouze zkušební XML bez mzdových údajů.'
       : 'Po kontrole XML pokračujete na přihlášení a potvrzení v datové schránce.'
       : 'Odesílací brána ISDS zatím není propojená.'
     test.hidden = configuration.mode !== 'test'
+    mobile.hidden = !configuration.mobileTestAvailable
     if (gatewayError) {
       status.textContent = 'Datová schránka nepotvrdila dokončení akce. Ověřte výsledek v historii podání.'
     } else if (sessionId && reference) {
@@ -72,22 +150,6 @@ export async function initializePayrollIsds(host) {
       sessionStorage.removeItem(referenceKey)
       status.textContent = states[result.state] + (result.messageId ? ` · zpráva č. ${result.messageId}` : '')
     }
-    const records = await call('history')
-    const timestamp = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })
-    entries.replaceChildren(...records.map(record => {
-      const item = document.createElement('li')
-      item.textContent = (record.createdAt ? timestamp.format(new Date(record.createdAt)) + ' · ' : '') +
-        (record.mode === 'test' ? 'Test · ' : '') + (states[record.state] || 'Neznámý stav') +
-        (record.messageId ? ` · datová zpráva ${record.messageId}` : '')
-      if (record.url) {
-        const resume = document.createElement('button')
-        resume.type = 'button'
-        resume.className = 'switch'
-        resume.textContent = record.state === 'login' ? 'Pokračovat k přihlášení' : 'Otevřít koncept'
-        resume.onclick = () => openGateway(record)
-        item.append(' ', resume)
-      }
-      return item
-    }))
+    await renderHistory()
   } catch (error) { status.textContent = error.message }
 }
