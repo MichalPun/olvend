@@ -59,3 +59,11 @@ Automatizovaný test `node scripts/test-payroll-isds-mtls.mjs` ověřuje skuteč
 Neznámý výsledek odeslání zkontrolujte ve složce Odeslané zprávy ISDS před dalším pokusem. Při registraci v ISDS zvolte firemní schránku OLMIKA.
 
 [Dokumentace Odesílací brány](https://datovka.gov.cz/info/cs/62.html) · [Podání týkající se evidence zaměstnanců](https://www.cssz.gov.cz/evidence-zamestnancu-prihlaseni-zmena-odhlaseni-)
+
+## Přijaté datové zprávy
+
+Pro schránku nastavte chráněné proměnné `OLVEND_ISDS_INBOX_USERNAME`, `OLVEND_ISDS_INBOX_PASSWORD` a `OLVEND_ISDS_INBOX_SENDER` s ID firemní schránky. Použijte pověřený účet s oprávněním k seznamu a čtení přijatých zpráv. Server ověřuje správné ID schránky přes službu pro údaje o přihlášení a používá TLS s Basic autentizací na oficiálním rozhraní ISDS.
+
+Sekce Přijaté zprávy je přístupná správcům OLVENDU. Seznam se načte výslovnou akcí uživatele. Toto volání vyvolává doručení zpráv podle § 17 odst. 3 zákona č. 300/2008 Sb. Detail nabízí přílohy běžných zpráv, originál ZFO a doručenku ZFO. Velkoobjemové zprávy se v přehledu zobrazí s odkazem na portál ISDS. Obsah přijatých zpráv se zpřístupňuje v prohlížeči pro aktuální práci uživatele.
+
+[Podporované způsoby přihlášení k webovým službám](https://datovka.gov.cz/info/cs/2066.html) · [Provozní řád ISDS a technická příloha](https://datovka.gov.cz/info/cs/62.html)
