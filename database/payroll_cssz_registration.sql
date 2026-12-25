@@ -12,6 +12,11 @@ create table if not exists public.payroll_cssz_registration_drafts (
 );
 
 alter table public.payroll_cssz_registration_drafts enable row level security;
+drop policy if exists security_active_employee_gate on public.payroll_cssz_registration_drafts;
+create policy security_active_employee_gate on public.payroll_cssz_registration_drafts
+  as restrictive for all to authenticated
+  using ((select public.security_active_employee()))
+  with check ((select public.security_active_employee()));
 revoke all on public.payroll_cssz_registration_drafts from public, anon, authenticated;
 grant select, insert, update on public.payroll_cssz_registration_drafts to authenticated;
 drop policy if exists payroll_manage_cssz_drafts on public.payroll_cssz_registration_drafts;
@@ -53,6 +58,11 @@ alter table public.payroll_isds_submissions
   );
 
 alter table public.payroll_isds_submissions enable row level security;
+drop policy if exists security_active_employee_gate on public.payroll_isds_submissions;
+create policy security_active_employee_gate on public.payroll_isds_submissions
+  as restrictive for all to authenticated
+  using ((select public.security_active_employee()))
+  with check ((select public.security_active_employee()));
 revoke all on public.payroll_isds_submissions from public, anon, authenticated;
 grant select, insert, update on public.payroll_isds_submissions to service_role;
 create index if not exists payroll_isds_by_employee on public.payroll_isds_submissions(employee_id, created_at desc);
