@@ -26,6 +26,8 @@ let registry = []
 let prepared
 let pendingMatch
 let revision = 0
+let registrationTasks = []
+let batchBusy = false
 
 function unwrap(result) {
   if (result.error) throw new Error(result.error.message)
@@ -205,11 +207,8 @@ function renderQueue() {
   const employees = [...employeeById.values()]
   const registrationDrafts = [...drafts.values()].map(({ contract_id, action, fields }) =>
     ({ contract_id, action, endConfirmation: fields.endConfirmation }))
-  renderCsszTasks($('registration-queue'), {
-    month,
-    tasks: csszTasksForMonth(month, contracts, registrationDrafts, { employees, includeCompleted: $('show-completed').checked }),
-    employees,
-  })
+  registrationTasks = csszTasksForMonth(month, contracts, registrationDrafts, { employees, includeCompleted: $('show-completed').checked })
+  renderCsszTasks($('registration-queue'), { month, tasks:registrationTasks, employees })
 }
 
 $('queue-month').addEventListener('change', renderQueue)
@@ -335,6 +334,88 @@ const regzecStatus = $('regzec-review-status')
 const regzecSend = $('regzec-review-send')
 const regzecClose = $('regzec-review-close')
 let regzecReview
+let regzecReady = false
+const batchConfirmation = $('regzec-review-confirmed')
+
+function showRegzecReview(preview, input, { description, included = [], excluded = [] }) {
+  const isBatch = Array.isArray(input.filings)
+  regzecReview = input
+  regzecReady = preview.sendingEnabled
+  $('regzec-review-recipient').textContent = preview.recipient ? `e-Podání ČSSZ · ${preview.recipient}` : ''
+  $('regzec-review-filing').textContent = description
+  $('regzec-review-batch').hidden = !isBatch
+  $('regzec-review-skipped').hidden = excluded.length === 0
+  for (const [id, rows] of [['regzec-review-included',included], ['regzec-review-excluded',excluded]]) {
+    $(id).replaceChildren(...rows.map(text => Object.assign(document.createElement('li'), { textContent:text })))
+  }
+  batchConfirmation.checked = false
+  batchConfirmation.disabled = !regzecReady
+  regzecStatus.textContent = preview.state === 'sent' ? `Zpráva už byla podána do ISDS. ID ${preview.messageId}.`
+    : preview.state === 'sending' ? 'Předchozí pokus nemá potvrzený výsledek. Zkontrolujte složku Odeslané v ISDS.'
+    : isBatch && !included.length ? 'K přípravě dávky teď není dostupný žádný úvazek.'
+    : regzecReady ? 'Podání je připravené. Zpráva se odešle až po potvrzení.'
+    : 'Kontrola nanečisto prošla. Ostré odesílání REGZEC je vypnuté.'
+  regzecSend.disabled = !regzecReady || isBatch
+  regzecDialog.showModal()
+}
+
+batchConfirmation.onchange = () => { regzecSend.disabled = !regzecReady || !batchConfirmation.checked }
+
+async function prepareBatch(action) {
+  if (batchBusy) return
+  const month = $('queue-month').value
+  const candidates = registrationTasks.filter(task => task.action === action && task.saved &&
+    task.contract.record_state === 'locked')
+  const status = $('regzec-batch-status')
+  batchBusy = true
+  status.textContent = 'Kontroluji uložené návrhy pro hromadné podání…'
+  try {
+    const classified = await Promise.all(candidates.map(async ({ contract }) => {
+      const input = { ...initialData(contract, action), reviewed:'yes' }
+      const effective = action === 'start' ? input.eventDate : contract.valid_to
+      const name = `${label(contract)} · ${action === 'start' ? 'nástup' : 'skončení'} ${effective ? dateLabel(effective) : 'termín neuveden'}`
+      try {
+        const result = buildRegistration({ contract, action, input,
+          employee:employeeById.get(contract.employee_id), profile:profileByEmployee.get(contract.employee_id) || {} })
+        if (result.missing.length) {
+          const firstDay = new Date(Date.parse(effective) - 8 * 86_400_000)
+          const issue = result.missing.map(message => {
+            if (action === 'start' && message.startsWith('XML lze vytvořit') && firstDay.getTime() > Date.parse(today())) {
+              return `K podání od ${dateLabel(firstDay.toISOString().slice(0, 10))}`
+            }
+            if (action === 'end' && effective > today() && message.startsWith('odhlášku lze vytvořit')) {
+              return `K podání po skončení dne ${dateLabel(effective)}`
+            }
+            return message
+          })
+          return { name, issue:issue.join('. ') }
+        }
+        await validateFilingXml(result.xml, { payer:input.payer, registration:true })
+        return { name, filing:{ contractId:contract.id, fileName:result.name, xml:result.xml } }
+      } catch (error) {
+        return { name, issue:error.message }
+      }
+    }))
+    const filings = classified.flatMap(item => item.filing ? [item.filing] : [])
+    const preview = filings.length ? await regzecOutbox('preview', { action, filings })
+      : { included:[], excluded:[], files:[], sendingEnabled:false }
+    if ($('queue-month').value !== month || regzecDialog.open) return
+    const picked = new Set(preview.included)
+    const statuses = new Map(preview.excluded.map(item => [item.contractId, item.state === 'sent'
+      ? `Zpráva už byla podána do ISDS. ID ${item.messageId}.` : 'Předchozí odeslání zatím není potvrzené.']))
+    const included = classified.filter(item => picked.has(item.filing?.contractId)).map(item => item.name)
+    const excluded = classified.filter(item => !picked.has(item.filing?.contractId))
+      .map(item => `${item.name} · ${item.issue || statuses.get(item.filing.contractId)}`)
+    showRegzecReview(preview, { action, filings:filings.filter(filing => picked.has(filing.contractId)) },
+      { description:preview.files.join(' · '), included, excluded })
+    status.textContent = ''
+  } catch (error) {
+    status.textContent = error.message
+  } finally { batchBusy = false }
+}
+
+$('regzec-batch-start').onclick = () => prepareBatch('start')
+$('regzec-batch-end').onclick = () => prepareBatch('end')
 
 $('databox').onclick = async () => {
   if (!prepared) return
@@ -345,26 +426,19 @@ $('databox').onclick = async () => {
   try {
     const preview = await regzecOutbox('preview', input)
     if (revision !== version) return
-    regzecReview = input
-    $('regzec-review-recipient').textContent = `e-Podání ČSSZ · ${preview.recipient}`
-    $('regzec-review-filing').textContent = `${label(contract)} · ${preview.fileName}`
-    regzecStatus.textContent = preview.state === 'sent' ? `Zpráva už byla podána do ISDS. ID ${preview.messageId}.`
-      : preview.state === 'sending' ? 'Předchozí pokus nemá potvrzený výsledek. Zkontrolujte složku Odeslané v ISDS.'
-      : preview.sendingEnabled ? 'Podání je připravené. Zpráva se odešle až po potvrzení.'
-      : 'Kontrola nanečisto prošla. Ostré odesílání REGZEC je vypnuté.'
-    regzecSend.disabled = !preview.sendingEnabled
-    regzecDialog.showModal()
+    if (!regzecDialog.open) showRegzecReview(preview, input, { description:`${label(contract)} · ${preview.fileName}` })
   } catch (error) {
     if (revision === version) $('result').textContent = error.message
   } finally { $('databox').disabled = false }
 }
 
 regzecClose.onclick = () => regzecDialog.close()
-regzecDialog.onclose = () => { regzecReview = null }
+regzecDialog.onclose = () => { regzecReview = null; regzecReady = false }
 regzecDialog.oncancel = event => { if (regzecClose.disabled) event.preventDefault() }
 regzecSend.onclick = async () => {
   if (regzecSend.disabled || !regzecReview) return
   regzecSend.disabled = regzecClose.disabled = true
+  batchConfirmation.disabled = true
   regzecStatus.textContent = 'Odesílám do ISDS…'
   try {
     const result = await regzecOutbox('send', { ...regzecReview, confirmed:true, requestId:crypto.randomUUID() })

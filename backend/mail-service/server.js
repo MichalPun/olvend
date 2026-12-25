@@ -520,14 +520,21 @@ const outboxStore = {
     return isdsValue(await admin.from('isds_outbox_submissions').select('fingerprint,state,message_id')
       .eq('id', intent.id).eq('employee_id', intent.employee_id).maybeSingle())
   },
-  async reserve(intent) {
-    const result = await admin.from('isds_outbox_submissions')
-      .upsert(intent, { onConflict: 'id', ignoreDuplicates: true }).select('id').maybeSingle()
+  async reserve(intent, filingKeys) {
+    const result = filingKeys
+      ? await admin.rpc('reserve_isds_regzec_batch', {
+        p_id: intent.id, p_employee_id: intent.employee_id, p_fingerprint: intent.fingerprint, p_filing_keys: filingKeys,
+      })
+      : await admin.from('isds_outbox_submissions')
+        .upsert(intent, { onConflict: 'id', ignoreDuplicates: true }).select('id').maybeSingle()
     return result.error?.code === '23505' ? null : isdsValue(result)
   },
-  async finish(intent, values) {
-    return isdsValue(await admin.from('isds_outbox_submissions').update(values)
-      .eq('id', intent.id).eq('employee_id', intent.employee_id).eq('state', 'sending').select('id').single())
+  async finish(intent, values, filingKeys) {
+    const update = admin.from('isds_outbox_submissions').update(values)
+      .eq('employee_id', intent.employee_id).eq('state', 'sending')
+    if (!filingKeys) return isdsValue(await update.eq('id', intent.id).select('id').single())
+    const rows = isdsValue(await update.or(`id.eq.${intent.id},parent_submission_id.eq.${intent.id}`).select('id'))
+    if (rows.length !== filingKeys.length + 1) throw new Error('Záznam hromadného podání ISDS není úplný.')
   },
 }
 const isdsOutbox = createOutboxFlow({ client: isdsClient, enabled: outboxEnabled, store: outboxStore })

@@ -79,7 +79,7 @@ const unknownDelivery = () => error(
 )
 
 export function createOutboxFlow({ client, enabled, store }) {
-  return async ({ employee, action, input, filingKey }) => {
+  return async ({ employee, action, input, filingKey, filingKeys }) => {
     if (!client) throw error('Účet ISDS zatím není nastavený.', 503)
     if (action === 'recipient') {
       const id = readId(input.recipient)
@@ -107,19 +107,19 @@ export function createOutboxFlow({ client, enabled, store }) {
     if (recipient.options !== 'DZ' && input.acceptPaid !== true) {
       throw error('Potvrďte případný poplatek za poštovní datovou zprávu.')
     }
-    if (!await store.reserve(intent)) throw unknownDelivery()
+    if (!await store.reserve(intent, filingKeys)) throw unknownDelivery()
 
     let id
     try {
       id = await client.createMessage(message.body)
     } catch (cause) {
       if (cause.isdsCode) {
-        await store.finish(intent, { state: 'rejected' })
+        await store.finish(intent, { state: 'rejected' }, filingKeys)
         throw error(`ISDS zprávu odmítlo (kód ${cause.isdsCode}).`, 422)
       }
       throw unknownDelivery()
     }
-    try { await store.finish(intent, { state: 'sent', message_id: id }) } catch { throw unknownDelivery() }
+    try { await store.finish(intent, { state: 'sent', message_id: id }, filingKeys) } catch { throw unknownDelivery() }
     return { messageId: id }
   }
 }
