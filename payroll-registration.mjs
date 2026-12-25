@@ -1,5 +1,5 @@
 import { supabase } from './supabase.js'
-import { beginPayrollIsds, initializePayrollIsds } from './payroll-isds.mjs?v=datova-schranka'
+import { regzecOutbox, initializePayrollIsds } from './payroll-isds.mjs?v=regzec-direct-outbox'
 import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
 import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=cssz-inactive-drafts'
 import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs'
@@ -330,13 +330,48 @@ $('download').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
+const regzecDialog = $('regzec-review')
+const regzecStatus = $('regzec-review-status')
+const regzecSend = $('regzec-review-send')
+const regzecClose = $('regzec-review-close')
+let regzecReview
+
 $('databox').onclick = async () => {
   if (!prepared) return
   const version = revision
+  const { contract, action } = activeContext()
+  const input = { contractId: contract.id, action, fileName: prepared.name, xml: prepared.xml }
   $('databox').disabled = true
-  try { await beginPayrollIsds(prepared) } catch (error) {
+  try {
+    const preview = await regzecOutbox('preview', input)
+    if (revision !== version) return
+    regzecReview = input
+    $('regzec-review-recipient').textContent = `e-Podání ČSSZ · ${preview.recipient}`
+    $('regzec-review-filing').textContent = `${label(contract)} · ${preview.fileName}`
+    regzecStatus.textContent = preview.state === 'sent' ? `Zpráva už byla podána do ISDS. ID ${preview.messageId}.`
+      : preview.state === 'sending' ? 'Předchozí pokus nemá potvrzený výsledek. Zkontrolujte složku Odeslané v ISDS.'
+      : preview.sendingEnabled ? 'Podání je připravené. Zpráva se odešle až po potvrzení.'
+      : 'Kontrola nanečisto prošla. Ostré odesílání REGZEC je vypnuté.'
+    regzecSend.disabled = !preview.sendingEnabled
+    regzecDialog.showModal()
+  } catch (error) {
     if (revision === version) $('result').textContent = error.message
   } finally { $('databox').disabled = false }
+}
+
+regzecClose.onclick = () => regzecDialog.close()
+regzecDialog.onclose = () => { regzecReview = null }
+regzecDialog.oncancel = event => { if (regzecClose.disabled) event.preventDefault() }
+regzecSend.onclick = async () => {
+  if (regzecSend.disabled || !regzecReview) return
+  regzecSend.disabled = regzecClose.disabled = true
+  regzecStatus.textContent = 'Odesílám do ISDS…'
+  try {
+    const result = await regzecOutbox('send', { ...regzecReview, confirmed:true, requestId:crypto.randomUUID() })
+    regzecStatus.textContent = `Podáno do ISDS. ID zprávy ${result.messageId}. Výsledek zpracování ověřte v protokolu ČSSZ.`
+  } catch (error) {
+    regzecStatus.textContent = `${error.message} Před dalším pokusem ověřte stav ve složce Odeslané.`
+  } finally { regzecClose.disabled = false }
 }
 
 $('registry').onchange = async () => {

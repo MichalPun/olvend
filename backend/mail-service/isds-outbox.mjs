@@ -79,7 +79,7 @@ const unknownDelivery = () => error(
 )
 
 export function createOutboxFlow({ client, enabled, store }) {
-  return async ({ employee, action, input }) => {
+  return async ({ employee, action, input, filingKey }) => {
     if (!client) throw error('Účet ISDS zatím není nastavený.', 503)
     if (action === 'recipient') {
       const id = readId(input.recipient)
@@ -91,6 +91,7 @@ export function createOutboxFlow({ client, enabled, store }) {
 
     const message = compose(input)
     const intent = { id: input.requestId, employee_id: employee, recipient: message.recipient,
+      ...(filingKey ? { filing_key: filingKey } : {}),
       fingerprint: createHash('sha256').update(message.body).digest('hex') }
     const previous = await store.find(intent)
     if (previous) {

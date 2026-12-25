@@ -9,6 +9,7 @@ import { createMobileTestFlow, readMobileCheckSettings, readMobileTestSettings }
 import { createPayrollGateway, readGatewayConfig } from './isds-payroll.mjs'
 import { createInboxClient, createInboxFlow, readInboxSettings } from './isds-inbox.mjs'
 import { createOutboxFlow, outboxFileExtensions } from './isds-outbox.mjs'
+import { createRegzecOutbox } from './isds-regzec.mjs'
 import { parseBapaOrderEmail } from './bapa-order-parser.mjs'
 
 const PORT = Number(process.env.PORT || 10000)
@@ -513,20 +514,45 @@ const inboxSettings = readInboxSettings(process.env)
 const isdsClient = inboxSettings && createInboxClient(inboxSettings)
 const isdsInbox = createInboxFlow(isdsClient)
 const outboxEnabled = process.env.OLVEND_ISDS_OUTBOX_ENABLED === 'true'
-const isdsOutbox = createOutboxFlow({
-  client: isdsClient, enabled: outboxEnabled,
+const directRegzecEnabled = Boolean(isdsClient) && process.env.OLVEND_ISDS_REGZEC_ENABLED === 'true'
+const outboxStore = {
+  async find(intent) {
+    return isdsValue(await admin.from('isds_outbox_submissions').select('fingerprint,state,message_id')
+      .eq('id', intent.id).eq('employee_id', intent.employee_id).maybeSingle())
+  },
+  async reserve(intent) {
+    const result = await admin.from('isds_outbox_submissions')
+      .upsert(intent, { onConflict: 'id', ignoreDuplicates: true }).select('id').maybeSingle()
+    return result.error?.code === '23505' ? null : isdsValue(result)
+  },
+  async finish(intent, values) {
+    return isdsValue(await admin.from('isds_outbox_submissions').update(values)
+      .eq('id', intent.id).eq('employee_id', intent.employee_id).eq('state', 'sending').select('id').single())
+  },
+}
+const isdsOutbox = createOutboxFlow({ client: isdsClient, enabled: outboxEnabled, store: outboxStore })
+const isdsRegzec = createRegzecOutbox({
+  outbox: createOutboxFlow({ client: isdsClient, enabled: directRegzecEnabled, store: outboxStore }),
+  sendingEnabled: directRegzecEnabled,
   store: {
-    async find(intent) {
-      return isdsValue(await admin.from('isds_outbox_submissions').select('fingerprint,state,message_id')
-        .eq('id', intent.id).eq('employee_id', intent.employee_id).maybeSingle())
+    async loadFiling(contractId, action) {
+      const [relation, draft] = await Promise.all([
+        admin.from('payroll_employment_contracts')
+          .select('employee_id,record_state,current_version,status,valid_to,jmhz_employment_id')
+          .eq('id', contractId).maybeSingle(),
+        admin.from('payroll_cssz_registration_drafts').select('fields')
+          .eq('contract_id', contractId).eq('action', action).maybeSingle(),
+      ])
+      const contract = isdsValue(relation)
+      const fields = isdsValue(draft)?.fields
+      if (!contract || !fields) return null
+      const profile = isdsValue(await admin.from('payroll_employee_profiles').select('national_id,cssz_oic')
+        .eq('employee_id', contract.employee_id).maybeSingle())
+      return { contract, fields, profile }
     },
-    async reserve(intent) {
-      return isdsValue(await admin.from('isds_outbox_submissions')
-        .upsert(intent, { onConflict: 'id', ignoreDuplicates: true }).select('id').maybeSingle())
-    },
-    async finish(intent, values) {
-      return isdsValue(await admin.from('isds_outbox_submissions').update(values)
-        .eq('id', intent.id).eq('employee_id', intent.employee_id).eq('state', 'sending').select('id').single())
+    async findFiling(filingKey) {
+      return isdsValue(await admin.from('isds_outbox_submissions').select('state,message_id')
+        .eq('filing_key', filingKey).in('state', ['sending','sent']).maybeSingle())
     },
   },
 })
@@ -536,7 +562,8 @@ async function routeDatabox(req, res, employee, action, outgoing) {
     return send(req, res, 403, { error: 'Datové zprávy jsou dostupné správcům OLVENDU.' })
   }
   const input = (await body(req)) || {}
-  const result = outgoing ? await isdsOutbox({ employee: employee.id, action, input }) : await isdsInbox({ action, input })
+  const handler = !outgoing ? isdsInbox : action.startsWith('regzec-') ? isdsRegzec : isdsOutbox
+  const result = await handler({ employee: employee.id, action, input })
   if (action === 'availability') {
     result.outboxEnabled = Boolean(isdsClient) && outboxEnabled
     result.outboxFileExtensions = outboxFileExtensions
@@ -585,7 +612,7 @@ async function route(req, res) {
   const employee = await currentEmployee(req)
   const inbox = /^\/isds\/inbox\/(availability|list|sent|attachments|original|receipt)$/.exec(url.pathname)
   if (req.method === 'POST' && inbox) return routeDatabox(req, res, employee, inbox[1], false)
-  const outbox = /^\/isds\/outbox\/(recipient|send)$/.exec(url.pathname)
+  const outbox = /^\/isds\/outbox\/(recipient|send|regzec-preview|regzec-send)$/.exec(url.pathname)
   if (req.method === 'POST' && outbox) return routeDatabox(req, res, employee, outbox[1], true)
   const gateway = /^\/payroll\/isds\/(status|history|begin|resume|mobile-begin|mobile-status|mobile-send|mobile-check-begin|mobile-check-status)$/.exec(url.pathname)
   if (req.method === 'POST' && gateway) return routePayrollGateway(req, res, employee, gateway[1])
