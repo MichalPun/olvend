@@ -7,6 +7,7 @@ import { simpleParser } from 'mailparser'
 import { stampInvoicePdf, stampedInvoiceFileName } from './finance-invoice-stamp.mjs'
 import { createMobileTestFlow, readMobileCheckSettings, readMobileTestSettings } from './isds-mobile-test.mjs'
 import { createPayrollGateway, readGatewayConfig } from './isds-payroll.mjs'
+import { createInboxClient, createInboxFlow, readInboxSettings } from './isds-inbox.mjs'
 import { parseBapaOrderEmail } from './bapa-order-parser.mjs'
 
 const PORT = Number(process.env.PORT || 10000)
@@ -507,6 +508,27 @@ const payrollMobileTest = createMobileTestFlow({ settings: mobileTestSettings, e
 const mobileCheckSettings = encryptionKey ? readMobileCheckSettings(process.env) : null
 const payrollMobileCheck = createMobileTestFlow({ settings: mobileCheckSettings, encrypt, decrypt, store: payrollIsdsStore })
 
+const inboxSettings = readInboxSettings(process.env)
+const isdsInbox = createInboxFlow(inboxSettings && createInboxClient(inboxSettings))
+
+async function routeIsdsInbox(req, res, employee, action) {
+  if (req.headers.origin !== ALLOWED_ORIGIN || employee.active !== true || employee.role?.toLowerCase() !== 'admin') {
+    return send(req, res, 403, { error: 'Přijaté zprávy jsou dostupné správcům OLVENDU.' })
+  }
+  const input = (await body(req)) || {}
+  const result = await isdsInbox({ action, input })
+  const headers = { ...cors(req), 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
+  if (result.bytes) {
+    res.writeHead(200, {
+      ...headers, 'Content-Type': 'application/octet-stream',
+      'Content-Length': result.bytes.length, 'Content-Disposition': `attachment; filename="${result.fileName}"`,
+    })
+    return res.end(result.bytes)
+  }
+  res.writeHead(200, { ...headers, 'Content-Type': 'application/json; charset=utf-8' })
+  res.end(JSON.stringify(result))
+}
+
 async function routePayrollGateway(req, res, employee, action) {
   const requestOrigin = req.headers.origin
   if (requestOrigin !== ALLOWED_ORIGIN) return send(req, res, 403, { error: 'Přístup k podání ISDS je povolen z OLVENDU.' })
@@ -537,6 +559,8 @@ async function route(req, res) {
   }
   if (req.method === 'GET' && url.pathname === '/finance/invoice-stamped') return stampedInvoice(req, res, url)
   const employee = await currentEmployee(req)
+  const inbox = /^\/isds\/inbox\/(availability|list|attachments|original|receipt)$/.exec(url.pathname)
+  if (req.method === 'POST' && inbox) return routeIsdsInbox(req, res, employee, inbox[1])
   const gateway = /^\/payroll\/isds\/(status|history|begin|resume|mobile-begin|mobile-status|mobile-send|mobile-check-begin|mobile-check-status)$/.exec(url.pathname)
   if (req.method === 'POST' && gateway) return routePayrollGateway(req, res, employee, gateway[1])
 
