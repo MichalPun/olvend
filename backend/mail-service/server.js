@@ -8,6 +8,7 @@ import { stampInvoicePdf, stampedInvoiceFileName } from './finance-invoice-stamp
 import { createMobileTestFlow, readMobileCheckSettings, readMobileTestSettings } from './isds-mobile-test.mjs'
 import { createPayrollGateway, readGatewayConfig } from './isds-payroll.mjs'
 import { createInboxClient, createInboxFlow, readInboxSettings } from './isds-inbox.mjs'
+import { createOutboxFlow, outboxFileExtensions } from './isds-outbox.mjs'
 import { parseBapaOrderEmail } from './bapa-order-parser.mjs'
 
 const PORT = Number(process.env.PORT || 10000)
@@ -509,14 +510,37 @@ const mobileCheckSettings = encryptionKey ? readMobileCheckSettings(process.env)
 const payrollMobileCheck = createMobileTestFlow({ settings: mobileCheckSettings, encrypt, decrypt, store: payrollIsdsStore })
 
 const inboxSettings = readInboxSettings(process.env)
-const isdsInbox = createInboxFlow(inboxSettings && createInboxClient(inboxSettings))
+const isdsClient = inboxSettings && createInboxClient(inboxSettings)
+const isdsInbox = createInboxFlow(isdsClient)
+const outboxEnabled = process.env.OLVEND_ISDS_OUTBOX_ENABLED === 'true'
+const isdsOutbox = createOutboxFlow({
+  client: isdsClient, enabled: outboxEnabled,
+  store: {
+    async find(intent) {
+      return isdsValue(await admin.from('isds_outbox_submissions').select('fingerprint,state,message_id')
+        .eq('id', intent.id).eq('employee_id', intent.employee_id).maybeSingle())
+    },
+    async reserve(intent) {
+      return isdsValue(await admin.from('isds_outbox_submissions')
+        .upsert(intent, { onConflict: 'id', ignoreDuplicates: true }).select('id').maybeSingle())
+    },
+    async finish(intent, values) {
+      return isdsValue(await admin.from('isds_outbox_submissions').update(values)
+        .eq('id', intent.id).eq('employee_id', intent.employee_id).eq('state', 'sending').select('id').single())
+    },
+  },
+})
 
-async function routeIsdsInbox(req, res, employee, action) {
+async function routeDatabox(req, res, employee, action, outgoing) {
   if (req.headers.origin !== ALLOWED_ORIGIN || employee.active !== true || employee.role?.toLowerCase() !== 'admin') {
-    return send(req, res, 403, { error: 'Přijaté zprávy jsou dostupné správcům OLVENDU.' })
+    return send(req, res, 403, { error: 'Datové zprávy jsou dostupné správcům OLVENDU.' })
   }
   const input = (await body(req)) || {}
-  const result = await isdsInbox({ action, input })
+  const result = outgoing ? await isdsOutbox({ employee: employee.id, action, input }) : await isdsInbox({ action, input })
+  if (action === 'availability') {
+    result.outboxEnabled = Boolean(isdsClient) && outboxEnabled
+    result.outboxFileExtensions = outboxFileExtensions
+  }
   const headers = { ...cors(req), 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
   if (result.bytes) {
     res.writeHead(200, {
@@ -559,8 +583,10 @@ async function route(req, res) {
   }
   if (req.method === 'GET' && url.pathname === '/finance/invoice-stamped') return stampedInvoice(req, res, url)
   const employee = await currentEmployee(req)
-  const inbox = /^\/isds\/inbox\/(availability|list|attachments|original|receipt)$/.exec(url.pathname)
-  if (req.method === 'POST' && inbox) return routeIsdsInbox(req, res, employee, inbox[1])
+  const inbox = /^\/isds\/inbox\/(availability|list|sent|attachments|original|receipt)$/.exec(url.pathname)
+  if (req.method === 'POST' && inbox) return routeDatabox(req, res, employee, inbox[1], false)
+  const outbox = /^\/isds\/outbox\/(recipient|send)$/.exec(url.pathname)
+  if (req.method === 'POST' && outbox) return routeDatabox(req, res, employee, outbox[1], true)
   const gateway = /^\/payroll\/isds\/(status|history|begin|resume|mobile-begin|mobile-status|mobile-send|mobile-check-begin|mobile-check-status)$/.exec(url.pathname)
   if (req.method === 'POST' && gateway) return routePayrollGateway(req, res, employee, gateway[1])
 

@@ -23,21 +23,12 @@ The encryption key can be generated with `openssl rand -hex 32`.
 
 ## Zkouška ISDS s Mobilním klíčem
 
-### Ověření přihlášení do firemní datovky
-
-1. Použijte migraci `database/payroll_cssz_registration.sql`.
-2. Ve stávající firemní schránce aktivujte Mobilní klíč. V **Nastavení → Možnosti přihlášení → Přihlášení Mobilním klíčem → Přihlašování ostatních aplikací** vygenerujte přístupové údaje.
-3. Do chráněných proměnných serveru nastavte `OLVEND_ISDS_MOBILE_CHECK_USERNAME`, `OLVEND_ISDS_MOBILE_CHECK_CODE` a `OLVEND_ISDS_MOBILE_CHECK_SENDER` s ID firemní schránky.
-4. V hlavní navigaci otevřete Datovou schránku, použijte **Ověřit přihlášení do firemní datovky** a potvrďte požadavek na telefonu.
-
-OLVEND zavolá pouze službu `GetOwnerInfoFromLogin` v `db_access.wsdl`, ověří ID firmy a odhlásí se. Historie zaznamená výsledek přihlášení. Pro ověření stačí stávající schránka, komunikační kód a potvrzení na telefonu.
-
 ### Zkouška odeslání a doručení v testovacím prostředí
 
 1. Použijte migraci `database/payroll_cssz_registration.sql` a zpřístupněte testovací schránku odesílatele a samostatnou testovací schránku příjemce.
 2. Na účtu odesílatele ve [veřejném testu ISDS](https://www.datovka-test.gov.cz/) aktivujte Mobilní klíč. V **Nastavení → Možnosti přihlášení → Přihlášení Mobilním klíčem → Přihlašování ostatních aplikací** vygenerujte přístupové údaje.
 3. Na serveru nastavte `OLVEND_ISDS_MOBILE_TEST_USERNAME`, `OLVEND_ISDS_MOBILE_TEST_CODE`, `OLVEND_ISDS_MOBILE_TEST_SENDER` a `OLVEND_ISDS_MOBILE_TEST_RECIPIENT`. Poslední dva údaje jsou ID testovacích schránek. Komunikační kód zadává správce přímo do chráněných proměnných serveru. Heslo do datové schránky se nepoužívá.
-4. V hlavní navigaci otevřete Datovou schránku a použijte **Přihlásit se Mobilním klíčem**. Po potvrzení v telefonu ověřte zobrazené ID příjemce a použijte **Odeslat zkušební zprávu**. V historii OLVENDU porovnejte číslo zprávy s číslem ve schránce testovacího příjemce.
+4. V Datové schránce otevřete Podání z OLVENDU → Testovací prostředí a použijte **Přihlásit se Mobilním klíčem**. Po potvrzení v telefonu ověřte zobrazené ID příjemce a použijte **Odeslat zkušební zprávu**. V historii OLVENDU porovnejte číslo zprávy s číslem ve schránce testovacího příjemce.
 
 Tato zkouška používá pouze veřejný test ISDS a pevně dané fiktivní XML. K odeslání je nutné samostatné potvrzení v OLVENDU. Zdroj přístupu se ověřuje proti nastavené schránce odesílatele. Po pokusu o odeslání se relace odhlásí. Test `node scripts/test-payroll-isds-mobile.mjs` ověřuje oba postupy proti simulovanému ISDS.
 
@@ -51,7 +42,7 @@ OLVEND předává ověřené XML ČSSZ do konceptu datové zprávy. Uživatel se
 2. Pokud testovací schránky ještě nejsou zřízené, držitel nebo oprávněný administrátor v klientském portálu otevře **Nastavení → Pro vývojáře → Zřídit schránku v testovacím prostředí**. Pro zkoušku použijte jednu testovací schránku odesílatele a jinou testovací schránku příjemce. Obě zpřístupněte prvním přihlášením na `https://www.datovka-test.gov.cz`.
 3. V testovací schránce odesílatele otevřete **Nastavení → Externí aplikace → Odesílací brána**. Pro tento pilot je název **OLVEND – test mezd**, návratová adresa `https://olvend.onrender.com/payroll-registration.html`, chybová adresa `https://olvend.onrender.com/payroll-registration.html?isds=error` a platnost konceptu 30 minut. Do ISDS vložte veřejnou část komerčního klientského TLS certifikátu v PEM a po registraci zvolte **Možnosti → Aktivovat**. Opište ID aktivní brány (`atsId`).
 4. Na serveru nastavte `OLVEND_ISDS_MODE=test`, `OLVEND_ISDS_ATS_ID`, `OLVEND_ISDS_CERT_PEM`, `OLVEND_ISDS_KEY_PEM` a `OLVEND_ISDS_TEST_RECIPIENT` s ID testovacího příjemce. Provozovatel certifikátu vloží soukromý klíč přímo do chráněných proměnných serveru. OLVEND ověřuje platnost certifikátu, možnost klientské autentizace a shodu s klíčem. Přijetí vydavatele a registraci ověří ISDS. Režim test používá pouze fiktivní přílohu a odmítá schránku ČSSZ `5ffu6xk`.
-5. V hlavní navigaci otevřete Datovou schránku a použijte tlačítko **Vyzkoušet Odesílací bránu**. Přihlaste se testovacím účtem odesílatele. V prvním průchodu ověřte fiktivní přílohu, potvrďte odeslání a porovnejte číslo zprávy v historii OLVENDU s číslem ve schránce testovacího příjemce. V druhém průchodu koncept odmítněte a ověřte stav odmítnutí bez čísla zprávy.
+5. V Datové schránce otevřete Podání z OLVENDU → Testovací prostředí a použijte tlačítko **Vyzkoušet Odesílací bránu**. Přihlaste se testovacím účtem odesílatele. V prvním průchodu ověřte fiktivní přílohu, potvrďte odeslání a porovnejte číslo zprávy v historii OLVENDU s číslem ve schránce testovacího příjemce. V druhém průchodu koncept odmítněte a ověřte stav odmítnutí bez čísla zprávy.
 6. Produkční režim vyžaduje samostatnou ostrou registraci brány. Teprve pro ni použijte `OLVEND_ISDS_MODE=production`, hodnoty z ostré registrace a `OLVEND_ISDS_CSSZ_PAYER` s desetimístným variabilním symbolem zaměstnavatele. Tlačítko pro předání ověřeného XML je v registracích a v sekci JMHZ. Příjemce je pevně nastavená schránka ČSSZ `5ffu6xk`.
 
 Automatizovaný test `node scripts/test-payroll-isds-mtls.mjs` ověřuje skutečné lokální spojení TLS s klientským certifikátem a simulované odpovědi ISDS. K tomu používá dočasnou místní certifikační autoritu, která se nepoužívá ve veřejném testovacím prostředí.
@@ -67,3 +58,11 @@ Pro schránku nastavte chráněné proměnné `OLVEND_ISDS_INBOX_USERNAME`, `OLV
 Sekce Přijaté zprávy je přístupná správcům OLVENDU. Seznam se načte výslovnou akcí uživatele. Toto volání vyvolává doručení zpráv podle § 17 odst. 3 zákona č. 300/2008 Sb. Detail nabízí přílohy běžných zpráv, originál ZFO a doručenku ZFO. Velkoobjemové zprávy se v přehledu zobrazí s odkazem na portál ISDS. Obsah přijatých zpráv se zpřístupňuje v prohlížeči pro aktuální práci uživatele.
 
 [Podporované způsoby přihlášení k webovým službám](https://datovka.gov.cz/info/cs/2066.html) · [Provozní řád ISDS a technická příloha](https://datovka.gov.cz/info/cs/62.html)
+
+## Zprávy připravené v OLVENDU
+
+Adresáta vyhledává služba ISDS podle ID schránky. Formulář připraví běžnou zprávu s přílohami do 20 MB a před odesláním vyžaduje kontrolu adresáta i písemností. Volný text se připojuje jako soubor TXT. Zpráva může být zpoplatněná podle typu adresáta. U takové zprávy formulář vyžádá souhlas s případným poplatkem.
+
+Seznam odeslaných zpráv se načítá z ISDS. Příjem, vyhledání adresáta, sestavení zprávy a kontrola fungují i při vypnutém odesílání. Pro aktivaci odesílání se na schváleném nasazení nejprve použije `database/isds_outbox_submissions.sql` a na serveru se nastaví `OLVEND_ISDS_OUTBOX_ENABLED=true`. Účet ISDS musí mít oprávnění k odeslání. Server před akcí ověří firemní schránku a adresáta a zaznamená jedinečný pokus. Při nejasném výsledku se pokus sám neopakuje. Skutečné odeslání ověřujte ve složce Odeslané.
+
+[Provozní řád ISDS a technická příloha](https://datovka.gov.cz/info/cs/62.html) · [Odeslání zprávy v portálu](https://datovka.gov.cz/info/cs/help/4.11.text.html)
