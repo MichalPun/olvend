@@ -13,14 +13,24 @@ function addDays(day, offset) {
   return utc.toISOString().slice(0, 10)
 }
 
-export function csszTasksForMonth(month, contracts, drafts = []) {
+export function endConfirmation(contract, record) {
+  const confirmation = record?.endConfirmation
+  if (datePattern.test(contract.valid_to) && confirmation?.endDate === contract.valid_to &&
+      ['employer', 'registry'].includes(confirmation.source)) return confirmation
+}
+
+export function endConfirmationLabel(confirmation) {
+  return confirmation.source === 'registry' ? 'Skončení potvrzeno exportem ČSSZ.' : 'Odhlášeno mimo OLVEND podle potvrzení zaměstnavatele.'
+}
+
+export function csszTasksForMonth(month, contracts, drafts = [], { includeCompleted = false } = {}) {
   if (!monthPattern.test(month)) return []
   const from = month + '-01'
   const [year, value] = month.split('-').map(Number)
   const to = new Date(Date.UTC(year, value, 0)).toISOString().slice(0, 10)
   const oldestEnd = addDays(from, -8)
   const latestStart = addDays(to, 8)
-  const saved = new Set(drafts.map(draft => `${draft.contract_id}:${draft.action}`))
+  const saved = new Map(drafts.map(draft => [`${draft.contract_id}:${draft.action}`, draft]))
   const firstDates = new Map()
   for (const contract of contracts) {
     if (!contract.version_group_id || !datePattern.test(contract.valid_from)) continue
@@ -34,8 +44,15 @@ export function csszTasksForMonth(month, contracts, drafts = []) {
     const end = contract.valid_to
     const endInPeriod = datePattern.test(end) && end >= oldestEnd && end <= to
     if (endInPeriod) {
-      tasks.push({ contract, date: end, action: 'end', label: endLabel, saved: saved.has(contract.id + ':end'),
-        note: contract.jmhz_employment_id ? 'Konec je evidovaný v OLVENDU. Ověřte ho v ČSSZ.' : 'Chybí ID zaměstnání pro odhlášku.' })
+      const draft = saved.get(contract.id + ':end')
+      const confirmation = endConfirmation(contract, draft)
+      if (confirmation && includeCompleted) {
+        tasks.push({ contract, date: end, action: 'end', label: 'Vyřízená odhláška', note: endConfirmationLabel(confirmation) })
+      }
+      if (!confirmation) {
+        tasks.push({ contract, date: end, action: 'end', label: endLabel, saved: Boolean(draft),
+          note: contract.jmhz_employment_id ? 'Ověřte, zda už je skončení evidováno u ČSSZ.' : 'Ověřte, zda už je odhlášeno. Pro nové podání je potřeba ID zaměstnání.' })
+      }
     }
     const endsBeforeMonth = datePattern.test(end) && end < from
     if (contract.jmhz_employment_id || contract.status === 'ended' || endsBeforeMonth ||
@@ -76,12 +93,12 @@ export function renderCsszTasks(host, { month, tasks, employees }) {
     row.insertCell().textContent = task.date ? `${task.label} · ${date.format(new Date(task.date + 'T00:00:00Z'))}` : task.label
     row.insertCell().textContent = task.saved ? `Návrh uložený. ${task.note}` : task.note
     const link = document.createElement('a')
-    const locked = contract.record_state === 'locked'
-    link.href = locked ? './payroll-registration.html?' + new URLSearchParams({
+    const canOpen = task.action === 'end' || contract.record_state === 'locked'
+    link.href = canOpen ? './payroll-registration.html?' + new URLSearchParams({
       month, contract: contract.id, action: task.action,
-    }) + '#draft' : './payroll-cards.html'
+    }) + (task.action === 'end' ? '#selection' : '#draft') : './payroll-cards.html'
     link.className = 'switch'
-    link.textContent = locked ? 'Otevřít podklad' : 'Mzdové karty'
+    link.textContent = canOpen ? 'Otevřít podklad' : 'Mzdové karty'
     row.insertCell().append(link)
   }
   const wrap = document.createElement('div')

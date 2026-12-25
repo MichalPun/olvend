@@ -1,7 +1,7 @@
 import { supabase } from './supabase.js'
 import { beginPayrollIsds, initializePayrollIsds } from './payroll-isds.mjs?v=datova-schranka'
 import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
-import { csszTasksForMonth, renderCsszTasks } from './payroll-registration-queue.mjs'
+import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=cssz-end-confirmation'
 import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs'
 
 const $ = id => document.getElementById(id)
@@ -60,7 +60,7 @@ function invalidate() {
   prepared = null
   pendingMatch = null
   revision++
-  $('download').hidden = $('databox').hidden = $('assign').hidden = true
+  $('download').hidden = $('databox').hidden = $('assign').hidden = $('record-matched-end').hidden = true
   $('result').textContent = $('match').textContent = ''
 }
 
@@ -84,21 +84,29 @@ function initialData(contract, action) {
     workplace: contract.employment_kind === 'hpp' ? contract.workplace : 'Brno',
     municipality: contract.employment_kind === 'hpp' ? '' : 'Brno',
     municipalityCode: contract.employment_kind === 'hpp' ? '' : '582786',
-    ...drafts.get(key(contract, action)) }
+    ...drafts.get(key(contract, action))?.fields }
 }
 
 function renderDraft() {
   invalidate()
-  $('draft').hidden = $('imports').hidden = !selected
-  if (!selected) {
+  const action = $('action').value
+  const contract = selected
+  const canRecord = action === 'end' && contract?.valid_to && contract.valid_to <= today()
+  const confirmation = canRecord && endConfirmation(contract, drafts.get(key(contract, 'end'))?.fields)
+  const canPrepare = contract?.record_state === 'locked' && !confirmation
+  $('draft').hidden = $('imports').hidden = !canPrepare
+  $('record-external-end').hidden = !canRecord || Boolean(confirmation)
+  $('reopen-end').hidden = !confirmation
+  $('end-status').textContent = confirmation ? endConfirmationLabel(confirmation) : ''
+  if (!contract) {
     $('relation').textContent = 'Vyberte pracovní vztah.'
     return
   }
-  const action = $('action').value
   const isStart = action === 'start'
-  const contract = selected
   const officialId = contract.jmhz_employment_id
-  $('relation').textContent = `${dateLabel(contract.valid_from)} až ${dateLabel(contract.valid_to)} · ${officialId ? `ID ČSSZ ${officialId}` : 'ID ČSSZ zatím chybí'}`
+  $('relation').textContent = `${dateLabel(contract.valid_from)} až ${dateLabel(contract.valid_to)}` +
+    (officialId ? ` · ID ČSSZ ${officialId}` : confirmation ? '' : ' · ID ČSSZ zatím chybí')
+  if (!canPrepare) return
   $('fields').innerHTML = `
     <div class="workbench-row">
       ${textField('company', 'Zaměstnavatel', 'maxlength="100"')}
@@ -164,6 +172,9 @@ function updateEndType() {
 
 function buildRegistration(context) {
   const { contract, profile, input, action } = context
+  if (action === 'end' && endConfirmation(contract, drafts.get(key(contract, action))?.fields)) {
+    throw new Error('Odhláška je evidovaná jako vyřízená.')
+  }
   if (action === 'start' && registry.some(row => row.payer === input.payer && row.nationalId === cleanId(profile.national_id) &&
     row.activity === input.activity && row.date === input.eventDate)) {
     throw new Error('Vztah je v přiloženém seznamu ČSSZ. Ověřte ho a přiřaďte jeho ID.')
@@ -175,7 +186,7 @@ function buildRegistration(context) {
 
 function renderDraftReadiness() {
   const output = $('draft-readiness')
-  if (!selected) {
+  if (!selected || $('draft').hidden) {
     output.textContent = ''
     return
   }
@@ -192,18 +203,19 @@ function renderDraftReadiness() {
 function renderQueue() {
   const month = $('queue-month').value
   renderCsszTasks($('registration-queue'), {
-    month, tasks: csszTasksForMonth(month, contracts, [...drafts.keys()].map(key => {
-      const [contract_id, action] = key.split(':')
-      return { contract_id, action }
-    })), employees: [...employeeById.values()],
+    month, tasks: csszTasksForMonth(month, contracts, [...drafts.values()].map(({ contract_id, action, fields }) =>
+      ({ contract_id, action, endConfirmation: fields.endConfirmation })), { includeCompleted: $('show-completed').checked }),
+    employees: [...employeeById.values()],
   })
 }
 
 $('queue-month').addEventListener('change', renderQueue)
+$('show-completed').addEventListener('change', renderQueue)
 
 function renderOptions() {
   const query = $('search').value.trim().toLocaleLowerCase('cs')
-  const rows = contracts.filter(row => row.current_version && row.record_state === 'locked' &&
+  const isEnd = $('action').value === 'end'
+  const rows = contracts.filter(row => row.current_version && (isEnd ? row.valid_to : row.record_state === 'locked') &&
     employeeById.has(row.employee_id) && label(row).toLocaleLowerCase('cs').includes(query))
     .sort((a, b) => label(a).localeCompare(label(b), 'cs'))
   const value = selected?.id
@@ -222,21 +234,63 @@ $('search').addEventListener('input', () => {
   if ($('contract').value !== (selected?.id || '')) syncSelection()
 })
 $('contract').addEventListener('change', syncSelection)
-$('action').addEventListener('change', renderDraft)
+$('action').addEventListener('change', () => { renderOptions(); syncSelection() })
 $('draft').addEventListener('input', () => { invalidate(); updateEndType(); renderDraftReadiness() })
+
+async function storeDraft(contract, action, fields) {
+  const draftKey = key(contract, action)
+  const previous = drafts.get(draftKey)
+  const table = supabase.from('payroll_cssz_registration_drafts')
+  const values = { fields, updated_at: new Date().toISOString() }
+  const write = previous
+    ? table.update(values).eq('contract_id', contract.id).eq('action', action).eq('updated_at', previous.updated_at)
+    : table.insert({ contract_id: contract.id, action, ...values })
+  const result = await write.select('contract_id,action,fields,updated_at').maybeSingle()
+  if (result.error?.code === '23505' || (!result.error && !result.data)) {
+    throw new Error('Záznam se mezitím změnil. Obnovte stránku a zkontrolujte aktuální stav.')
+  }
+  drafts.set(draftKey, unwrap(result))
+  renderQueue()
+}
+
+async function changeEndConfirmation(source, button) {
+  const contract = selected
+  if (!contract?.valid_to || contract.valid_to > today() || $('action').value !== 'end') return
+  const saved = drafts.get(key(contract, 'end'))?.fields
+  const fields = { ...saved }
+  const version = revision
+  button.disabled = true
+  try {
+    if (source) {
+      fields.endConfirmation = { source, endDate: contract.valid_to, recordedAt: new Date().toISOString() }
+    } else {
+      delete fields.endConfirmation
+    }
+    await storeDraft(contract, 'end', fields)
+    if (revision === version) {
+      renderDraft()
+      if (!source) $('end-status').textContent = 'Odhláška je opět ke kontrole.'
+    }
+  } catch (error) {
+    if (revision === version) $('end-status').textContent = error.message
+  } finally { button.disabled = false }
+}
+
+$('record-external-end').onclick = () => changeEndConfirmation('employer', $('record-external-end'))
+$('reopen-end').onclick = () => changeEndConfirmation(null, $('reopen-end'))
+$('record-matched-end').onclick = () => {
+  if (pendingMatch && selected && pendingMatch.contract.id === selected.id && pendingMatch.match.end === selected.valid_to) {
+    return changeEndConfirmation('registry', $('record-matched-end'))
+  }
+}
 
 $('save').onclick = async () => {
   const context = activeContext()
-  const draftKey = key()
   const { reviewed, ...fields } = context.input
   const version = revision
   $('save').disabled = true
   try {
-    unwrap(await supabase.from('payroll_cssz_registration_drafts').upsert({
-      contract_id: context.contract.id, action: context.action, fields, updated_at: new Date().toISOString(),
-    }))
-    drafts.set(draftKey, fields)
-    renderQueue()
+    await storeDraft(context.contract, context.action, fields)
     if (revision === version) $('result').textContent = 'Rozpracovaný návrh byl uložen.'
   } catch (error) {
     if (revision === version) $('result').textContent = error.message
@@ -303,17 +357,18 @@ $('registry').onchange = async () => {
 }
 
 $('compare').onclick = () => {
-  $('assign').hidden = true
+  $('assign').hidden = $('record-matched-end').hidden = true
   pendingMatch = null
   try {
     if (!registry.length) throw new Error('Nejdřív načtěte XML export ze Seznamu zaměstnanců ČSSZ.')
     const context = activeContext()
     const match = officialMatch(registry, context)
+    pendingMatch = { contract: selected, match }
     if (context.action === 'end') {
       $('match').textContent = `Evidence ČSSZ potvrzuje skončení vztahu dne ${dateLabel(match.end)}.`
+      $('record-matched-end').hidden = false
       return
     }
-    pendingMatch = { contract: selected, match }
     $('match').textContent = `Nalezeno ID ${match.id} pro kód ${match.activity} a nástup ${dateLabel(match.date)}.`
     $('assign').hidden = false
   } catch (error) { $('match').textContent = error.message }
@@ -352,12 +407,12 @@ async function init() {
       'employee_id,national_id,birth_date,birth_surname,place_of_birth,country_of_birth_code,gender,citizenship_code,tax_residency_code,street,city,postal_code,country_code,pension_recipient,health_insurer_code,data_verified_at,cssz_oic').order('employee_id')),
     pages(() => supabase.from('payroll_employment_contracts').select(
       'id,employee_id,valid_from,valid_to,status,record_state,current_version,version_group_id,signed_on,employment_kind,job_title,contract_term,workplace,cz_isco_code,small_scale_employment,jmhz_employment_id').in('employment_kind', Object.keys(registrationKind)).order('id')),
-    pages(() => supabase.from('payroll_cssz_registration_drafts').select('contract_id,action,fields').order('contract_id').order('action')),
+    pages(() => supabase.from('payroll_cssz_registration_drafts').select('contract_id,action,fields,updated_at').order('contract_id').order('action')),
   ])
   contracts = relations
   for (const employee of people) employeeById.set(employee.id, employee)
   for (const profile of profiles) profileByEmployee.set(profile.employee_id, profile)
-  for (const draft of saved) drafts.set(`${draft.contract_id}:${draft.action}`, draft.fields)
+  for (const draft of saved) drafts.set(`${draft.contract_id}:${draft.action}`, draft)
   $('workspace').hidden = false
   $('queue-month').value = /^\d{4}-(0[1-9]|1[0-2])$/.test(requested.get('month') || '') ? requested.get('month') : today().slice(0, 7)
   if (requested.get('action') === 'end') $('action').value = 'end'

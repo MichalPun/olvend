@@ -1,7 +1,7 @@
 import { contractsForPayrollMonth, employeesForPayrollMonth } from './payroll-2027.mjs?v=20261222-payroll-roster'
 import { januaryDryRun } from './payroll-dry-run-2027.mjs'
 import { renderPayrollWorkbench, renderFilingPilot, renderCompanyFilings } from './payroll-workbench-2027.mjs?v=payroll-obligations'
-import { csszTasksForMonth } from './payroll-registration-queue.mjs'
+import { csszTasksForMonth } from './payroll-registration-queue.mjs?v=cssz-end-confirmation'
 
 const byId = (id) => document.getElementById(id)
 const period = byId('period')
@@ -78,7 +78,7 @@ async function loadPeriod() {
     pages(() => client.from('payroll_tax_declaration_children').select('declaration_version_id').eq('claimed', true).order('id')),
     pages(() => client.from('payroll_settlements_2027').select('employee_id,result')
       .eq('period_month',period.value+'-01').not('published_at','is',null).order('employee_id')),
-    pages(() => client.from('payroll_cssz_registration_drafts').select('contract_id,action').order('contract_id').order('action'))
+    pages(() => client.from('payroll_cssz_registration_drafts').select('contract_id,action,endConfirmation:fields->endConfirmation').order('contract_id').order('action'))
       .catch(() => null),
   ]).catch((error) => {
     if (sequence === loadSequence) showLoadError(error)
