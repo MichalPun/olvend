@@ -49,7 +49,7 @@ export function initializePayrollIsds(host) {
   return initializeIsdsPanel(host, false)
 }
 
-async function initializeIsdsPanel(host, showConnection) {
+async function initializeIsdsPanel(host, allowTestTools) {
   const params = new URLSearchParams(location.search)
   const sessionId = params.get('sessionId')
   const reference = params.get('appToken')
@@ -58,32 +58,26 @@ async function initializeIsdsPanel(host, showConnection) {
   const status = host.querySelector('output')
   const entries = host.querySelector('ul')
   const emptyHistory = host.querySelector('[data-isds-history-empty]')
+  const testTools = host.querySelector('[data-isds-test-tools]')
   const test = host.querySelector('[data-isds-test]')
   const mobile = host.querySelector('[data-isds-mobile]')
   const mobileSend = host.querySelector('[data-isds-mobile-send]')
   let mobileReference
-  let mobileCheckAvailable = false
   let mobileTestAvailable = false
+  let gatewayTestAvailable = false
 
-  async function followMobile(reference, verifyOnly) {
-    const prefix = verifyOnly ? 'mobile-check' : 'mobile'
+  async function followMobile(reference) {
     mobile.disabled = true
     mobileSend.hidden = true
     try {
-      mobileReference = reference || (await call(`${prefix}-begin`)).reference
-      status.textContent = verifyOnly
-        ? 'Na telefonu potvrďte přihlášení OLVEND – ověření datovky.'
-        : 'Na telefonu potvrďte přihlášení OLVEND – test mezd.'
+      mobileReference = reference || (await call('mobile-begin')).reference
+      status.textContent = 'Na telefonu potvrďte přihlášení do testovací schránky.'
+      if (testTools) testTools.open = true
       const deadline = Date.now() + 240000
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 2000))
-        const result = await call(`${prefix}-status`, { reference: mobileReference })
-        if (result.state === 'verified') {
-          status.textContent = `Přihlášení do firemní datovky ${result.mailboxId} ověřeno.`
-          await renderHistory()
-          return
-        }
-        if (!verifyOnly && result.state === 'ready') {
+        const result = await call('mobile-status', { reference: mobileReference })
+        if (result.state === 'ready') {
           status.textContent = `Přihlášení potvrzeno. Zkušební zpráva půjde do testovací schránky ${result.recipient}.`
           mobileSend.hidden = false
           return
@@ -100,8 +94,8 @@ async function initializeIsdsPanel(host, showConnection) {
       mobile.disabled = !mobileSend.hidden
     }
   }
-  if (showConnection) {
-    mobile.onclick = () => followMobile(null, mobileCheckAvailable)
+  if (allowTestTools) {
+    mobile.onclick = () => followMobile(null)
     mobileSend.onclick = async () => {
       if (!mobileReference) return
       mobile.disabled = mobileSend.disabled = true
@@ -125,15 +119,16 @@ async function initializeIsdsPanel(host, showConnection) {
 
   async function renderHistory() {
     const historyRecords = await call('history')
-    const records = showConnection ? historyRecords : historyRecords.filter(record => record.transport === 'gateway' && record.mode === 'production')
+    const records = historyRecords.filter(record =>
+      (record.transport === 'gateway' && (record.mode === 'production' || gatewayTestAvailable)) ||
+      (record.transport === 'mobile-test' && mobileTestAvailable))
     if (emptyHistory) emptyHistory.hidden = records.length > 0
     const timestamp = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })
     entries.replaceChildren(...records.map(record => {
       const item = document.createElement('li')
-      const mobileCheck = record.transport === 'mobile-check'
       const mobileTest = record.transport === 'mobile-test'
       let state = states[record.state] || 'Neznámý stav'
-      if ((mobileCheck || mobileTest) && record.state === 'failed') state = 'Přihlášení se nepodařilo'
+      if (mobileTest && record.state === 'failed') state = 'Přihlášení se nepodařilo'
       if (mobileTest && record.state === 'concept') state = 'Přihlášeno Mobilním klíčem'
       item.textContent = (record.createdAt ? timestamp.format(new Date(record.createdAt)) + ' · ' : '') +
         (record.mode === 'test' ? 'Test · ' : '') + state +
@@ -145,34 +140,25 @@ async function initializeIsdsPanel(host, showConnection) {
         resume.textContent = record.state === 'login' ? 'Pokračovat k přihlášení' : 'Otevřít koncept'
         resume.onclick = () => openGateway(record)
         item.append(' ', resume)
-      } else if (showConnection && Date.parse(record.expiresAt) > Date.now() &&
-        ((mobileCheck && mobileCheckAvailable && record.state === 'login') ||
-          (mobileTest && mobileTestAvailable && ['login', 'concept'].includes(record.state)))) {
+      } else if (mobileTest && Date.parse(record.expiresAt) > Date.now() && ['login', 'concept'].includes(record.state)) {
         const resume = document.createElement('button')
         resume.type = 'button'
         resume.className = 'switch'
         resume.textContent = 'Pokračovat ve zkoušce'
-        resume.onclick = () => { if (!mobile.disabled) void followMobile(record.reference, mobileCheck) }
+        resume.onclick = () => { if (!mobile.disabled) void followMobile(record.reference) }
         item.append(' ', resume)
       }
       return item
     }))
   }
   try {
-    if (showConnection) {
-      const configuration = await call('status')
-      mobileCheckAvailable = configuration.mobileCheckAvailable === true
-      mobileTestAvailable = configuration.mobileTestAvailable === true
-      status.textContent = mobileCheckAvailable
-        ? 'Připraveno k ověření přihlášení do firemní datovky přes Mobilní klíč.'
-        : mobileTestAvailable ? 'Mobilní klíč je připravený pro zkušební zprávy bez mzdových údajů.'
-        : configuration.available ? configuration.mode === 'test'
-        ? 'Testovací brána posílá pouze zkušební XML bez mzdových údajů.'
-        : 'Odesílací brána je připravená pro podání z OLVENDU.'
-        : 'Připojení datové schránky zatím není nastavené.'
-      test.hidden = configuration.mode !== 'test'
-      mobile.hidden = !mobileCheckAvailable && !mobileTestAvailable
-      if (!mobileCheckAvailable) mobile.textContent = 'Přihlásit se Mobilním klíčem'
+    if (allowTestTools) {
+      const configuration = await call('status').catch(() => null)
+      mobileTestAvailable = configuration?.mobileTestAvailable === true
+      gatewayTestAvailable = configuration?.mode === 'test' && configuration.available
+      test.hidden = !gatewayTestAvailable
+      mobile.hidden = !mobileTestAvailable
+      testTools.hidden = !mobileTestAvailable && !gatewayTestAvailable
     }
     if (gatewayError) {
       status.textContent = 'Datová schránka nepotvrdila dokončení akce. Ověřte výsledek v historii podání.'

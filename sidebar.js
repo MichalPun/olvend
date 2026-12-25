@@ -1,446 +1,244 @@
 (function () {
   const currentPath = window.location.pathname.split("/").pop() || "dashboard.html";
   const currentPathWithQuery = `${currentPath}${window.location.search || ""}`;
-  const RELEASE_NOTES_KEY = "olvendSeenReleaseNotesV18";
   const APP_THEME_KEY = "olvendThemePreference";
   const NAV_COLLAPSE_KEY = "olvendCollapsedNavGroups";
   const COMPACT_NAV_INIT_KEY = "olvendCompactSidebarV2";
-  const APP_VERSION = "OLVEND 1.8";
-  const MIN_RELEASE_ANNOUNCEMENT = "1.8";
-  const RELEASE_NOTES = {
-    "1.8": {
-      title: "OLVEND 1.8 je připraven",
-      subtitle: "Trasy, inventury a sklad teď navazují v jednom pracovním toku.",
-      items: [
-        "Mobilní trasy vedou operátora od převzetí přes práci u automatu až po uzavření návštěvy.",
-        "Cílené inventury vybírají rizikové položky a zachovávají vysvětlení i rozhodnutí nadřízeného.",
-        "Nový mobilní Sklad sjednocuje převzetí, nakládku, vrácení, odpisy a provozní požadavky.",
-        "Dodávky partnerům přecházejí ze skladu do fronty pro fakturaci podle skutečně vydaného množství.",
-        "Průběžné ukládání a opravené přepočty zvyšují spolehlivost při slabém připojení."
-      ]
-    },
-    "1.7": {
-      title: "Nová verze 1.7",
-      subtitle: "Skladové hospodářství dostává automatickou nakládku, balení v kartách zásob a paměť odložených potřeb.",
-      items: [
-        "Automatická nakládka navrhuje celé balení podle historie konkrétního vozidla, aktuálního stavu na autě a zvoleného typu jízdy.",
-        "Systém si pamatuje položky, které se minule nenaložily kvůli nízkému využití balení, a přičte je do dalšího návrhu.",
-        "Karty zásob mají balení a přepočty, takže sklad zůstává v kusech, gramech nebo mililitrech, ale převodka umí karton, balení, kg i l.",
-        "Přibyly cílené inventury rizikových zůstatků na vozidle, když se zboží dlouho nehýbe a reálně už na autě být nemusí.",
-        "Operátorka už běžně nemusí psát objednávku nakládky. Skladník může návrh připravit dopředu a operátorka řeší hlavně výjimky.",
-        "Bagety zůstávají v opatrnějším režimu: systém je umí navrhovat, ale kvůli čerstvosti a lokálním rozdílům doporučujeme ponechat možnost ruční korekce před nakládkou."
-      ]
-    }
-  };
 
   const pageMeta = {
     "dashboard.html": {
       currentLabel: "Nástěnka",
-      activeKey: "home",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "home"
     },
     "attendance.html": {
       currentLabel: "Moje směna",
-      activeKey: "shift",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "shift"
     },
     "noticeboard.html": {
       currentLabel: "Nástěnka",
-      activeKey: "home",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "home"
     },
     "warehouses.html": {
       currentLabel: "Sklady",
-      activeKey: "warehouses",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "warehouses"
     },
     "hr.html": {
       currentLabel: "Lidé a směny",
-      activeKey: "hr",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "hr"
     },
     "approval-center.html": {
       currentLabel: "Schvalování",
-      activeKey: "approvals",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "approvals"
     },
     "approval-signing.html": {
       currentLabel: "Podpisové spisy",
-      activeKey: "approval-signing",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "approval-signing"
     },
     "tasks.html": {
       currentLabel: "Manažerský blok",
-      activeKey: "tasks",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "tasks"
     },
     "operations.html": {
       currentLabel: "Provoz",
-      activeKey: "operations",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "operations"
     },
     "routes.html": {
       currentLabel: "Trasy",
-      activeKey: "routes",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "routes"
     },
     "routes-create.html": {
       currentLabel: "Vytvořit trasu",
-      activeKey: "routes",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "routes"
     },
     "route-dispatch.html": {
       currentLabel: "Denní plán tras",
-      activeKey: "route-dispatch",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "route-dispatch"
     },
     "operator-territories.html": {
       currentLabel: "Oblasti operátorů",
-      activeKey: "operator-territories",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "operator-territories"
     },
     "territory-planner.html": {
       currentLabel: "Nový plán rajónů",
-      activeKey: "territory-planner",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: "Pracovní návrhy rajónů"
+      activeKey: "territory-planner"
     },
     "controlling.html": {
       currentLabel: "Kontrolní trasy",
-      activeKey: "controlling",
-      versionLabel: "Návrh verze",
-      versionValue: APP_VERSION,
-      versionNote: "PC část kontrolingu"
+      activeKey: "controlling"
     },
     "operational-requests.html": {
       currentLabel: "Požadavky a výdeje",
-      activeKey: "operational-requests",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "operational-requests"
     },
     "service-requests.html": {
       currentLabel: "Detailní technické karty · Servis",
-      activeKey: "technical-jobs",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "technical-jobs"
     },
     "technical-jobs.html": {
       currentLabel: "Detailní technické karty",
-      activeKey: "technical-jobs",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "technical-jobs"
     },
     "technical-overview.html": {
       currentLabel: "Technická práce",
-      activeKey: "technical-overview",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "technical-overview"
     },
     "machine-calibration.html": {
       currentLabel: "Kalibrace automatů",
-      activeKey: "machine-calibration",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "machine-calibration"
     },
     "machines.html": {
       currentLabel: "Stroje",
-      activeKey: "machines",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "machines"
     },
     "machine-pricing.html": {
       currentLabel: "Cenotvorba",
-      activeKey: "machine-pricing",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "machine-pricing"
     },
     "telemetry.html": {
       currentLabel: "Telemetrie",
-      activeKey: "telemetry",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "telemetry"
     },
     "machine-qr-print.html": {
       currentLabel: "QR štítky",
-      activeKey: "qr-labels",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "qr-labels"
     },
     "machine-qr.html": {
       currentLabel: "QR servis",
-      activeKey: "qr-service",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "qr-service"
     },
     "inventory.html": {
       currentLabel: "Inventář / zásoby",
-      activeKey: "inventory",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "inventory"
     },
     "price-label-print.html": {
       currentLabel: "Tisk cenovek",
-      activeKey: "price-labels",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "price-labels"
     },
     "purchases.html": {
       currentLabel: "Nákupy",
-      activeKey: "purchases-overview",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "purchases-overview"
     },
     "finance.html": {
       currentLabel: "Finance",
-      activeKey: "finance-overview",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "finance-overview"
     },
     "received-invoices.html": {
       currentLabel: "Doklady",
-      activeKey: "finance-documents",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "finance-documents"
     },
     "finance-ai.html": {
       currentLabel: "Doklady",
-      activeKey: "finance-documents",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "finance-documents"
     },
     "issued-invoices.html": {
       currentLabel: "Vystavené faktury",
-      activeKey: "finance-documents",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "finance-documents"
     },
     "liabilities.html": {
       currentLabel: "Platby",
-      activeKey: "finance-payments",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "finance-payments"
     },
     "payment-orders.html": {
       currentLabel: "Platby",
-      activeKey: "finance-payments",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "finance-payments"
     },
     "budget.html": {
       currentLabel: "Rozpočet",
-      activeKey: "budget",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "budget"
     },
     "cash-collection.html": {
       currentLabel: "Svoz hotovosti",
-      activeKey: "cash-collection",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "cash-collection"
     },
     "suppliers.html": {
       currentLabel: "Kontakty",
-      activeKey: "suppliers",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "suppliers"
     },
     "hr-planning.html": {
       currentLabel: "Plán směn",
-      activeKey: "hr-planning",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "hr-planning"
     },
     "reporty.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "payroll.html": {
       currentLabel: "Mzdy",
-      activeKey: "payroll",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "payroll"
     },
-    "payroll-run.html": { currentLabel: "Tvorba výplaty", activeKey: "payroll", versionLabel: "Aktuální verze", versionValue: APP_VERSION, versionNote: "" },
-    "payroll-registration.html": { currentLabel: "Registrace ČSSZ", activeKey: "payroll", versionLabel: "Aktuální verze", versionValue: APP_VERSION, versionNote: "" },
+    "payroll-run.html": { currentLabel: "Tvorba výplaty", activeKey: "payroll" },
+    "payroll-registration.html": { currentLabel: "Registrace ČSSZ", activeKey: "payroll" },
     "payroll-cards.html": {
       currentLabel: "Mzdové karty",
-      activeKey: "payroll-cards",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "payroll-cards"
     },
     "meeting-calendar.html": {
       currentLabel: "Kalendář a schůzky",
-      activeKey: "meeting-calendar",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "meeting-calendar"
     },
     "mail.html": {
       currentLabel: "E-mail",
-      activeKey: "mail",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "mail"
     },
     "datova-schranka.html": {
       currentLabel: "Datová schránka",
-      activeKey: "datova-schranka",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "datova-schranka"
     },
     "mail-settings.html": {
       currentLabel: "Nastavení e-mailu",
-      activeKey: "mail-settings",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "mail-settings"
     },
     "report-attendance.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "report-shift-overview.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "report-routes-daily.html": {
       currentLabel: "Denní vyhodnocení tras",
-      activeKey: "report-routes-daily",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "report-routes-daily"
     },
     "report-vehicles.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "report-route-kilometers.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "report-monthly-review.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "report-invoice-comparison.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "report-telemetry.html": {
       currentLabel: "Prodeje",
-      activeKey: "report-telemetry",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "report-telemetry"
     },
     "manager-review.html": {
       currentLabel: "Reporty",
-      activeKey: "reporty",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "reporty"
     },
     "settings.html": {
       currentLabel: "Nastavení",
-      activeKey: "settings",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "settings"
     },
     "employees.html": {
       currentLabel: "Zaměstnanci",
-      activeKey: "employees",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "employees"
     },
     "vehicles.html": {
       currentLabel: "Vozový park",
-      activeKey: "fleet",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "fleet"
     },
     "company.html": {
       currentLabel: "Nastavení",
-      activeKey: "settings",
-      versionLabel: "Aktuální verze",
-      versionValue: APP_VERSION,
-      versionNote: ""
+      activeKey: "settings"
     }
   };
 
@@ -508,6 +306,14 @@
       ]
     },
     {
+      key: "communication",
+      title: "Komunikace",
+      items: [
+        { key: "mail", href: "mail.html", label: "E-mail" },
+        { key: "datova-schranka", href: "datova-schranka.html", label: "Datová schránka" }
+      ]
+    },
+    {
       key: "management",
       title: "Řízení",
       items: [
@@ -531,8 +337,6 @@
             { key: "tasks", href: "tasks.html", label: "Manažerský blok" }
           ]
         },
-        { key: "mail", href: "mail.html", label: "E-mail" },
-        { key: "datova-schranka", href: "datova-schranka.html", label: "Datová schránka" },
         {
           key: "management-people",
           href: "hr.html",
@@ -603,24 +407,6 @@
     };
   }
 
-  function extractVersionNumber(value) {
-    const match = String(value || "").match(/(\d+\.\d+)/);
-    return match ? match[1] : "";
-  }
-
-  function compareVersions(a, b) {
-    const aParts = String(a || "").split(".").map((part) => Number(part || 0));
-    const bParts = String(b || "").split(".").map((part) => Number(part || 0));
-    const length = Math.max(aParts.length, bParts.length);
-
-    for (let index = 0; index < length; index += 1) {
-      const diff = (aParts[index] || 0) - (bParts[index] || 0);
-      if (diff !== 0) return diff;
-    }
-
-    return 0;
-  }
-
   function isItemActive(item) {
     const href = String(item.href || "");
     const hrefPath = href.split("?")[0];
@@ -678,6 +464,7 @@
     vehicle: '<path d="M5 17h14l-1-7a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2l-1 7Z"/><path d="M3 17h18M7 17v3M17 17v3M8 12h8"/>',
     invoice: '<path d="M6 2h9l4 4v16H6z"/><path d="M14 2v5h5M9 12h6M9 16h4"/><path d="m15 18 1.5 1.5L20 16"/>',
     telemetry: '<path d="M4 19V5M4 19h16"/><path d="m7 15 3-4 3 2 5-7"/><circle cx="18" cy="6" r="1"/>',
+    'datova-schranka': '<rect x="4" y="3" width="13" height="15" rx="2"/><path d="M8 7h5M8 11h5M4 13h3l2 3h3l2-3h3M17 7h2a1 1 0 0 1 1 1v11a2 2 0 0 1-2 2H8"/>',
     mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.2.37.53.69.9.9.34.2.73.3 1.1.3H21v4h-.09a1.7 1.7 0 0 0-1.51.8Z"/>',
     dot: '<circle cx="12" cy="12" r="3"/>'
@@ -689,7 +476,7 @@
     'stock-management': 'stock', inventory: 'stock', 'operational-requests': 'stock', 'purchases-recurring': 'stock',
     'technical-management': 'tools', 'technical-jobs': 'tools', 'service-requests': 'tools', 'machine-calibration': 'tools', 'qr-labels': 'machine',
     'finance-management': 'finance', 'finance-overview': 'finance', 'finance-documents': 'finance', 'finance-payments': 'finance', 'finance-ai': 'finance', 'received-invoices': 'finance', liabilities: 'finance', 'payment-orders': 'finance', 'finance-settings': 'settings', 'accountant-portal': 'finance', 'sales-invoices': 'finance', 'purchases-overview': 'finance', 'cash-collection': 'finance', budget: 'reports',
-    'management-work': 'tasks', approvals: 'tasks', tasks: 'tasks', mail: 'mail', 'datova-schranka': 'mail',
+    'management-work': 'tasks', approvals: 'tasks', tasks: 'tasks', mail: 'mail',
     'management-people': 'people', hr: 'people', 'hr-planning': 'people', 'meeting-calendar': 'calendar', employees: 'people',
     'management-reports': 'reports', reporty: 'reports', payroll: 'payroll',
     'report-attendance': 'calendar', 'report-shift-overview': 'clock', 'report-routes-daily': 'routes',
@@ -726,7 +513,7 @@
           <div class="nav-link-row">
             ${hasChildren
               ? `<button class="nav-parent-button ${activeClass}" type="button" data-collapse-nav="${item.key}" aria-expanded="${expanded ? "true" : "false"}" aria-controls="nav-children-${item.key}" title="${expanded ? "Sbalit" : "Rozbalit"}">${itemLabel}<span class="nav-chevron"></span></button>`
-              : `<a href="${item.href}" class="${activeClass}" data-nav-key="${item.key}">${itemLabel}</a>`}
+              : `<a href="${item.href}" class="${activeClass}" data-nav-key="${item.key}"${isActive ? ' aria-current="page"' : ""}>${itemLabel}</a>`}
           </div>
           ${childLinks}
         </div>
@@ -735,13 +522,17 @@
   }
 
   function renderDesktopNav() {
-    return `<nav class="nav">${navGroups.map((group) => renderNavLinks(group.items.filter((item) => item.key !== "shift"))).join("")}</nav>`;
+    const groups = navGroups.map((group) => {
+      const title = group.key === "today" ? "" : `<p class="nav-title">${group.title}</p>`;
+      return `<div class="nav-section">${title}${renderNavLinks(group.items.filter((item) => item.key !== "shift"))}</div>`;
+    });
+    return `<nav class="nav" aria-label="Hlavní menu">${groups.join("")}</nav>`;
   }
 
   function renderMobileLinks() {
     return navGroups.map((group) => {
       const flattenedItems = flattenNavItems(group.items);
-      const managementMobileKeys = ["approvals", "tasks", "datova-schranka", "hr", "hr-planning", "employees", "payroll", "payroll-cards", "reporty", "settings"];
+      const managementMobileKeys = ["approvals", "tasks", "hr", "hr-planning", "employees", "payroll", "payroll-cards", "reporty", "settings"];
       const filteredItems = group.key === "management"
         ? flattenedItems.filter((item) => !item.soon && managementMobileKeys.includes(item.key))
         : flattenedItems.filter((item) => !item.soon || ["home", "shift", "machines", "inventory", "purchases", "sales-invoices", "budget", "suppliers", "warehouses", "service", "fleet", "hr", "settings"].includes(item.key));
@@ -773,12 +564,6 @@
       </div>
 
       <div class="sidebar-bottom">
-        <div class="version-box">
-          <div class="version-label">${meta.versionLabel}</div>
-          <div class="version-value">${meta.versionValue}</div>
-          ${meta.versionNote ? `<div class="version-note">${meta.versionNote}</div>` : ""}
-          <button class="release-btn" type="button" id="openReleaseNotesButton" style="width:100%;margin-top:8px;padding:8px 10px;color:#fff;background:rgba(255,255,255,.06)">Novinky 1.8</button>
-        </div>
         <div class="sidebar-account" id="sidebarAccount" aria-label="Přihlášený uživatel">
           <div class="sidebar-account-avatar" id="sidebarAccountAvatar">OL</div>
           <div class="sidebar-account-copy"><strong id="sidebarAccountName">Přihlášený uživatel</strong><span id="sidebarAccountRole">Načítám profil…</span></div>
@@ -883,10 +668,14 @@
         padding: 0 8px;
       }
 
-      .nav {
+      .nav, .nav-section {
         display: grid;
-        gap: 4px;
+        gap: 3px;
       }
+
+      .nav-section + .nav-section { margin-top: 9px; }
+      .nav-section .nav-title { margin: 0 0 2px; }
+      .nav-section .nav-link-row a, .nav-section .nav-parent-button { min-height: 36px; }
 
       .nav-item-shell {
         display: grid;
@@ -1025,34 +814,6 @@
       .sidebar-bottom {
         margin-top: auto;
         padding: 10px 8px 4px;
-      }
-
-      .version-box {
-        padding: 10px;
-        border-radius: 10px;
-        background: rgba(255,255,255,0.04);
-        border: 1px solid rgba(255,255,255,0.08);
-      }
-
-      .version-label {
-        color: #7d818c;
-        font-size: 10px;
-        text-transform: uppercase;
-        letter-spacing: 0.1em;
-        margin-bottom: 6px;
-      }
-
-      .version-value {
-        font-size: 13px;
-        font-weight: 700;
-        color: #fff;
-        margin-bottom: 4px;
-      }
-
-      .version-note {
-        color: #a5a8b2;
-        font-size: 12px;
-        line-height: 1.5;
       }
 
       .sidebar-account {
@@ -1204,162 +965,6 @@
         padding: 0 10px;
       }
 
-      .release-backdrop {
-        position: fixed;
-        inset: 0;
-        display: none;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-        background: rgba(3, 4, 8, 0.74);
-        backdrop-filter: blur(10px);
-        z-index: 1200;
-      }
-
-      .release-backdrop.show {
-        display: flex;
-      }
-
-      .release-card {
-        width: min(100%, 560px);
-        background: rgba(16, 17, 22, 0.98);
-        border: 1px solid rgba(255,255,255,0.08);
-        border-radius: 24px;
-        box-shadow: 0 24px 70px rgba(0,0,0,0.42);
-        overflow: hidden;
-      }
-
-      .release-head {
-        padding: 22px 22px 16px;
-        border-bottom: 1px solid rgba(255,255,255,0.08);
-      }
-
-      .release-kicker {
-        display: inline-flex;
-        align-items: center;
-        padding: 7px 10px;
-        border-radius: 999px;
-        background: rgba(213,16,26,0.16);
-        border: 1px solid rgba(213,16,26,0.22);
-        color: #fff;
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        margin-bottom: 12px;
-      }
-
-      .release-head h2 {
-        margin: 0 0 8px;
-        color: #fff;
-        font-size: 28px;
-        line-height: 1.05;
-      }
-
-      .release-head p {
-        margin: 0;
-        color: #a5a8b2;
-        font-size: 14px;
-        line-height: 1.65;
-      }
-
-      .release-body {
-        padding: 18px 22px 22px;
-      }
-
-      .release-role-switch { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; margin:14px 22px 0; padding:4px; border-radius:8px; background:rgba(255,255,255,.06); }
-      .release-role-switch button { min-height:40px; border:0; border-radius:6px; background:transparent; color:#a5a8b2; font-weight:800; cursor:pointer; }
-      .release-role-switch button.active { background:#fff; color:#17191f; }
-      .release-role-note { margin:0 0 12px; color:#a5a8b2; font-size:13px; font-weight:700; }
-      .release-rule { margin-top:12px; padding:11px 14px; border-left:4px solid #66a9ff; background:rgba(102,169,255,.09); color:#cbd8ea; font-size:13px; line-height:1.5; }
-
-      .release-note {
-        margin-top: 14px;
-        color: #a5a8b2;
-        font-size: 13px;
-        line-height: 1.55;
-      }
-
-      .release-list {
-        display: grid;
-        gap: 10px;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-
-      .release-list li {
-        padding: 14px 14px 14px 42px;
-        border-radius: 16px;
-        background: rgba(255,255,255,0.03);
-        border: 1px solid rgba(255,255,255,0.06);
-        color: #f4f4f6;
-        font-size: 14px;
-        line-height: 1.55;
-        position: relative;
-      }
-
-      .release-list li::before {
-        content: "";
-        position: absolute;
-        left: 15px;
-        top: 18px;
-        width: 12px;
-        height: 12px;
-        border-radius: 999px;
-        background: #d5101a;
-        box-shadow: 0 0 14px rgba(213,16,26,0.45);
-      }
-
-      .release-footer {
-        display: flex;
-        justify-content: flex-end;
-        padding: 0 22px 22px;
-      }
-
-      .release-btn {
-        border: 1px solid rgba(255,255,255,0.08);
-        border-radius: 14px;
-        padding: 12px 16px;
-        cursor: pointer;
-        font-size: 14px;
-        font-weight: 800;
-        transition: 0.2s ease;
-      }
-
-      .release-btn.primary {
-        background: #d5101a;
-        color: #fff;
-      }
-
-      .release-btn.primary:hover {
-        background: #b90d16;
-      }
-
-      @media (max-width: 640px) {
-        .release-backdrop {
-          padding: 0;
-          align-items: flex-end;
-        }
-
-        .release-card {
-          width: 100%;
-          border-radius: 24px 24px 0 0;
-        }
-
-        .release-head h2 {
-          font-size: 24px;
-        }
-
-        .release-footer {
-          flex-direction: column;
-        }
-
-        .release-btn {
-          width: 100%;
-        }
-      }
-
       @media (max-width: 980px) {
         .layout {
           grid-template-columns: 1fr !important;
@@ -1398,25 +1003,18 @@
 
       :root[data-olvend-theme="light"] .sidebar,
       :root[data-olvend-theme="light"] .mobile-nav-toggle,
-      :root[data-olvend-theme="light"] .mobile-nav-panel,
-      :root[data-olvend-theme="light"] .release-card {
+      :root[data-olvend-theme="light"] .mobile-nav-panel {
         background: linear-gradient(180deg,#fff,#f7f8fa) !important;
         border-color: rgba(24,32,42,0.08) !important;
         box-shadow: 0 20px 48px rgba(15, 23, 42, 0.08);
       }
 
-      :root[data-olvend-theme="light"] .release-backdrop {
-        background: rgba(236, 240, 245, 0.64);
-      }
 
       :root[data-olvend-theme="light"] .brand-logo,
       :root[data-olvend-theme="light"] .nav a,
       :root[data-olvend-theme="light"] .nav-parent-button,
       :root[data-olvend-theme="light"] .mobile-nav-current,
       :root[data-olvend-theme="light"] .mobile-nav-panel a,
-      :root[data-olvend-theme="light"] .release-head h2,
-      :root[data-olvend-theme="light"] .release-list li,
-      :root[data-olvend-theme="light"] .version-value,
       :root[data-olvend-theme="light"] .title h1,
       :root[data-olvend-theme="light"] .page-header h1,
       :root[data-olvend-theme="light"] .page-header h2,
@@ -1441,10 +1039,6 @@
       :root[data-olvend-theme="light"] .global-nav-note,
       :root[data-olvend-theme="light"] .mobile-nav-label,
       :root[data-olvend-theme="light"] .mobile-nav-section-title,
-      :root[data-olvend-theme="light"] .release-head p,
-      :root[data-olvend-theme="light"] .release-note,
-      :root[data-olvend-theme="light"] .version-label,
-      :root[data-olvend-theme="light"] .version-note,
       :root[data-olvend-theme="light"] .title p,
       :root[data-olvend-theme="light"] .page-header p,
       :root[data-olvend-theme="light"] .content-card p,
@@ -1463,8 +1057,6 @@
       :root[data-olvend-theme="light"] .nav a:hover,
       :root[data-olvend-theme="light"] .nav-parent-button:hover,
       :root[data-olvend-theme="light"] .mobile-nav-panel a,
-      :root[data-olvend-theme="light"] .release-list li,
-      :root[data-olvend-theme="light"] .version-box,
       :root[data-olvend-theme="light"] .widget,
       :root[data-olvend-theme="light"] .kpi-card,
       :root[data-olvend-theme="light"] .action-card,
@@ -1591,7 +1183,6 @@
 
       :root[data-olvend-theme="light"] .logout-btn,
       :root[data-olvend-theme="light"] .btn.primary,
-      :root[data-olvend-theme="light"] .release-btn.primary,
       :root[data-olvend-theme="light"] .primary-btn,
       :root[data-olvend-theme="light"] .tool-btn.accent {
         color: #ffffff !important;
@@ -1937,100 +1528,6 @@
     document.head.appendChild(style);
   }
 
-  function renderReleaseModal(version, notes) {
-    return `
-      <div class="release-backdrop" id="releaseBackdrop" aria-hidden="true">
-        <div class="release-card" role="dialog" aria-modal="true" aria-labelledby="releaseTitle">
-          <div class="release-head">
-            <div class="release-kicker">Co je nového</div>
-            <h2 id="releaseTitle">${notes.title}</h2>
-            <p>${notes.subtitle}</p>
-          </div>
-          <div class="release-role-switch" id="releaseRoleSwitch">
-            <button class="active" type="button" data-release-role="operator">Operátorka</button>
-            <button type="button" data-release-role="warehouse">Sklad</button>
-            <button type="button" data-release-role="management">Vedení</button>
-          </div>
-          <div class="release-body">
-            <div id="releaseRoleContent"></div>
-            <div class="release-note">Po potvrzení se okno na tomto zařízení znovu neukáže.</div>
-          </div>
-          <div class="release-footer">
-            <button class="release-btn primary" type="button" id="releaseConfirmBtn">Začít používat ${version}</button>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  function setupReleaseNotes(force = false) {
-    const currentVersion = extractVersionNumber(meta.versionValue);
-    if (!currentVersion) return;
-    if (compareVersions(currentVersion, MIN_RELEASE_ANNOUNCEMENT) < 0) return;
-
-    const notes = RELEASE_NOTES[currentVersion];
-    if (!notes) return;
-
-    const seenVersion = localStorage.getItem(RELEASE_NOTES_KEY);
-    if (!force && seenVersion === currentVersion) return;
-
-    const wrapper = document.createElement("div");
-    wrapper.innerHTML = renderReleaseModal(currentVersion, notes);
-    document.body.appendChild(wrapper.firstElementChild);
-
-    const backdrop = document.getElementById("releaseBackdrop");
-    const confirmBtn = document.getElementById("releaseConfirmBtn");
-    if (!backdrop || !confirmBtn) return;
-
-    const roleContent = {
-      operator: { note: "Přehled pro operátorku", items: ["Trasa, zastávky a práce u automatu jsou na jednom místě.", "Cílená inventura ukáže jen rizikové položky.", "Nový mobilní Sklad vede převzetí, nakládku, vrácení i odpis.", "Rozpracovaná práce lépe zvládá slabý signál."], rule: "Skutečné doplnění, inventura i výjimka se zapisují přímo v kroku, kde vznikly." },
-      warehouse: { note: "Přehled pro skladníka", items: ["U vychystání je vidět, kdo zboží připravil a převzal.", "Expirace pracují s dostupnými šaržemi a dřívějším datem.", "Použitelné vratky a neprodejné odpisy jsou oddělené.", "Dodávky partnerům přicházejí rovnou do skladové fronty."], rule: "Sklad a vozidlo se mění až potvrzeným pohybem se skutečným množstvím." },
-      management: { note: "Přehled pro vedení a kontrolu", items: ["Trasy porovnávají plán, návštěvy, čas a svoz.", "Inventurní rozdíly mají vysvětlení a konečné rozhodnutí.", "Telemetrie pomáhá plánovat návštěvy podle zásob a prodejů.", "Požadavky a partnerské dodávky mají společnou historii."], rule: "Výjimky zůstávají průchodné, ale vždy dohledatelné." }
-    };
-    const renderRole = (role) => {
-      const data = roleContent[role] || roleContent.operator;
-      const host = document.getElementById("releaseRoleContent");
-      if (!host) return;
-      host.innerHTML = `<p class="release-role-note">${data.note}</p><ul class="release-list">${data.items.map((item) => `<li>${item}</li>`).join("")}</ul><div class="release-rule">${data.rule}</div>`;
-    };
-    document.getElementById("releaseRoleSwitch")?.addEventListener("click", (event) => {
-      const button = event.target.closest("[data-release-role]");
-      if (!button) return;
-      document.querySelectorAll("[data-release-role]").forEach((item) => item.classList.toggle("active", item === button));
-      renderRole(button.dataset.releaseRole);
-    });
-    renderRole("operator");
-
-    const closeModal = (markSeen) => {
-      if (markSeen) {
-        localStorage.setItem(RELEASE_NOTES_KEY, currentVersion);
-      }
-      backdrop.classList.remove("show");
-      backdrop.setAttribute("aria-hidden", "true");
-      window.setTimeout(() => {
-        backdrop.remove();
-      }, 160);
-    };
-
-    confirmBtn.addEventListener("click", () => closeModal(true));
-    backdrop.addEventListener("click", (event) => {
-      if (event.target === backdrop) {
-        closeModal(true);
-      }
-    });
-
-    document.addEventListener("keydown", function handleReleaseEscape(event) {
-      if (event.key === "Escape") {
-        closeModal(true);
-        document.removeEventListener("keydown", handleReleaseEscape);
-      }
-    });
-
-    requestAnimationFrame(() => {
-      backdrop.classList.add("show");
-      backdrop.setAttribute("aria-hidden", "false");
-    });
-  }
 
   function setupSidebarCollapsing(root) {
     root.querySelectorAll("[data-collapse-nav]").forEach((button) => {
@@ -2124,35 +1621,49 @@
     injectSidebarReorderStyles();
     sidebar.innerHTML = renderSidebar();
     setupSidebarCollapsing(sidebar);
-    sidebar.querySelector("#openReleaseNotesButton")?.addEventListener("click", () => setupReleaseNotes(true));
     refreshMailUnreadBadge();
     hydrateSidebarAccount();
   }
 
   window.addEventListener("olvend-mail-unread-changed", () => refreshMailUnreadBadge(false));
 
-  const mobileShell = document.querySelector(".mobile-nav-shell");
-  if (mobileShell) {
-    mobileShell.innerHTML = renderMobileShell();
-    if (mobileShell.hasAttribute("data-payroll-mobile-menu")) {
-      const toggle = mobileShell.querySelector(".mobile-nav-toggle");
-      toggle.addEventListener("click", () => {
-        const expanded = mobileShell.classList.toggle("open");
-        toggle.setAttribute("aria-expanded", String(expanded));
-      });
+  const mobileGlobalNav = document.querySelector(".mobile-global-nav");
+  let mobileShell = document.querySelector(".mobile-nav-shell");
+  if (!mobileShell && !mobileGlobalNav) {
+    const main = sidebar?.parentElement?.querySelector(":scope > main");
+    if (main) {
+      mobileShell = document.createElement("div");
+      mobileShell.className = "mobile-nav-shell";
+      main.prepend(mobileShell);
     }
   }
+  if (mobileShell) {
+    mobileShell.innerHTML = renderMobileShell();
+    const toggle = mobileShell.querySelector(".mobile-nav-toggle");
+    const setExpanded = (expanded) => {
+      mobileShell.classList.toggle("open", expanded);
+      toggle.setAttribute("aria-expanded", String(expanded));
+    };
+    mobileShell.addEventListener("click", (event) => {
+      if (!toggle.contains(event.target)) return;
+      // The shared menu handles toggling before legacy page handlers reach the button.
+      event.stopPropagation();
+      setExpanded(!mobileShell.classList.contains("open"));
+    }, true);
+    document.addEventListener("click", (event) => {
+      if (!mobileShell.contains(event.target)) setExpanded(false);
+    });
+    mobileShell.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !mobileShell.classList.contains("open")) return;
+      setExpanded(false);
+      toggle.focus();
+    });
+  }
 
-  const mobileGlobalNav = document.querySelector(".mobile-global-nav");
   if (mobileGlobalNav) {
     mobileGlobalNav.innerHTML = renderMobileGlobalNav();
   }
 
   injectSidebarReorderStyles();
 
-  try {
-    setupReleaseNotes();
-  } catch (error) {
-    console.error("Release notes init failed:", error);
-  }
 })();
