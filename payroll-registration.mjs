@@ -1,5 +1,5 @@
 import { supabase } from './supabase.js'
-import { beginPayrollIsds, initializePayrollIsds } from './payroll-isds.mjs'
+import { beginPayrollIsds, initializePayrollIsds } from './payroll-isds.mjs?v=datova-schranka'
 import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
 import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs'
 

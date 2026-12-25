@@ -337,6 +337,13 @@
       versionValue: APP_VERSION,
       versionNote: ""
     },
+    "datova-schranka.html": {
+      currentLabel: "Datová schránka",
+      activeKey: "datova-schranka",
+      versionLabel: "Aktuální verze",
+      versionValue: APP_VERSION,
+      versionNote: ""
+    },
     "mail-settings.html": {
       currentLabel: "Nastavení e-mailu",
       activeKey: "mail-settings",
@@ -525,6 +532,7 @@
           ]
         },
         { key: "mail", href: "mail.html", label: "E-mail" },
+        { key: "datova-schranka", href: "datova-schranka.html", label: "Datová schránka" },
         {
           key: "management-people",
           href: "hr.html",
@@ -681,7 +689,7 @@
     'stock-management': 'stock', inventory: 'stock', 'operational-requests': 'stock', 'purchases-recurring': 'stock',
     'technical-management': 'tools', 'technical-jobs': 'tools', 'service-requests': 'tools', 'machine-calibration': 'tools', 'qr-labels': 'machine',
     'finance-management': 'finance', 'finance-overview': 'finance', 'finance-documents': 'finance', 'finance-payments': 'finance', 'finance-ai': 'finance', 'received-invoices': 'finance', liabilities: 'finance', 'payment-orders': 'finance', 'finance-settings': 'settings', 'accountant-portal': 'finance', 'sales-invoices': 'finance', 'purchases-overview': 'finance', 'cash-collection': 'finance', budget: 'reports',
-    'management-work': 'tasks', approvals: 'tasks', tasks: 'tasks', mail: 'mail',
+    'management-work': 'tasks', approvals: 'tasks', tasks: 'tasks', mail: 'mail', 'datova-schranka': 'mail',
     'management-people': 'people', hr: 'people', 'hr-planning': 'people', 'meeting-calendar': 'calendar', employees: 'people',
     'management-reports': 'reports', reporty: 'reports', payroll: 'payroll',
     'report-attendance': 'calendar', 'report-shift-overview': 'clock', 'report-routes-daily': 'routes',
@@ -733,7 +741,7 @@
   function renderMobileLinks() {
     return navGroups.map((group) => {
       const flattenedItems = flattenNavItems(group.items);
-      const managementMobileKeys = ["approvals", "tasks", "hr", "hr-planning", "employees", "payroll", "payroll-cards", "reporty", "settings"];
+      const managementMobileKeys = ["approvals", "tasks", "datova-schranka", "hr", "hr-planning", "employees", "payroll", "payroll-cards", "reporty", "settings"];
       const filteredItems = group.key === "management"
         ? flattenedItems.filter((item) => !item.soon && managementMobileKeys.includes(item.key))
         : flattenedItems.filter((item) => !item.soon || ["home", "shift", "machines", "inventory", "purchases", "sales-invoices", "budget", "suppliers", "warehouses", "service", "fleet", "hr", "settings"].includes(item.key));
