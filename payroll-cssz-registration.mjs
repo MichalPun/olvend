@@ -59,7 +59,9 @@ export function estimateNkpz(contract, contracts) {
 export function readCsszExport(source) {
   const root = readFilingXml(source).documentElement
   if (root.localName !== 'ExportZamestnancu') throw new Error('Zvolte XML export ze služby Seznam zaměstnanců ČSSZ.')
-  return Array.from(root.children).filter(row => row.localName === 'Zamestnanec').map(row => {
+  const records = Array.from(root.children).flatMap(node =>
+    node.localName === 'Zamestnanci' ? Array.from(node.children) : [node])
+  return records.filter(row => row.localName === 'Zamestnanec').map(row => {
     const fields = Object.fromEntries(Array.from(row.children).map(child => [child.localName, child.textContent.trim()]))
     return { payer: fields.VariabilniSymbol, nationalId: nationalId(fields.RodneCislo), date: fields.PojistnyVztahOd,
       end: fields.PojistnyVztahDo || '', activity: fields.KodDruhuCinnosti,
