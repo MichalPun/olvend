@@ -24,7 +24,7 @@ create table if not exists public.payroll_isds_submissions (
   token text primary key check (token ~ '^[0-9]{20}$'),
   employee_id uuid not null references public.employees(id),
   mode text not null check (mode in ('test', 'production')),
-  state text not null check (state in ('login', 'confirming', 'concept', 'sending', 'sent', 'declined', 'failed', 'unconfirmed')),
+  state text not null,
   expires_at timestamptz not null,
   created_at timestamptz not null default now(),
   callback_id text,
@@ -34,8 +34,23 @@ create table if not exists public.payroll_isds_submissions (
 );
 
 alter table public.payroll_isds_submissions
-  add column if not exists transport text not null default 'gateway'
-  check (transport in ('gateway', 'mobile-test'));
+  add column if not exists transport text not null default 'gateway',
+  drop constraint if exists payroll_isds_submissions_state_check,
+  drop constraint if exists payroll_isds_submissions_transport_check,
+  drop constraint if exists payroll_isds_submissions_mobile_check_guard;
+
+alter table public.payroll_isds_submissions
+  add constraint payroll_isds_submissions_state_check
+    check (state in ('login', 'confirming', 'concept', 'sending', 'sent', 'declined', 'failed', 'unconfirmed', 'verified')),
+  add constraint payroll_isds_submissions_transport_check
+    check (transport in ('gateway', 'mobile-test', 'mobile-check')),
+  add constraint payroll_isds_submissions_mobile_check_guard check (
+    (transport <> 'mobile-check' and state <> 'verified') or
+    (transport = 'mobile-check' and mode = 'production'
+      and state in ('login', 'confirming', 'verified', 'declined', 'failed')
+      and message_id is null and concept_id is null and callback_id is null
+      and (state in ('login', 'confirming') or payload is null))
+  );
 
 alter table public.payroll_isds_submissions enable row level security;
 revoke all on public.payroll_isds_submissions from public, anon, authenticated;

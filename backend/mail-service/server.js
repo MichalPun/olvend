@@ -5,7 +5,7 @@ import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
 import { simpleParser } from 'mailparser'
 import { stampInvoicePdf, stampedInvoiceFileName } from './finance-invoice-stamp.mjs'
-import { createMobileTestFlow, readMobileTestSettings } from './isds-mobile-test.mjs'
+import { createMobileTestFlow, readMobileCheckSettings, readMobileTestSettings } from './isds-mobile-test.mjs'
 import { createPayrollGateway, readGatewayConfig } from './isds-payroll.mjs'
 import { parseBapaOrderEmail } from './bapa-order-parser.mjs'
 
@@ -504,6 +504,9 @@ const payrollGateway = createPayrollGateway({
 const mobileTestSettings = encryptionKey ? readMobileTestSettings(process.env) : null
 const payrollMobileTest = createMobileTestFlow({ settings: mobileTestSettings, encrypt, decrypt, store: payrollIsdsStore })
 
+const mobileCheckSettings = encryptionKey ? readMobileCheckSettings(process.env) : null
+const payrollMobileCheck = createMobileTestFlow({ settings: mobileCheckSettings, encrypt, decrypt, store: payrollIsdsStore })
+
 async function routePayrollGateway(req, res, employee, action) {
   const requestOrigin = req.headers.origin
   if (requestOrigin !== ALLOWED_ORIGIN) return send(req, res, 403, { error: 'Přístup k podání ISDS je povolen z OLVENDU.' })
@@ -514,8 +517,13 @@ async function routePayrollGateway(req, res, employee, action) {
   const { data, error } = await access.rpc('has_payroll_card_access')
   if (error || !data) return send(req, res, 403, { error: 'K podání potřebujete mzdovou roli.' })
   const context = { employee: employee.id, action, input: await body(req) }
-  const result = action.startsWith('mobile-') ? await payrollMobileTest(context) : await payrollGateway(context)
-  if (action === 'status') result.mobileTestAvailable = Boolean(mobileTestSettings)
+  const handler = action.startsWith('mobile-check-') ? payrollMobileCheck
+    : action.startsWith('mobile-') ? payrollMobileTest : payrollGateway
+  const result = await handler(context)
+  if (action === 'status') {
+    result.mobileTestAvailable = Boolean(mobileTestSettings)
+    result.mobileCheckAvailable = Boolean(mobileCheckSettings)
+  }
   res.writeHead(200, { ...cors(req), 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' })
   res.end(JSON.stringify(result))
 }
@@ -529,7 +537,7 @@ async function route(req, res) {
   }
   if (req.method === 'GET' && url.pathname === '/finance/invoice-stamped') return stampedInvoice(req, res, url)
   const employee = await currentEmployee(req)
-  const gateway = /^\/payroll\/isds\/(status|history|begin|resume|mobile-begin|mobile-status|mobile-send)$/.exec(url.pathname)
+  const gateway = /^\/payroll\/isds\/(status|history|begin|resume|mobile-begin|mobile-status|mobile-send|mobile-check-begin|mobile-check-status)$/.exec(url.pathname)
   if (req.method === 'POST' && gateway) return routePayrollGateway(req, res, employee, gateway[1])
 
   if (url.pathname.startsWith('/finance/')) requireFinanceManager(employee)

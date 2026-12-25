@@ -123,7 +123,7 @@ function soap(config, endpoint, content, action = '', password) {
 export function createPayrollGateway({ store, encrypt, decrypt, config, exchange = soap }) {
   const view = entry => ({
     state: entry.state, messageId: entry.message_id, reference: entry.token, mode: entry.mode, createdAt: entry.created_at, expiresAt: entry.expires_at, transport: entry.transport,
-    ...(['login', 'concept'].includes(entry.state) && entry.transport !== 'mobile-test' && config?.mode === entry.mode && Date.parse(entry.expires_at) > Date.now()
+    ...(['login', 'concept'].includes(entry.state) && entry.transport === 'gateway' && config?.mode === entry.mode && Date.parse(entry.expires_at) > Date.now()
       ? { url: gatewayUrl(config, entry.token, entry.concept_id) } : {}),
   })
   return async ({ employee, action, input }) => {
@@ -133,7 +133,7 @@ export function createPayrollGateway({ store, encrypt, decrypt, config, exchange
     if (action === 'begin') {
       const file = attachment(input, config)
       const token = Array.from({ length: 5 }, () => String(randomInt(10000)).padStart(4, '0')).join('')
-      await store.create({ token, employee_id: employee, mode: config.mode, state: 'login',
+      await store.create({ token, employee_id: employee, mode: config.mode, transport: 'gateway', state: 'login',
         expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
         payload: encrypt(JSON.stringify(file)),
       })
@@ -144,7 +144,7 @@ export function createPayrollGateway({ store, encrypt, decrypt, config, exchange
       throw wsError('Návratový odkaz ISDS je neplatný.')
     }
     const entry = await store.find(reference, employee)
-    if (!entry || entry.transport === 'mobile-test' || entry.mode !== config.mode) throw wsError('Podání nebylo nalezeno.', 404)
+    if (!entry || entry.transport !== 'gateway' || entry.mode !== config.mode) throw wsError('Podání nebylo nalezeno.', 404)
     if (['sent', 'declined', 'failed', 'unconfirmed'].includes(entry.state)) return view(entry)
     if (Date.parse(entry.expires_at) <= Date.now()) throw wsError('Platnost otevřeného podání vypršela.', 422)
     if (entry.state === 'concept' && entry.callback_id === sessionId) return view(entry)

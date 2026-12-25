@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { createMobileTestClient, createMobileTestFlow, readMobileTestSettings } from '../backend/mail-service/isds-mobile-test.mjs'
+import { createPayrollGateway } from '../backend/mail-service/isds-payroll.mjs'
+import { createMobileTestClient, createMobileTestFlow, readMobileCheckSettings, readMobileTestSettings } from '../backend/mail-service/isds-mobile-test.mjs'
 
 const env = {
   OLVEND_ISDS_MOBILE_TEST_USERNAME: 'fictional-test-user',
@@ -75,7 +76,7 @@ assert.equal(started.state, 'login')
 assert.equal(started.messageId, undefined)
 assert.equal((await flow({ employee, action: 'mobile-status', input })).state, 'login')
 await assert.rejects(flow({ employee, action: 'mobile-send', input }), /potvrzení přihlášení/)
-await assert.rejects(flow({ employee: 'another-user', action: 'mobile-status', input }), /nebylo nalezeno/)
+await assert.rejects(flow({ employee: 'another-user', action: 'mobile-status', input }), /nebyla nalezena/)
 mobileStatus = 2
 assert.equal((await flow({ employee, action: 'mobile-status', input })).state, 'ready')
 assert.ok(!requests.includes('/apps/DS/dz'))
@@ -99,3 +100,72 @@ await assert.rejects(flow({ employee, action: 'mobile-status', input: wrong }), 
 assert.ok(!records.get(wrong.reference).payload)
 assert.equal(requests.filter(path => path === '/apps/DS/dz').length, 1)
 console.log('Mobilní klíč: potvrzení a odmítnutí přihlášení, ověření schránky, samostatné odeslání a odhlášení prošly proti simulovanému ISDS.')
+
+const checkEnv = {
+  OLVEND_ISDS_MOBILE_CHECK_USERNAME: 'fictional-company-user',
+  OLVEND_ISDS_MOBILE_CHECK_CODE: 'fictional-company-code',
+  OLVEND_ISDS_MOBILE_CHECK_SENDER: 'sender1',
+}
+const checkSettings = readMobileCheckSettings(checkEnv)
+assert.ok(checkSettings?.verifyOnly)
+assert.equal(readMobileCheckSettings({ ...checkEnv, OLVEND_ISDS_MOBILE_CHECK_CODE: '' }), null)
+const checkRequests = []
+let checkedSender = 'sender1'
+const checkEndpoint = 'https://www.datovka.gov.cz/apps/DS/DsManage'
+const checkClient = createMobileTestClient(checkSettings, async (url, options) => {
+  assert.equal(url.origin, 'https://www.datovka.gov.cz')
+  assert.equal(options.redirect, 'manual')
+  checkRequests.push(url.pathname)
+  if (url.pathname === '/as/processLogin') {
+    assert.equal(url.searchParams.get('uri'), checkEndpoint)
+    assert.equal(url.searchParams.get('applicationName'), 'OLVEND – ověření datovky')
+    return new Response(null, { status: 302, headers: {
+      'set-cookie': options.headers.Cookie ? 'IPCZ-X-COOKIE=check-session' : 'S-COOKIE=check-pending',
+    } })
+  }
+  assert.equal(options.headers.Authorization, undefined)
+  if (url.pathname === '/as/mepWsStateUpdate2') {
+    assert.equal(options.headers.Cookie, 'S-COOKIE=check-pending')
+    return Response.json({ status: 2 })
+  }
+  assert.equal(options.headers.Cookie, 'IPCZ-X-COOKIE=check-session')
+  if (url.pathname === '/as/processLogout') {
+    assert.equal(url.searchParams.get('uri'), checkEndpoint)
+    return new Response(null, { status: 302 })
+  }
+  assert.equal(url.href, checkEndpoint)
+  assert.match(options.body, /<GetOwnerInfoFromLogin xmlns="http:\/\/isds.czechpoint.cz\/v20"><dbDummy\/><\/GetOwnerInfoFromLogin>/)
+  assert.doesNotMatch(options.body, /CreateMessage|REGZEC/)
+  return new Response(`<GetOwnerInfoFromLoginResponse><dbOwnerInfo><dbID>${checkedSender}</dbID></dbOwnerInfo><dbStatus><dbStatusCode>0000</dbStatusCode></dbStatus></GetOwnerInfoFromLoginResponse>`)
+})
+const checkFlow = createMobileTestFlow({
+  settings: checkSettings, store, client: checkClient,
+  encrypt: value => `test:${value}`, decrypt: value => value.slice(5),
+})
+const activeCheck = await checkFlow({ employee, action: 'mobile-check-begin', input: { xml: '<REGZEC/>' } })
+await assert.rejects(checkFlow({ employee, action: 'mobile-check-send', input: activeCheck }), /neodesílá/)
+await assert.rejects(checkClient.send('IPCZ-X-COOKIE=check-session', activeCheck.reference), /neodesílá/)
+await assert.rejects(flow({ employee, action: 'mobile-status', input: activeCheck }), /nebyla nalezena/)
+const productionGateway = createPayrollGateway({
+  config: { mode: 'production' }, store: { ...store, history: () => [...records.values()] },
+  exchange: () => assert.fail('Kontrolu přihlášení nelze převzít odesílací bránou.'),
+})
+const history = await productionGateway({ employee, action: 'history' })
+assert.equal(history.find(row => row.reference === activeCheck.reference).url, undefined)
+await assert.rejects(productionGateway({
+  employee, action: 'resume', input: { reference: activeCheck.reference, sessionId: '01-012345678901234567890123456789ab' },
+}), /nebylo nalezeno/)
+const checked = await checkFlow({ employee, action: 'mobile-check-status', input: activeCheck })
+assert.equal(checked.state, 'verified')
+assert.equal(checked.mailboxId, checkSettings.sender)
+assert.equal(checked.messageId, undefined)
+assert.equal(checked.recipient, undefined)
+assert.equal(records.get(activeCheck.reference).payload, null)
+assert.deepEqual(checkRequests, ['/as/processLogin', '/as/mepWsStateUpdate2', '/as/processLogin', '/apps/DS/DsManage', '/as/processLogout'])
+checkedSender = 'wrong01'
+const wrongCheck = await checkFlow({ employee, action: 'mobile-check-begin', input: {} })
+await assert.rejects(checkFlow({ employee, action: 'mobile-check-status', input: wrongCheck }), /schránka neodpovídá/)
+assert.equal(records.get(wrongCheck.reference).state, 'failed')
+assert.equal(records.get(wrongCheck.reference).payload, null)
+assert.equal(checkRequests.at(-1), '/as/processLogout')
+console.log('Ověření na produkční adrese ISDS volá jen přihlášení, ověření ID schránky a odhlášení. Test prošel se simulovaným ISDS.')

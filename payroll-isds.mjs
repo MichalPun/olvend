@@ -35,6 +35,7 @@ export async function beginPayrollIsds(file) {
 const states = {
   login: 'Čeká na přihlášení do ISDS', confirming: 'Zpracovává se přihlášení',
   concept: 'Koncept čeká na potvrzení v ISDS', sending: 'Zjišťuje se výsledek',
+  verified: 'Přihlášení do firemní datovky ověřeno',
   sent: 'Odesláno přes ISDS', declined: 'Odmítnuto uživatelem', failed: 'Koncept se nepodařilo vytvořit',
   unconfirmed: 'Výsledek odeslání nepotvrzen',
 }
@@ -51,24 +52,34 @@ export async function initializePayrollIsds(host) {
   const mobile = host.querySelector('[data-isds-mobile]')
   const mobileSend = host.querySelector('[data-isds-mobile-send]')
   let mobileReference
+  let mobileCheckAvailable = false
+  let mobileTestAvailable = false
 
-  async function followMobile(reference) {
+  async function followMobile(reference, verifyOnly) {
+    const prefix = verifyOnly ? 'mobile-check' : 'mobile'
     mobile.disabled = true
     mobileSend.hidden = true
     try {
-      mobileReference = reference || (await call('mobile-begin')).reference
-      status.textContent = 'Na telefonu potvrďte přihlášení OLVEND – test mezd.'
+      mobileReference = reference || (await call(`${prefix}-begin`)).reference
+      status.textContent = verifyOnly
+        ? 'Na telefonu potvrďte přihlášení OLVEND – ověření datovky.'
+        : 'Na telefonu potvrďte přihlášení OLVEND – test mezd.'
       const deadline = Date.now() + 240000
       while (Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 2000))
-        const result = await call('mobile-status', { reference: mobileReference })
-        if (result.state === 'ready') {
+        const result = await call(`${prefix}-status`, { reference: mobileReference })
+        if (result.state === 'verified') {
+          status.textContent = `Přihlášení do firemní datovky ${result.mailboxId} ověřeno.`
+          await renderHistory()
+          return
+        }
+        if (!verifyOnly && result.state === 'ready') {
           status.textContent = `Přihlášení potvrzeno. Zkušební zpráva půjde do testovací schránky ${result.recipient}.`
           mobileSend.hidden = false
           return
         }
         if (['declined', 'failed'].includes(result.state)) {
-          status.textContent = 'Přihlášení nebylo potvrzeno. Zkušební zpráva nebyla odeslána.'
+          status.textContent = 'Přihlášení nebylo potvrzeno.'
           return
         }
       }
@@ -77,7 +88,7 @@ export async function initializePayrollIsds(host) {
       status.textContent = error.message
     } finally { mobile.disabled = !mobileSend.hidden }
   }
-  mobile.onclick = () => followMobile()
+  mobile.onclick = () => followMobile(null, mobileCheckAvailable)
 
   mobileSend.onclick = async () => {
     if (!mobileReference) return
@@ -99,8 +110,11 @@ export async function initializePayrollIsds(host) {
     const timestamp = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'short', timeStyle: 'short' })
     entries.replaceChildren(...records.map(record => {
       const item = document.createElement('li')
-      const state = record.transport === 'mobile-test' && record.state === 'concept'
-        ? 'Přihlášeno Mobilním klíčem' : states[record.state] || 'Neznámý stav'
+      const mobileCheck = record.transport === 'mobile-check'
+      const mobileTest = record.transport === 'mobile-test'
+      let state = states[record.state] || 'Neznámý stav'
+      if ((mobileCheck || mobileTest) && record.state === 'failed') state = 'Přihlášení se nepodařilo'
+      if (mobileTest && record.state === 'concept') state = 'Přihlášeno Mobilním klíčem'
       item.textContent = (record.createdAt ? timestamp.format(new Date(record.createdAt)) + ' · ' : '') +
         (record.mode === 'test' ? 'Test · ' : '') + state +
         (record.messageId ? ` · datová zpráva ${record.messageId}` : '')
@@ -111,13 +125,14 @@ export async function initializePayrollIsds(host) {
         resume.textContent = record.state === 'login' ? 'Pokračovat k přihlášení' : 'Otevřít koncept'
         resume.onclick = () => openGateway(record)
         item.append(' ', resume)
-      } else if (!mobile.hidden && record.transport === 'mobile-test' && ['login', 'concept'].includes(record.state)
-          && Date.parse(record.expiresAt) > Date.now()) {
+      } else if (Date.parse(record.expiresAt) > Date.now() &&
+        ((mobileCheck && mobileCheckAvailable && record.state === 'login') ||
+          (mobileTest && mobileTestAvailable && ['login', 'concept'].includes(record.state)))) {
         const resume = document.createElement('button')
         resume.type = 'button'
         resume.className = 'switch'
         resume.textContent = 'Pokračovat ve zkoušce'
-        resume.onclick = () => { if (!mobile.disabled) void followMobile(record.reference) }
+        resume.onclick = () => { if (!mobile.disabled) void followMobile(record.reference, mobileCheck) }
         item.append(' ', resume)
       }
       return item
@@ -130,14 +145,18 @@ export async function initializePayrollIsds(host) {
   }
   try {
     const configuration = await call('status')
-    status.textContent = configuration.mobileTestAvailable
-      ? 'Mobilní klíč je připravený pro zkušební zprávy bez mzdových údajů.'
+    mobileCheckAvailable = configuration.mobileCheckAvailable === true
+    mobileTestAvailable = configuration.mobileTestAvailable === true
+    status.textContent = mobileCheckAvailable
+      ? 'Připraveno k ověření přihlášení do firemní datovky přes Mobilní klíč.'
+      : mobileTestAvailable ? 'Mobilní klíč je připravený pro zkušební zprávy bez mzdových údajů.'
       : configuration.available ? configuration.mode === 'test'
       ? 'Testovací brána posílá pouze zkušební XML bez mzdových údajů.'
       : 'Po kontrole XML pokračujete na přihlášení a potvrzení v datové schránce.'
       : 'Odesílací brána ISDS zatím není propojená.'
     test.hidden = configuration.mode !== 'test'
-    mobile.hidden = !configuration.mobileTestAvailable
+    mobile.hidden = !mobileCheckAvailable && !mobileTestAvailable
+    if (mobileCheckAvailable) mobile.textContent = 'Ověřit přihlášení do firemní datovky'
     if (gatewayError) {
       status.textContent = 'Datová schránka nepotvrdila dokončení akce. Ověřte výsledek v historii podání.'
     } else if (sessionId && reference) {
