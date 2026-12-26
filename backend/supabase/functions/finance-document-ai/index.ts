@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { XMLParser } from 'https://esm.sh/fast-xml-parser@4.5.3'
 import * as XLSX from 'npm:xlsx@0.18.5'
 import {
-  CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, normalizeExtraction,
+  CATEGORY_KEYS, applyRules, matchProduct, matchSupplier, matchVehicleRegistration, normalizeExtraction,
   normalizeText, outputText, parseCnbDailyRate, sameDocumentNumber, settlementPaymentState, unknownDocumentDisposition, validateExtraction
 } from '../_shared/finance-ai/core.mjs'
 import {decodeXmlText,deterministicDocumentKind,inferDueDate,isPayrollSupportingAttachment,normalizeInstruction,normalizePdfBankStatement,parseGpc} from '../_shared/finance-ai/intake-routing.mjs'
@@ -991,15 +991,14 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
       }
     })
   } else if (category?.default_action_type==='vehicle_expense') {
-    const vehicle=context.vehicles.find((row:any)=>String(row.id)===String(applied.vehicle_id||'')) || bestTarget(applied.target_hint,context.vehicles,['name','plate','brand','model'])
+    const vehicle=matchVehicleRegistration(extraction,context.vehicles)
     if (!vehicle) questions.push({
       invoice_id:invoice.id,question_key:'vehicle_target',question:'Ke kterému vozidlu tento náklad patří?',
-      explanation:'Bez vozidla nelze PHM nebo servis správně zapsat.',answer_type:'entity',
-      options:context.vehicles.map((row:any)=>({value:row.id,label:`${row.name} · ${row.plate}`})),blocking:true,
-      rule_matcher:{supplier_company_id:applied.supplier_company_id},rule_outcome:{vehicle_id:'$answer'}
+      explanation:'Z dokladu se nepodařilo rozpoznat jednoznačnou registrační značku.',answer_type:'entity',
+      options:context.vehicles.map((row:any)=>({value:row.id,label:`${row.name} · ${row.plate}`})),blocking:true
     })
     actions.push({ invoice_id:invoice.id,action_type:'vehicle_expense',status:vehicle?'ready':'waiting_input',title:'Zapsat náklad vozidla',
-      description:'Vytvoří provozní náklad ve vozovém parku.',requires_confirmation:!applied.applied_rule_ids?.length,
+      description:'Vytvoří provozní náklad ve vozovém parku.',requires_confirmation:true,
       idempotency_key:uniqueKey('vehicle_expense',invoice.id),payload:{vehicle_id:vehicle?.id || null,vehicle_label:vehicle?`${vehicle.name} · ${vehicle.plate}`:null,vehicle_category:applied.category_key==='fuel'?'fuel_card':applied.category_key==='vehicle_insurance'?'insurance':'repair'} })
   } else if (category?.default_action_type==='service_link') {
     const machine=context.machines.find((row:any)=>String(row.id)===String(applied.machine_id||'')) || bestTarget(applied.target_hint,context.machines,['evidence_number','name'])
