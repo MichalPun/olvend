@@ -184,8 +184,11 @@ export function matchProduct(line, mappings = [], products = [], supplierId = nu
 export function applyRules(doc, rules = []) {
   const output = structuredClone(doc)
   const supplierName = normalizeText(output.supplier_name)
+  const invoiceMatchers = new Set(['supplier_company_id', 'supplier_name_contains', 'category_key'])
   for (const rule of [...rules].filter(row => row.active !== false).sort((a, b) => Number(a.priority || 100) - Number(b.priority || 100))) {
     const matcher = rule.matcher || {}, outcome = rule.outcome || {}
+    const matcherKeys = Object.keys(matcher)
+    if ((!matcherKeys.length && rule.scope !== 'global') || matcherKeys.some(key => !invoiceMatchers.has(key) || !matcher[key])) continue
     if (matcher.supplier_company_id && String(matcher.supplier_company_id) !== String(output.supplier_company_id || '')) continue
     if (matcher.supplier_name_contains && !supplierName.includes(normalizeText(matcher.supplier_name_contains))) continue
     if (matcher.category_key && matcher.category_key !== output.category_key) continue
@@ -202,6 +205,18 @@ export function applyRules(doc, rules = []) {
     output.applied_rule_ids = [...(output.applied_rule_ids || []), rule.id]
   }
   return output
+}
+
+export function matchVehicleRegistration(extraction, vehicles) {
+  const documentText = normalizeText([extraction.target_hint, extraction.operational_summary].filter(Boolean).join(' '))
+  const matches = vehicles.filter(vehicle => {
+    const registration = normalizeText(vehicle.plate).replaceAll(' ', '')
+    if (registration.length < 6) return false
+    // The extracted RZ may contain spaces or hyphens, but must be a complete identifier.
+    const pattern = new RegExp(`(?:^| )${[...registration].join(' ?')}(?: |$)`)
+    return pattern.test(documentText)
+  })
+  return matches.length === 1 ? matches[0] : null
 }
 
 export function stateForPlan({ openQuestions = 0, actions = [] } = {}) {

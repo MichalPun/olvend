@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { applyRules, documentNumberKeys, matchProduct, normalizeExtraction, parseCnbDailyRate, sameDocumentNumber, settlementPaymentState, stateForPlan, unknownDocumentDisposition, validateExtraction } from './core.mjs'
+import { applyRules, documentNumberKeys, matchProduct, matchVehicleRegistration, normalizeExtraction, parseCnbDailyRate, sameDocumentNumber, settlementPaymentState, stateForPlan, unknownDocumentDisposition, validateExtraction } from './core.mjs'
 
 test('normalizes and validates a balanced invoice', () => {
   const doc = normalizeExtraction({
@@ -49,6 +49,26 @@ test('matches a supplier item mapping deterministically', () => {
   const result = matchProduct({supplier_item_code:'ABC',description:'Káva'},[{id:1,supplier_id:3,product_id:8,supplier_item_code:'ABC'}],[{id:8,name:'Káva'}],3)
   assert.equal(result.product.id,8)
   assert.equal(result.confidence,100)
+})
+
+test('bank and supplier-line matchers cannot change the invoice category', () => {
+  const doc = {supplier_company_id:'25097733',category_key:'consumables',requires_physical_receipt:true}
+  const rules = [
+    {id:18,scope:'supplier',matcher:{bank_counterparty_name:'a bank payee'},outcome:{category_key:'software'}},
+    {id:4,scope:'supplier_line',matcher:{supplier_company_id:'25097733',supplier_item_code:'5.9058'},outcome:{product_id:281}}
+  ]
+  assert.deepEqual(applyRules(doc,rules),doc)
+})
+
+test('picks the vehicle identified on the document and leaves unclear cases for review', () => {
+  const kangoo = {id:1,name:'Renault Kangoo',plate:'2TX7928'}
+  const doblo = {id:6,name:'Fiat Doblò Cargo',plate:'3BU9736'}
+  const vehicles = [kangoo,doblo]
+  assert.equal(matchVehicleRegistration({target_hint:'RZ 2TX 7928',vehicle_id:6},vehicles),kangoo)
+  assert.equal(matchVehicleRegistration({operational_summary:'Výměna skla vozu RZ 2TX-7928.'},vehicles),kangoo)
+  assert.equal(matchVehicleRegistration({target_hint:'Fiat Doblò Cargo'},vehicles),null)
+  assert.equal(matchVehicleRegistration({target_hint:'RZ 2TX79280'},vehicles),null)
+  assert.equal(matchVehicleRegistration({target_hint:'2TX7928 a 3BU 9736'},vehicles),null)
 })
 
 test('prioritizes questions and physical receipt in state', () => {
