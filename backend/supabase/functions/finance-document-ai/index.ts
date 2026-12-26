@@ -752,6 +752,15 @@ async function findExistingPurchaseOrder(extraction: any, supplierId: number | n
   return result.data?.length===1 ? result.data[0] : null
 }
 
+async function saveInvoiceOriginal(queue: any, invoiceId: number) {
+  if (!queue.storage_path) return
+  const saved=await admin.from('finance_invoice_attachments').upsert({
+    invoice_id:invoiceId,kind:'original',storage_bucket:'finance-private',storage_path:queue.storage_path,
+    file_name:queue.file_name,mime_type:queue.mime_type,size_bytes:queue.size_bytes || 0,sha256:queue.sha256,immutable:true
+  },{onConflict:'invoice_id,sha256'})
+  if (saved.error) throw saved.error
+}
+
 async function upsertInvoice(queue: any, extraction: any, context: any) {
   const sourceProvider = queue.source_kind === 'email' ? 'email' : queue.source_kind === 'api' ? 'api' : 'manual'
   const supplier = matchSupplier(extraction, context.suppliers)
@@ -778,7 +787,7 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     throw new Error(checks.errors.join(' '))
   }
   const duplicateQuery = admin.from('finance_received_invoices')
-    .select('id,internal_number,document_number,processing_state,status,payment_status')
+    .select('id,internal_number,document_number,document_type,issue_date,bank_account,bank_code,iban,processing_state,status,payment_status,source_queue_id')
     .eq('total_amount', applied.total_amount)
     .eq('currency', applied.currency)
     .neq('payment_status','cancelled')
@@ -789,18 +798,18 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
   else duplicateQuery.ilike('supplier_name', applied.supplier_name)
   const duplicateResult = await duplicateQuery
   if (duplicateResult.error) throw duplicateResult.error
-  const duplicates = (duplicateResult.data || []).filter((row:any)=>sameDocumentNumber(applied.document_number,row.document_number))
+  const comparable = (first: any, second: any) =>
+    !first || !second || normalizeText(first).replaceAll(' ','')===normalizeText(second).replaceAll(' ','')
+  const duplicates = (duplicateResult.data || []).filter((row:any)=>
+    sameDocumentNumber(applied.document_number,row.document_number) && row.document_type===documentType
+    && (!row.issue_date || !applied.issue_date || row.issue_date.slice(0,4)===String(applied.issue_date).slice(0,4))
+    && comparable(row.bank_account,applied.bank_account) && comparable(row.bank_code,applied.bank_code)
+    && comparable(row.iban,applied.iban))
 
   if (duplicates.length===1) {
     const existing=duplicates[0]
     const duplicateWarning=`Doklad je kopií již evidované faktury ${existing.internal_number}; nové evidenční číslo nebylo vytvořeno.`
-    if (queue.storage_path) {
-      const attachment=await admin.from('finance_invoice_attachments').upsert({
-        invoice_id:existing.id,kind:'original',storage_bucket:'finance-private',storage_path:queue.storage_path,
-        file_name:queue.file_name,mime_type:queue.mime_type,size_bytes:queue.size_bytes || 0,sha256:queue.sha256,immutable:true
-      },{ onConflict:'invoice_id,sha256' })
-      if (attachment.error) throw attachment.error
-    }
+    await saveInvoiceOriginal(queue,existing.id)
     const queueUpdate=await admin.from('finance_document_intake_queue').update({
       status:'invoice_created',invoice_id:existing.id,extraction_confidence:applied.confidence,
       extracted_payload:applied,warnings:[...checks.errors,...checks.warnings,duplicateWarning],
@@ -831,25 +840,36 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     document_period_from:safeDate(applied.period_from), document_period_to:safeDate(applied.period_to),
     extraction_confidence:applied.confidence, extraction_warnings:[...checks.errors,...checks.warnings],
     processing_state:'extracting', requires_physical_receipt:requiresPhysicalReceipt,
-    duplicate_of_invoice_id:duplicates?.[0]?.id || null, ai_model:MODEL, ai_last_run_at:new Date().toISOString(), source_queue_id:queue.id,
+    ai_model:MODEL, ai_last_run_at:new Date().toISOString(), source_queue_id:queue.id,
     status:'new', updated_at:new Date().toISOString(),
+    ...(!queue.invoice_id && isOrdinaryInvoice && Number(applied.amount_due)>0
+      && Number(applied.amount_due)<=Number(applied.total_amount) ? {operational_remaining_amount:applied.amount_due} : {}),
     ...(settlement.fully_settled ? {payment_status:'paid',operational_remaining_amount:0,paid_at:safeDate(applied.issue_date),payment_evidence:settlement.settled_by_advance?'advance':'manual'} : {})
   }
   let { data: invoice, error } = await admin.from('finance_received_invoices').upsert(invoicePayload,{ onConflict:'source_provider,source_external_id' }).select('*').single()
   if (error) throw error
+
+  await saveInvoiceOriginal(queue,invoice.id)
+  if (invoice.version_conflicting_invoice_ids?.length) {
+    const warning='Dodavatel už má doklad se stejným číslem. Porovnejte originály a potvrďte platnou verzi. Do té doby jsou verze blokované pro platby.'
+    const warnings=[...checks.errors,...checks.warnings,warning]
+    const marked=await admin.from('finance_received_invoices').update({
+      processing_state:'needs_review',handoff_status:'not_ready',extraction_warnings:warnings
+    }).eq('id',invoice.id)
+    if (marked.error) throw marked.error
+    const stored=await admin.from('finance_document_intake_queue').update({
+      document_class:documentType,document_kind:'invoice',status:'needs_review',invoice_id:invoice.id,
+      extraction_confidence:applied.confidence,extracted_payload:applied,warnings,processed_at:new Date().toISOString(),error_message:null
+    }).eq('id',queue.id)
+    if (stored.error) throw stored.error
+    return {invoice_id:invoice.id,internal_number:invoice.internal_number,state:'needs_review',version_review_required:true,warnings}
+  }
 
   await admin.from('finance_ai_questions_v2').update({ status:'superseded' }).eq('invoice_id',invoice.id).eq('status','open')
   const completed = await admin.from('finance_ai_actions_v2').select('id').eq('invoice_id',invoice.id).eq('status','completed').limit(1)
   if (completed.data?.length) throw new Error('Doklad s již provedenou provozní akcí nelze znovu vytěžit.')
   await admin.from('finance_ai_actions_v2').delete().eq('invoice_id',invoice.id).neq('status','completed')
   await admin.from('finance_invoice_lines_v2').delete().eq('invoice_id',invoice.id)
-
-  if (queue.storage_path) {
-    await admin.from('finance_invoice_attachments').upsert({
-      invoice_id:invoice.id,kind:'original',storage_bucket:'finance-private',storage_path:queue.storage_path,
-      file_name:queue.file_name,mime_type:queue.mime_type,size_bytes:queue.size_bytes || 0,sha256:queue.sha256,immutable:true
-    },{ onConflict:'invoice_id,sha256' })
-  }
 
   if(settlement.settled_by_advance && settlement.advance_references.length){
     let advanceQuery=admin.from('finance_received_invoices')
@@ -1058,6 +1078,10 @@ async function upsertInvoice(queue: any, extraction: any, context: any) {
     const recalculated=await admin.rpc('finance_recalculate_state_v2',{p_invoice_id:invoice.id})
     if (!recalculated.error && recalculated.data) state=recalculated.data
   }
+  if (invoice.version_review_refresh_pending) {
+    const released=await admin.from('finance_received_invoices').update({version_review_refresh_pending:false}).eq('id',invoice.id)
+    if (released.error) throw released.error
+  }
   return { invoice_id:invoice.id,internal_number:invoice.internal_number,state,questions:questions.length,actions:actions.length,warnings:[...checks.errors,...checks.warnings] }
 }
 
@@ -1127,9 +1151,11 @@ Deno.serve(async req => {
       const context=await directoryContext()
       const extracted=await extractDocument(download.data,queue,context)
       result={document_kind:'invoice',...await upsertInvoice(queue,extracted.document,context)}
-      const retried=await admin.rpc('finance_retry_unmatched_bank_v2')
-      if(retried.error)throw retried.error
-      result.bank_reconciliation=retried.data
+      if(!result.version_review_required){
+        const retried=await admin.rpc('finance_retry_unmatched_bank_v2')
+        if(retried.error)throw retried.error
+        result.bank_reconciliation=retried.data
+      }
       await admin.from('finance_document_intake_queue').update({document_kind:'invoice'}).eq('id',queue.id)
       usage={input_tokens:Number(usage.input_tokens||0)+Number(extracted.usage?.input_tokens||0),output_tokens:Number(usage.output_tokens||0)+Number(extracted.usage?.output_tokens||0)}
       providerRequestId=extracted.providerRequestId||providerRequestId;attempts+=Number(extracted.attempts||1)
