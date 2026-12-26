@@ -17,9 +17,9 @@ declare
   v_number text:='99126'||txid_current()::text;
   v_supplier text:='OLVEND test verzí '||txid_current()::text;
 begin
-  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount,
+  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount,vat_amount,
     operational_remaining_amount,status,payment_status,accounting_status,processing_state)
-  values ('TEST-OLD-'||v_number,'old-'||v_number,v_supplier,v_number,'2026-12-17',4952.40,4952.40,4952,'handoff_ready','unpaid','prepared','accountant_ready')
+  values ('TEST-OLD-'||v_number,'old-'||v_number,v_supplier,v_number,'2026-12-17',4952.40,4092.91,859.49,4952,'handoff_ready','unpaid','prepared','accountant_ready')
   returning id into v_old;
   if not exists(select 1 from public.finance_payment_candidates_v1 where target_type='invoice' and target_id=v_old) then
     raise exception 'Původní verze musí být před doručením další verze samostatně k dispozici.';
@@ -36,9 +36,9 @@ begin
 
   insert into public.finance_document_intake_queue(file_name,sha256,storage_path,status)
     values(v_number||'.pdf',lpad(v_number,64,'0'),'tests/'||v_number||'.pdf','queued') returning id into v_queue;
-  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount,
+  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount,vat_amount,
     operational_remaining_amount,status,payment_status,accounting_status,source_queue_id)
-  values ('TEST-NEW-'||v_number,'new-'||v_number,v_supplier,'P01 '||v_number,'2026-12-17',6275.40,6275.40,6275,
+  values ('TEST-NEW-'||v_number,'new-'||v_number,v_supplier,'P01 '||v_number,'2026-12-17',6275.40,5186.30,1089.10,6275,
     'handoff_ready','unpaid','prepared',v_queue)
   returning id into v_new;
 
