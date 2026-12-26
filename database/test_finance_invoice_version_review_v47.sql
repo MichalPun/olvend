@@ -17,9 +17,9 @@ declare
   v_number text:='99126'||txid_current()::text;
   v_supplier text:='OLVEND test verzí '||txid_current()::text;
 begin
-  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,
+  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount,
     operational_remaining_amount,status,payment_status,accounting_status,processing_state)
-  values ('TEST-OLD-'||v_number,'old-'||v_number,v_supplier,v_number,'2026-12-17',4952.40,4952,'handoff_ready','unpaid','prepared','accountant_ready')
+  values ('TEST-OLD-'||v_number,'old-'||v_number,v_supplier,v_number,'2026-12-17',4952.40,4952.40,4952,'handoff_ready','unpaid','prepared','accountant_ready')
   returning id into v_old;
   if not exists(select 1 from public.finance_payment_candidates_v1 where target_type='invoice' and target_id=v_old) then
     raise exception 'Původní verze musí být před doručením další verze samostatně k dispozici.';
@@ -36,9 +36,9 @@ begin
 
   insert into public.finance_document_intake_queue(file_name,sha256,storage_path,status)
     values(v_number||'.pdf',lpad(v_number,64,'0'),'tests/'||v_number||'.pdf','queued') returning id into v_queue;
-  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,
+  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount,
     operational_remaining_amount,status,payment_status,accounting_status,source_queue_id)
-  values ('TEST-NEW-'||v_number,'new-'||v_number,v_supplier,'P01 '||v_number,'2026-12-17',6275.40,6275,
+  values ('TEST-NEW-'||v_number,'new-'||v_number,v_supplier,'P01 '||v_number,'2026-12-17',6275.40,6275.40,6275,
     'handoff_ready','unpaid','prepared',v_queue)
   returning id into v_new;
 
@@ -87,12 +87,12 @@ begin
     raise exception 'Po dokončení vytěžení musí být k úhradě jen 6 275 Kč.';
   end if;
 
-  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount)
-    values ('TEST-YEAR-'||v_number,'year-'||v_number,v_supplier,v_number,'2027-01-03',100) returning id into v_other_year;
-  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,document_type,issue_date,total_amount)
-    values ('TEST-ADV-'||v_number,'advance-'||v_number,v_supplier,v_number,'advance_invoice','2026-12-17',100) returning id into v_advance;
-  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount)
-    values ('TEST-SUP-'||v_number,'supplier-'||v_number,v_supplier||' druhý',v_number,'2026-12-17',100) returning id into v_other_supplier;
+  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount)
+    values ('TEST-YEAR-'||v_number,'year-'||v_number,v_supplier,v_number,'2027-01-03',100,100) returning id into v_other_year;
+  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,document_type,issue_date,total_amount,net_amount)
+    values ('TEST-ADV-'||v_number,'advance-'||v_number,v_supplier,v_number,'advance_invoice','2026-12-17',100,100) returning id into v_advance;
+  insert into public.finance_received_invoices(internal_number,source_external_id,supplier_name,document_number,issue_date,total_amount,net_amount)
+    values ('TEST-SUP-'||v_number,'supplier-'||v_number,v_supplier||' druhý',v_number,'2026-12-17',100,100) returning id into v_other_supplier;
   if public.finance_invoice_version_blocked_v1(v_other_year) or public.finance_invoice_version_blocked_v1(v_advance)
      or public.finance_invoice_version_blocked_v1(v_other_supplier) or public.finance_invoice_version_blocked_v1(v_new) then
     raise exception 'Jiný rok, druh dokladu nebo dodavatel nesmí blokovat původní fakturu.';
