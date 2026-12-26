@@ -62,7 +62,23 @@ function closeReview(){$('reviewModal').classList.remove('show')}
 
 function resetEditing(){editingBatchId=null;editingBatchNumber='';editingSourceDrafts.clear();selected.clear();configureReviewMode()}
 
-async function downloadBatch(data){const content=createRbAboKpc(data.batch,data.items),fileName=rbFileName(data.batch),sha=await sha256Hex(content),blob=new Blob([content],{type:'text/plain;charset=us-ascii'}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=fileName;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);if(!preview){const {error}=await supabase.rpc('finance_record_payment_batch_export_v1',{p_batch_id:data.batch.id,p_file_name:fileName,p_sha256:sha});if(error)throw error}return fileName}
+async function downloadBatch(data){
+  const content=createRbAboKpc(data.batch,data.items),fileName=rbFileName(data.batch)
+  if(!preview){
+    const sha=await sha256Hex(content)
+    const {error}=await supabase.rpc('finance_record_payment_batch_export_v1',{p_batch_id:data.batch.id,p_file_name:fileName,p_sha256:sha})
+    if(error)throw error
+  }
+  const url=URL.createObjectURL(new Blob([content],{type:'text/plain;charset=us-ascii'}))
+  const link=document.createElement('a')
+  link.href=url
+  link.download=fileName
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
+  return fileName
+}
 async function createAndExport(){const errors=reviewErrors();if(errors.length)throw new Error(errors[0]);const items=reviewRows().map(item=>({...item,execution_date:item.execution_date,bank_code:String(item.bank_account).split('/')[1]||item.bank_code||''})),wasEditing=Boolean(editingBatchId),editedNumber=editingBatchNumber;$('createExportBtn').disabled=true;$('createExportBtn').textContent=wasEditing?'Ukládám novou revizi…':'Generuji příkaz…';try{let batchId,warningCount=0;if(preview){batchId=editingBatchId||999}else if(wasEditing){const {data,error}=await supabase.rpc('finance_update_payment_batch_v3',{p_batch_id:editingBatchId,p_items:items,p_title:$('batchTitle').value});if(error)throw error;batchId=data.id;warningCount=Number(data.duplicate_warning_count||0)}else{const {data,error}=await supabase.rpc('finance_create_payment_batch_v2',{p_items:items,p_debtor_account:'6544188002/5500',p_title:$('batchTitle').value});if(error)throw error;batchId=data.id;warningCount=Number(data.duplicate_warning_count||0)}const data=preview?{batch:{id:batchId,batch_number:editedNumber||'HP-2026-TEST',debtor_account:'6544188002/5500'},items:items.map((item,index)=>({...item,id:index+1,creditor_account:String(item.bank_account).split('/')[0],creditor_bank_code:item.bank_code,requested_execution_date:item.execution_date}))}:await getBatch(batchId);const fileName=await downloadBatch(data);resetEditing();closeReview();await load();setView('batches');setStatus(wasEditing?`Příkaz ${data.batch.batch_number} byl upraven a nový soubor ${fileName} stažen. Původní soubor už nepoužívejte.`:`Příkaz ${data.batch.batch_number} byl vytvořen a soubor ${fileName} stažen.`,'success',warningCount?`${integer(warningCount)} položek je i v jiném příkazu · nic není zamknuté`:'Stav úhrady změní až potvrzená platba z banky')}finally{$('createExportBtn').disabled=false;configureReviewMode()}}
 async function getBatch(id){if(preview){const batch=batches.find(row=>Number(row.id)===Number(id));if(!batch)throw new Error('Příkaz k úhradě nebyl nalezen.');return {batch,items:[{id:1,batch_id:batch.id,invoice_id:1,amount:20000,creditor_account:'3592100227',creditor_name:'Dodavatel s.r.o.',creditor_bank_code:'0100',requested_execution_date:today(),variable_symbol:'26071172',constant_symbol:'',specific_symbol:'',message:'Faktura FP260371',status:'prepared'}]}}const {data,error}=await supabase.rpc('finance_get_payment_batch_export_v1',{p_batch_id:id});if(error)throw error;if(!data?.batch)throw new Error('Příkaz k úhradě nebyl nalezen.');return data}
 async function exportExisting(id){const data=await getBatch(id),fileName=await downloadBatch(data);await load();setStatus(`Soubor ${fileName} byl znovu stažen.`,'success','Před importem vždy zkontrolujte datum splatnosti')}
@@ -84,8 +100,20 @@ async function loadClosedItemReferences(items,candidateMap){
   return references
 }
 
+async function getBatchForEditing(id){
+  if(preview)return getBatch(id)
+  const [header,lines]=await Promise.all([
+    supabase.from('finance_payment_batches').select('*').eq('id',id).single(),
+    supabase.from('finance_payment_batch_items').select('*').eq('batch_id',id)
+      .not('status','in','(processed,rejected,cancelled)').order('requested_execution_date').order('id')
+  ])
+  if(header.error)throw header.error
+  if(lines.error)throw lines.error
+  return {batch:header.data,items:lines.data||[]}
+}
+
 async function editExisting(id){
-  const {batch,items=[]}=await getBatch(id)
+  const {batch,items=[]}=await getBatchForEditing(id)
   if(!canEditBatch(batch)||items.some(item=>['uploaded','authorized'].includes(item.status))){
     throw new Error('Tento příkaz už byl odeslán nebo potvrzen bankou a nelze jej měnit.')
   }

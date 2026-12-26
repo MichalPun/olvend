@@ -22,6 +22,7 @@ const demoRows = [
 
 let rows = [], intakeRows = [], stockLocations = [], stockProducts = [], activeAllocations = [], activeTab = 'all', activeIntakeTab = 'review', selected = new Set(), activeRow = null, activeIntakeRow = null
 let invoiceAging=null
+let invoiceVersionReviews=[]
 let moneyImport = { file:null, parsed:null, sha256:null }
 let productMappingAllocationId = null
 let invoiceSort = { key:'internal_number', direction:'desc' }, focusedRowId = null
@@ -41,10 +42,74 @@ function isCancelled(row) {
   return row.status === 'cancelled' || row.payment_status === 'cancelled'
 }
 function invoicePaymentBadge(row) {
+  if(invoiceVersionReview(row.id))return '<span class="badge warn">Ověřit verzi</span>'
   if(isCancelled(row) && String(row.internal_number||'').startsWith('DUP-')){
     return '<span class="badge">Zrušená duplicita</span>'
   }
   return badge(paymentMap,isCancelled(row)?'cancelled':row.payment_status)
+}
+function invoiceVersionReview(invoiceId){
+  return invoiceVersionReviews.find(review=>review.invoice_id===invoiceId || review.conflicting_invoice_ids.includes(invoiceId))
+}
+
+function invoiceVersionPanel(review){
+  if(!review)return ''
+  if(review.refresh_queue_id)return `<section class="notice"><strong>Platná verze je potvrzená.</strong> Doklad je blokovaný, dokud se nedokončí vytěžení.<div class="row-actions"><button type="button" class="btn small" data-resume-version="${review.refresh_queue_id}">Dokončit vytěžení</button></div><p data-version-feedback role="status"></p></section>`
+  const choices=[...review.conflicting_invoice_ids,review.invoice_id].map(id=>{
+    const invoice=rows.find(row=>row.id===id)
+    if(!invoice||isCancelled(invoice))return ''
+    return `<div class="row-actions"><label><input type="radio" name="verifiedInvoiceVersion" value="${id}"> ${escapeHtml(invoice.internal_number)} · ${money(invoice.total_amount,invoice.currency)} · ${date(invoice.issue_date)}</label>${invoice.attachment_path?`<button class="btn secondary small" type="button" data-version-original="${id}">Originál</button>`:''}</div>`
+  }).join('')
+  return `<section class="notice"><strong>Více verzí stejné faktury</strong><p>Porovnejte originály a vyberte platnou verzi. Do té doby jsou verze blokované pro platby.</p><fieldset><legend>Platná verze</legend>${choices}</fieldset><label class="intake-field"><span>Jak jste platnou verzi ověřili</span><input class="field-control" data-version-reason required></label><div class="row-actions"><button type="button" class="btn small" data-confirm-version="${review.invoice_id}">Potvrdit platnou verzi</button></div><p data-version-feedback role="status"></p></section>`
+}
+
+function bindInvoiceVersionPanel(host){
+  const feedback=host.querySelector('[data-version-feedback]')
+  const report=message=>{if(feedback)feedback.textContent=message}
+  const originalButtons=host.querySelectorAll('[data-version-original]')
+  for(const button of originalButtons)button.onclick=async()=>{
+    const invoice=rows.find(row=>row.id===Number(button.dataset.versionOriginal))
+    const {data,error}=await supabase.storage.from('finance-private').createSignedUrl(invoice.attachment_path,300)
+    if(error){report(error.message);return}
+    window.open(data.signedUrl,'_blank','noopener')
+  }
+  const confirmButton=host.querySelector('[data-confirm-version]')
+  const resumeButton=host.querySelector('[data-resume-version]')
+  const button=confirmButton||resumeButton
+  if(!button)return
+  button.onclick=async()=>{
+    button.disabled=true
+    try{
+      let queueId=Number(button.dataset.resumeVersion||0),confirmed=false
+      if(confirmButton){
+        const keepInvoice=Number(host.querySelector('input[name="verifiedInvoiceVersion"]:checked')?.value||0)
+        const reason=host.querySelector('[data-version-reason]').value.trim()
+        if(!keepInvoice||!reason)throw new Error('Zvolte platnou verzi a napište, jak jste ji ověřili.')
+        const {data,error}=await supabase.rpc('finance_resolve_invoice_version_v1',{
+          p_review_invoice_id:Number(button.dataset.confirmVersion),p_keep_invoice_id:keepInvoice,p_reason:reason
+        })
+        if(error)throw error
+        confirmed=true
+        queueId=Number(data.queue_id||0)
+      }
+      if(queueId){
+        report('Dokončuji vytěžení platné faktury…')
+        const {data,error}=await supabase.functions.invoke('finance-document-ai',{body:{queue_id:queueId}})
+        if(error||data?.error){
+          const currentInvoice=activeRow?.id, currentIntake=activeIntakeRow?.id
+          await load()
+          if(currentInvoice)await openDrawer(currentInvoice)
+          if(currentIntake)openIntakeDrawer(currentIntake)
+          setStatus('Faktura zůstává blokovaná pro platby. Vytěžení se nedokončilo.','error')
+          return
+        }
+      }
+      closeDrawer()
+      closeIntakeDrawer()
+      await load()
+      setStatus(confirmed?'Platná verze faktury byla potvrzena.':'Vytěžení platné verze bylo dokončeno.','success')
+    }catch(error){report(error.message)}finally{button.disabled=false}
+  }
 }
 function dueMarkup(row) {
   if(isCancelled(row))return date(row.due_date)
@@ -164,7 +229,8 @@ function openIntakeDrawer(id){
   activeIntakeRow=intakeRows.find((row)=>row.id===id);if(!activeIntakeRow)return
   const row=activeIntakeRow,payload=row.extracted_payload||{},warnings=[...(Array.isArray(row.warnings)?row.warnings:[]),...((payload.auto_evidence?.reasons||[]).filter(reason=>!(row.warnings||[]).includes(reason)))],lineItems=Array.isArray(payload.line_items)?payload.line_items:[]
   const assignedInvoice=rows.find((invoice)=>invoice.id===row.invoice_id)
-  const canDecide=row.status==='needs_review',canReopen=['ignored','failed'].includes(row.status)&&!row.invoice_id
+  const review=invoiceVersionReview(row.invoice_id)
+  const canDecide=row.status==='needs_review'&&!review,canReopen=['ignored','failed'].includes(row.status)&&!row.invoice_id
   const canCreate=canDecide&&['invoice','credit_note','advance_invoice'].includes(row.document_class)
   const isReminder=row.document_class==='reminder'
   $('intakeDrawerEyebrow').textContent=badge(intakeStatusMap,row.status).replace(/<[^>]*>/g,'')
@@ -178,6 +244,10 @@ function openIntakeDrawer(id){
   const extractionNote=payload.extraction_method?.includes('ocr')?`OCR ${Math.round(Number(payload.ocr_confidence||0))} % · `:payload.extraction_method==='pdf_text'?'Textová vrstva · ':''
   $('intakeDrawerBody').innerHTML=`<div class="intake-review-top"><button class="btn secondary" id="intakeOpenOriginalBtn" type="button">Otevřít originál</button><span>${extractionNote}SHA-256 ${escapeHtml((row.sha256||'').slice(0,16))}… · soubor je uložen beze změny</span></div>${warningMarkup}${specialNotice}<div class="intake-form-grid">${intakeInput('intakeSupplierName','Dodavatel',payload.supplier_name||'')}${intakeInput('intakeSupplierCompanyId','IČO dodavatele',payload.supplier_company_id||'','text','inputmode="numeric"')}${intakeInput('intakeSupplierTaxId','DIČ dodavatele',payload.supplier_tax_id||'')}${intakeInput('intakeDocumentNumber','Číslo dokladu',payload.document_number||'')}<label class="intake-field"><span>Typ dokumentu</span><select class="field-control" id="intakeDocumentClass">${classOptions}</select></label>${intakeInput('intakeTotalAmount','Celkem',payload.total_amount??'','number','step="0.01"')}${intakeInput('intakeNetAmount','Bez DPH',payload.net_amount??'','number','step="0.01"')}${intakeInput('intakeVatAmount','DPH',payload.vat_amount??'','number','step="0.01"')}${intakeInput('intakeCurrency','Měna',payload.currency||'CZK','text','maxlength="3"')}${intakeInput('intakeVariableSymbol','Variabilní symbol',payload.variable_symbol||'','text','inputmode="numeric"')}${intakeInput('intakeIssueDate','Datum vystavení',payload.issue_date||'','date')}${intakeInput('intakeTaxableDate','DUZP',payload.taxable_date||'','date')}${intakeInput('intakeDueDate','Splatnost',payload.due_date||'','date')}${intakeInput('intakeBankAccount','Bankovní účet',payload.bank_account||'')}${intakeInput('intakeIban','IBAN',payload.iban||'')}${intakeInput('intakeCategory','Kategorie','')}${intakeInput('intakeCostCenter','Středisko','')}</div><label class="intake-field intake-field-wide"><span>Poznámka k rozhodnutí</span><textarea class="field-control" id="intakeReviewNote" rows="2" placeholder="Volitelné zdůvodnění nebo poznámka pro další kontrolu"></textarea></label><div class="intake-attach-box"><label class="intake-field intake-field-wide"><span>Přiřadit k existující faktuře</span><select class="field-control" id="intakeTargetInvoice"><option value="">Vyberte fakturu…</option>${invoiceOptions}</select></label>${assignedInvoice?`<div class="notice"><strong>Přiřazeno:</strong> ${escapeHtml(assignedInvoice.internal_number)} · ${escapeHtml(assignedInvoice.supplier_name)}</div>`:''}</div>${excerpt}`
   $('intakeOpenOriginalBtn').addEventListener('click',()=>openIntakeOriginal().catch((error)=>setStatus(error.message,'error')))
+  if(review){
+    $('intakeDrawerBody').insertAdjacentHTML('afterbegin',invoiceVersionPanel(review))
+    bindInvoiceVersionPanel($('intakeDrawerBody'))
+  }
   $('intakeIgnoreBtn').hidden=!canDecide
   $('intakeReopenBtn').hidden=!canReopen
   $('intakeAttachBtn').hidden=!canDecide
@@ -212,10 +282,10 @@ async function reviewIntake(action){
 }
 
 function renderTable() {
-  const visible = filteredRows(), selectable=visible.filter(row=>!isCancelled(row))
+  const visible = filteredRows(), selectable=visible.filter(row=>!isCancelled(row)&&!invoiceVersionReview(row.id))
   $('invoiceBody').innerHTML = visible.length ? visible.map((row) => {
     const remaining=remainingAmount(row),sourceMark=row.source_provider==='money_s3'?'<span class="invoice-source-mark">Money</span>':'',attachmentMark=row.attachment_name?'<span class="invoice-source-mark attachment" title="Doklad má originální přílohu">● příloha</span>':''
-    return `<tr data-id="${row.id}" class="${selected.has(row.id)?'selected ':''}${focusedRowId===row.id?'focused':''}"><td><input class="check row-check" data-id="${row.id}" type="checkbox" ${isCancelled(row)?'disabled':selected.has(row.id)?'checked':''}></td><td><span class="cell-main">${escapeHtml(row.internal_number)}</span>${sourceMark}${attachmentMark}</td><td><span class="cell-main">${escapeHtml(row.document_number||'—')}</span><span class="cell-sub">${escapeHtml(row.document_class==='credit_note'?'Dobropis':'Faktura')}</span></td><td><span class="cell-main">${escapeHtml(row.supplier_name)}</span><span class="cell-sub">IČ ${escapeHtml(row.supplier_id||'—')}</span></td><td>${escapeHtml(row.variable_symbol||'—')}</td><td>${date(row.issue_date)}<span class="cell-sub">DUZP ${date(row.taxable_date)}</span></td><td>${dueMarkup(row)}</td><td class="money">${money(row.total_amount,row.currency)}</td><td class="money ${remaining>.01?'agenda-remaining':''}">${money(remaining,row.currency)}</td><td>${invoicePaymentBadge(row)}</td><td>${badge(stockMap,row.stock_receipt_status||'not_applicable')}</td><td>${badge(accountingMap,row.accounting_status||'not_prepared')}</td><td><button class="btn ghost small open-row" data-id="${row.id}" type="button">Otevřít</button></td></tr>`
+    return `<tr data-id="${row.id}" class="${selected.has(row.id)?'selected ':''}${focusedRowId===row.id?'focused':''}"><td><input class="check row-check" data-id="${row.id}" type="checkbox" ${isCancelled(row)||invoiceVersionReview(row.id)?'disabled':selected.has(row.id)?'checked':''}></td><td><span class="cell-main">${escapeHtml(row.internal_number)}</span>${sourceMark}${attachmentMark}</td><td><span class="cell-main">${escapeHtml(row.document_number||'—')}</span><span class="cell-sub">${escapeHtml(row.document_class==='credit_note'?'Dobropis':'Faktura')}</span></td><td><span class="cell-main">${escapeHtml(row.supplier_name)}</span><span class="cell-sub">IČ ${escapeHtml(row.supplier_id||'—')}</span></td><td>${escapeHtml(row.variable_symbol||'—')}</td><td>${date(row.issue_date)}<span class="cell-sub">DUZP ${date(row.taxable_date)}</span></td><td>${dueMarkup(row)}</td><td class="money">${money(row.total_amount,row.currency)}</td><td class="money ${remaining>.01?'agenda-remaining':''}">${money(remaining,row.currency)}</td><td>${invoicePaymentBadge(row)}</td><td>${badge(stockMap,row.stock_receipt_status||'not_applicable')}</td><td>${badge(accountingMap,row.accounting_status||'not_prepared')}</td><td><button class="btn ghost small open-row" data-id="${row.id}" type="button">Otevřít</button></td></tr>`
   }).join('') : '<tr><td colspan="13"><div class="empty">Pro zvolený filtr nejsou žádné faktury.</div></td></tr>'
   document.querySelectorAll('.row-check').forEach((el) => el.addEventListener('change', () => toggleSelection(Number(el.dataset.id), el.checked)))
   document.querySelectorAll('.open-row').forEach((el) => el.addEventListener('click', () => openDrawer(Number(el.dataset.id)).catch(error=>setStatus(error.message,'error'))))
@@ -285,6 +355,12 @@ async function openDrawer(id) {
   const stockStatus=activeRow.stock_receipt_status||'not_applicable'
   const remaining=remainingAmount(activeRow)
   $('drawerBody').innerHTML = `<div class="detail-grid"><div class="detail"><span>Typ dokumentu</span><strong>${escapeHtml(documentClassMap[activeRow.document_class]||'Faktura')}</strong></div><div class="detail"><span>Originál</span><strong>${escapeHtml(activeRow.attachment_name || 'Bez originálu')}</strong></div><div class="detail"><span>Stav platby</span><strong>${invoicePaymentBadge(activeRow)}</strong></div><div class="detail"><span>Skutečně zbývá</span><strong>${money(remaining,activeRow.currency)}</strong></div><div class="detail"><span>Potvrzeno bankou</span><strong>${money(activeRow.bank_confirmed_amount || 0)}</strong></div><div class="detail"><span>Stav skladu</span><strong>${badge(stockMap,stockStatus)}</strong></div><div class="detail"><span>Stav účetní</span><strong>${badge(accountingMap,activeRow.accounting_status || 'not_prepared')}</strong></div><div class="detail"><span>Bankovní účet</span><strong>${escapeHtml(activeRow.bank_account || 'Doplnit')}</strong></div><div class="detail"><span>Variabilní symbol</span><strong>${escapeHtml(activeRow.variable_symbol || '—')}</strong></div><div class="detail"><span>Celkem</span><strong>${money(activeRow.total_amount)}</strong></div></div>${preview ? '' : '<section id="invoiceLinesHost"><h3>Položky faktury</h3><div class="stock-mapping"><div class="stock-mapping-empty">Načítám rozpis faktury…</div></div></section>'}${stockActionMarkup(stockStatus)}${stockStatus!=='not_applicable'?'<div id="stockMappingHost"><div class="stock-mapping-empty">Načítám položky faktury…</div></div>':''}<div class="notice"><strong>Oddělené stavy:</strong> platební příkaz není úhrada, upomínka není nová faktura a faktura sama bez potvrzené příjemky nemění sklad.</div><div><h3 style="font-size:13px">Auditní stopa</h3><div class="timeline"><div class="timeline-row"><strong>Přijato ze zdroje ${escapeHtml(activeRow.source)}</strong>Originální soubor uložen beze změny a opatřen otiskem.</div><div class="timeline-row"><strong>Evidence platby: ${escapeHtml(activeRow.payment_evidence || 'Money S3')}</strong>${activeRow.bank_last_payment_at?`Poslední potvrzení bankou ${date(activeRow.bank_last_payment_at)}`:'Bankovní potvrzení zatím není dostupné.'}</div><div class="timeline-row"><strong>${escapeHtml(activeRow.approval)}</strong>${escapeHtml(activeRow.owner || 'Bez odpovědné osoby')}</div></div></div>`
+  const versionReview=invoiceVersionReview(activeRow.id)
+  $('drawerApprove').disabled=Boolean(versionReview)
+  if(versionReview){
+    $('drawerBody').insertAdjacentHTML('afterbegin',invoiceVersionPanel(versionReview))
+    bindInvoiceVersionPanel($('drawerBody'))
+  }
   $('prepareStockReceiptBtn')?.addEventListener('click',()=>prepareStockReceipt().catch(error=>setStatus(error.message,'error')))
   $('confirmStockReceiptBtn')?.addEventListener('click',()=>confirmStockReceipt().catch(error=>setStatus(error.message,'error')))
   $('drawerBackdrop').classList.add('show')
@@ -333,7 +409,7 @@ async function confirmStockReceipt(){if(!activeRow)return;const {error}=await su
 
 function closeDrawer() { $('drawerBackdrop').classList.remove('show'); activeRow = null; activeAllocations=[] }
 function paymentCandidates() { const picked = rows.filter((row) => selected.has(row.id)); return (picked.length ? picked : rows.filter((row) => row.status === 'ready_for_payment')).filter((row) => row.payment_status === 'unpaid') }
-function openBatch() { const ids=rows.filter((row)=>selected.has(row.id)).map((row)=>row.id);location.href=`payment-orders.html${ids.length?`?invoices=${ids.join(',')}`:''}` }
+function openBatch() { const ids=rows.filter((row)=>selected.has(row.id)&&!invoiceVersionReview(row.id)).map((row)=>row.id);location.href=`payment-orders.html${ids.length?`?invoices=${ids.join(',')}`:''}` }
 function closeBatch() { $('batchModal').classList.remove('show') }
 
 function openMoneyImport(){moneyImport={file:null,parsed:null,sha256:null};$('moneyXmlFile').value='';$('moneyPreviewCount').textContent='—';$('moneyPreviewUnpaid').textContent='—';$('moneyPreviewCredits').textContent='—';$('moneyPreviewTotal').textContent='—';$('moneyImportWarnings').innerHTML='';$('moneyImportPreview').style.display='none';$('moneyImportRun').disabled=true;$('moneyImportRun').textContent='Načíst do evidence';$('moneyImportModal').classList.add('show')}
@@ -387,21 +463,23 @@ async function fetchAllInvoiceRows(){
 async function load() {
   if (preview) { rows = [...demoRows]; stockLocations=[{id:1,name:'BLUČINA'}];stockProducts=[{id:101,name:'White chocolate vending 1 kg',sku:'WC-1KG',base_unit:'kg',product_category:'ingredient'},{id:102,name:'Čaj Lemon 1 kg',sku:'TEA-LEMON',base_unit:'kg',product_category:'ingredient'}];intakeRows=[{id:1,file_name:'faktura-2026-118.pdf',mime_type:'application/pdf',size_bytes:184220,sender_address:'dodavatel@example.cz',subject:'Faktura 2026-118',message_received_at:new Date().toISOString(),discovered_at:new Date().toISOString(),status:'needs_review',document_class:'invoice',extraction_confidence:83,sha256:'a'.repeat(64),storage_path:'preview/faktura.pdf',warnings:['Chybí dodavatel'],extracted_payload:{document_number:'2026-118',total_amount:12540,currency:'CZK',due_date:'2026-11-30',variable_symbol:'2026118',text_excerpt:'Faktura č. 2026-118\nCelkem k úhradě 12 540,00 Kč'}}]; renderAll();renderAutomation({account:{last_sync_at:new Date().toISOString()},stats:{statuses:{invoice_created:62,needs_review:1}}}); setStatus('Vývojový náhled knihy přijatých faktur je připravený.', 'success', 'Ukázková data · bez zápisu'); return }
   try {
-    const [data,{data:intake,error:intakeError},{data:locations,error:locationError},{data:products,error:productError},mailbox,aging]=await Promise.all([
+    const [data,{data:intake,error:intakeError},{data:locations,error:locationError},{data:products,error:productError},mailbox,aging,versions]=await Promise.all([
       fetchAllInvoiceRows(),
       supabase.from('finance_document_intake_queue').select('id,file_name,mime_type,size_bytes,sender_address,subject,message_received_at,discovered_at,processed_at,status,error_message,document_class,document_kind,extraction_confidence,extracted_payload,warnings,invoice_id,storage_path,sha256').in('document_kind',['unknown','invoice']).order('discovered_at',{ascending:false}).limit(250),
       supabase.from('stock_locations').select('id,name').eq('location_type','warehouse').eq('active',true).order('name'),
       supabase.from('products').select('id,name,sku,base_unit,product_category').eq('active',true).order('name'),
       financeMailboxStatus().catch((error)=>({account:null,stats:{statuses:{}},unavailable:true,api_error:error.message})),
-      Promise.resolve(supabase.rpc('finance_payment_aging_summary')).catch((error)=>({data:null,error}))
+      Promise.resolve(supabase.rpc('finance_payment_aging_summary')).catch((error)=>({data:null,error})),
+      supabase.rpc('finance_list_invoice_version_reviews_v1')
     ])
-    if(intakeError)throw intakeError;if(locationError)throw locationError;if(productError)throw productError
+    if(intakeError)throw intakeError;if(locationError)throw locationError;if(productError)throw productError;if(versions.error)throw versions.error
+    invoiceVersionReviews=(versions.data||[]).sort((a,b)=>b.invoice_id-a.invoice_id)
     rows=(data||[]).map((row)=>({...row,supplier_id:row.supplier_company_id,confidence:row.extraction_confidence??0,source:row.source_provider,approval:row.approved_at?'Schváleno v OLVENDU':'Čeká na kontrolu'}));intakeRows=intake||[];stockLocations=locations||[];stockProducts=products||[]
     invoiceAging=aging.data?.totals?.filter(row=>row.scope==='invoices')||null
     renderAll();renderAutomation(mailbox)
     setStatus('Přijaté faktury jsou aktuální.','success',`${intakeRows.filter((row)=>row.status==='needs_review').length} ke kontrole · ${rows.length} faktur v evidenci`)
   }
-  catch (error) { console.error(error); rows = []; intakeRows=[]; invoiceAging=null; renderAll(); setStatus(missingSchema(error) ? 'Databázové závazkové jádro zatím není nasazené.' : `Faktury se nepodařilo načíst: ${error.message}`,'error','Ukázková data se v ostrém provozu nezobrazují') }
+  catch (error) { console.error(error); rows = []; intakeRows=[]; invoiceVersionReviews=[]; invoiceAging=null; renderAll(); setStatus(missingSchema(error) ? 'Databázové závazkové jádro zatím není nasazené.' : `Faktury se nepodařilo načíst: ${error.message}`,'error','Ukázková data se v ostrém provozu nezobrazují') }
 }
 
 async function updateInvoice(id,patch,successText){
@@ -418,7 +496,7 @@ document.querySelectorAll('[data-intake-tab]').forEach((button)=>button.addEvent
 ;['searchInput','categoryFilter','dueFilter','ownerFilter'].forEach((id) => $(id).addEventListener(id === 'searchInput' ? 'input' : 'change',renderTable))
 $('resetFiltersBtn').addEventListener('click',()=>{$('searchInput').value='';$('categoryFilter').value='';$('dueFilter').value='';$('ownerFilter').value='';activeTab='all';invoiceSort={key:'internal_number',direction:'desc'};document.querySelectorAll('[data-tab]').forEach((item)=>item.classList.toggle('active',item.dataset.tab==='all'));renderTable()})
 ;$('intakeSearchInput').addEventListener('input',renderIntake);$('intakeClassFilter').addEventListener('change',renderIntake);$('intakeRefreshBtn').addEventListener('click',()=>load())
-$('selectAll').addEventListener('change',() => { filteredRows().filter(row=>!isCancelled(row)).forEach((row) => $('selectAll').checked ? selected.add(row.id) : selected.delete(row.id)); renderTable() })
+$('selectAll').addEventListener('change',() => { filteredRows().filter(row=>!isCancelled(row)&&!invoiceVersionReview(row.id)).forEach((row) => $('selectAll').checked ? selected.add(row.id) : selected.delete(row.id)); renderTable() })
 $('drawerClose').addEventListener('click',closeDrawer); $('drawerBackdrop').addEventListener('click',(event) => { if (event.target === $('drawerBackdrop')) closeDrawer() })
 $('mappingProductClose').addEventListener('click',closeProductMappingModal);$('mappingProductCancel').addEventListener('click',closeProductMappingModal);$('mappingProductModal').addEventListener('click',(event)=>{if(event.target===$('mappingProductModal'))closeProductMappingModal()});$('mappingProductCreate').addEventListener('click',()=>createAndMapProduct().catch(error=>setStatus(error.message,'error')))
 $('intakeDrawerClose').addEventListener('click',closeIntakeDrawer);$('intakeDrawerBackdrop').addEventListener('click',(event)=>{if(event.target===$('intakeDrawerBackdrop'))closeIntakeDrawer()})
@@ -429,7 +507,7 @@ $('drawerApprove').addEventListener('click',() => { if (!activeRow) return; cons
 $('drawerReturn').addEventListener('click',() => { if (!activeRow) return; const row=activeRow; closeDrawer(); updateInvoice(row.id,{status:'rejected'},`${row.internal_number} byla vrácena k doplnění.`).catch((error)=>setStatus(error.message,'error')) })
 $('batchBtn').addEventListener('click',openBatch); $('newBatchTopBtn')?.addEventListener('click',openBatch); $('batchClose').addEventListener('click',closeBatch); $('batchCancel').addEventListener('click',closeBatch); $('batchCreate').addEventListener('click',() => createBatch().catch((error) => setStatus(error.message,'error')))
 $('moneyImportBtn').addEventListener('click',openMoneyImport);$('moneyImportClose').addEventListener('click',closeMoneyImport);$('moneyImportCancel').addEventListener('click',closeMoneyImport);$('moneyImportModal').addEventListener('click',(event)=>{if(event.target===$('moneyImportModal'))closeMoneyImport()});$('moneyXmlFile').addEventListener('change',previewMoneyFile);$('moneyImportRun').addEventListener('click',runMoneyImport)
-$('approveBtn').addEventListener('click',async() => { const ids=[...selected];if(!ids.length)return;try{if(preview){rows.filter((row)=>selected.has(row.id)).forEach((row)=>{row.status='ready_for_payment'})}else{const {error}=await supabase.from('finance_received_invoices').update({status:'ready_for_payment',approved_at:new Date().toISOString(),updated_at:new Date().toISOString()}).in('id',ids);if(error)throw error;await load()}selected.clear();renderAll();setStatus(`${ids.length} doklady byly schváleny.`,'success')}catch(error){setStatus(error.message,'error')}})
+$('approveBtn').addEventListener('click',async() => { const ids=[...selected].filter(id=>!invoiceVersionReview(id));if(!ids.length)return;try{if(preview){rows.filter((row)=>selected.has(row.id)).forEach((row)=>{row.status='ready_for_payment'})}else{const {error}=await supabase.from('finance_received_invoices').update({status:'ready_for_payment',approved_at:new Date().toISOString(),updated_at:new Date().toISOString()}).in('id',ids);if(error)throw error;await load()}selected.clear();renderAll();setStatus(`${ids.length} doklady byly schváleny.`,'success')}catch(error){setStatus(error.message,'error')}})
 $('assignBtn').addEventListener('click',() => setStatus('Hromadné přiřazení bude navázané na seznam odpovědných osob.','success'))
 $('syncBtn').addEventListener('click',async()=>{const button=$('syncBtn'),original=button.innerHTML;button.disabled=true;button.innerHTML='<span class="agenda-tool-icon">…</span><span><b>Synchronizuji</b><small>Čekejte prosím</small></span>';setStatus('Načítám nové přílohy z fakturace@olmika.cz…');try{if(!preview)await mailApi('/finance/sync',{method:'POST',timeoutMs:120000});await load()}catch(error){setStatus(`Synchronizace se nezdařila: ${error.message}`,'error','Zkontrolujte napojení schránky')}finally{button.disabled=false;button.innerHTML=original}})
 const query=new URLSearchParams(location.search),initialWorkspace=query.get('view')==='inbox'?'inbox':'invoices',initialInvoiceTab=query.get('tab')||'all'
