@@ -5,6 +5,7 @@ import {
   describeContractDraft, describeEmploymentInformation, draftTypes, missingContractDraftFields,
   missingEmploymentInformationFields, renderContractDraft,
 } from './contract-draft.mjs'
+import { fillTaxDeclaration, showTaxDeclarationSigner } from './tax-declaration-layout.mjs'
 import { drawSignatureAtRole } from './signature-placement.mjs'
 
 const CORS = {
@@ -127,7 +128,9 @@ async function buildTaxDeclaration(admin: ReturnType<typeof createClient>, emplo
     admin.from('payroll_tax_declaration_versions').select('*').eq('id', declarationId).eq('employee_id', employeeId).single(),
   ])
   if (employeeError || profileError || declarationError) throw new Error(employeeError?.message || profileError?.message || declarationError?.message)
+  if (declaration.status !== 'draft' || declaration.document_id) throw new Error('PDF lze připravit z rozpracovaného prohlášení bez dokumentu.')
   if (Number(declaration.tax_year) < 2027 || String(declaration.form_version) !== '28') throw new Error('Automatické PDF je nyní nastaveno pro oficiální vzor 28 od roku 2027.')
+  if (declaration.other_employer_declaration) throw new Error('Zaměstnanec uvedl prohlášení u jiného plátce za stejné období.')
   const { data: children, error: childrenError } = await admin.from('payroll_tax_declaration_children').select('*').eq('declaration_version_id', declarationId).order('claim_order')
   if (childrenError) throw new Error(childrenError.message)
   const { data: choices, error: choicesError } = await admin.from('payroll_tax_self_service')
@@ -148,44 +151,56 @@ async function buildTaxDeclaration(admin: ReturnType<typeof createClient>, emplo
     }
   }
 
+  if (children?.some(child => child.claimed)) {
+    if (declaration.spouse_shared_household == null) throw new Error('U zvýhodnění na děti vyplňte, zda stejné děti v domácnosti vyživuje i druhý poplatník.')
+    if (declaration.spouse_shared_household && (!declaration.statement_data?.spouse_name ||
+        !declaration.statement_data?.spouse_national_id || !declaration.statement_data?.spouse_address ||
+        declaration.spouse_claims_child_credit == null || declaration.spouse_employed == null ||
+        (declaration.spouse_employed && (!declaration.spouse_employer_name || !declaration.spouse_employer_address)))) {
+      throw new Error('Doplňte údaje druhého poplatníka, který vyživuje stejné děti.')
+    }
+
+  }
+
   const templateResponse = await fetch(TAX_FORM_2027)
   if (!templateResponse.ok) throw new Error('Oficiální tiskopis Finanční správy se nepodařilo načíst.')
-  const doc = await PDFDocument.load(new Uint8Array(await templateResponse.arrayBuffer()), { updateMetadata: false })
-  doc.registerFontkit(fontkit)
-  const fonts = await loadFonts(); const regular = await doc.embedFont(fonts.regular, { subset: true }); const bold = await doc.embedFont(fonts.bold, { subset: true })
-  const [page1, page2] = doc.getPages(); const dark = rgb(0.05, 0.05, 0.05); const red = rgb(0.78, 0.05, 0.08)
-  const draw = (page: any, value: unknown, x: number, y: number, maxWidth: number, size = 8.5, font = regular) => page.drawText(fit(font, value, maxWidth, size), { x, y, size, font, color: dark })
-  const mark = (page: any, enabled: boolean, x: number, y: number) => enabled && page.drawText('X', { x, y, size: 10, font: bold, color: dark })
-
-  draw(page1, declaration.tax_year, 472, 761, 70, 10, bold)
-  draw(page1, declaration.valid_from_month ? `${String(declaration.valid_from_month).padStart(2, '0')}.${declaration.tax_year}` : declaration.tax_year, 320, 731, 78, 9, bold)
-  draw(page1, COMPANY.name, 132, 698, 380, 8.5, bold); draw(page1, COMPANY.registeredAddress, 87, 671, 430)
-  draw(page1, employee.surname, 82, 628, 178, 8.5, bold); draw(page1, employee.name, 327, 628, 120, 8.5, bold); draw(page1, profile.national_id, 484, 628, 95, 8.5, bold)
-  draw(page1, `${profile.street || ''}, ${profile.city || ''}`, 133, 601, 315); draw(page1, profile.postal_code, 482, 601, 90)
-  if (String(profile.tax_residency_code || 'CZ').toUpperCase() !== 'CZ') {
-    draw(page1, `${profile.foreigner_identifier || ''}`, 320, 545, 150); draw(page1, profile.country_of_birth_code || '', 528, 545, 54)
-    draw(page1, profile.foreign_tax_id || '', 326, 517, 145); draw(page1, profile.tax_residency_code || '', 520, 517, 62); draw(page1, profile.tax_residence_address || '', 168, 491, 405)
+  const templateBytes = new Uint8Array(await templateResponse.arrayBuffer())
+  // The placement is calibrated against this exact edition of the official PDF.
+  if (await hash(templateBytes) !== 'a9753171d6787f3c18d583c48a4ee9dd822ea47be6a94f98922fecd14d3cc632') {
+    throw new Error('Oficiální tiskopis se změnil. Před vytvořením PDF ověřte rozložení nového vydání.')
   }
-  mark(page1, declaration.taxpayer_credit, 53, 442); mark(page1, [1, 2].includes(Number(declaration.disability_credit_level)), 53, 401); mark(page1, Number(declaration.disability_credit_level) === 3, 53, 351); mark(page1, declaration.ztp_p_credit, 53, 304); mark(page1, declaration.student_credit, 53, 270)
-  const childRows = [198, 180, 161, 143, 125, 107]
-  ;(children || []).slice(0, 6).forEach((child: any, index: number) => {
-    const [first, ...rest] = String(child.full_name || '').trim().split(/\s+/); const surname = rest.join(' ') || first
-    draw(page1, first, 76, childRows[index], 78, 7.6); draw(page1, surname, 186, childRows[index], 105, 7.6); draw(page1, child.national_id || dateCz(child.birth_date), 315, childRows[index], 78, 7.6)
-    draw(page1, child.claimed ? String(child.claim_order || '1') : 'N', 449, childRows[index], 24, 7.6, bold); mark(page1, child.ztp_p, 514, childRows[index]); mark(page1, child.adult_child, 556, childRows[index])
-  })
-  const other = declaration.statement_data || {}
-  mark(page2, !declaration.other_employer_declaration, 489, 770); mark(page2, declaration.other_employer_declaration, 541, 770)
-  mark(page2, declaration.spouse_shared_household === true, 489, 740); mark(page2, declaration.spouse_shared_household === false, 541, 740)
-  draw(page2, other.spouse_name || '', 102, 691, 190); draw(page2, other.spouse_national_id || '', 311, 691, 95); draw(page2, other.spouse_address || '', 401, 691, 127)
-  draw(page2, declaration.spouse_claims_child_credit == null ? '' : declaration.spouse_claims_child_credit ? 'ANO' : 'NE', 528, 691, 28, 7.5, bold); draw(page2, declaration.spouse_employed == null ? '' : declaration.spouse_employed ? 'ANO' : 'NE', 565, 691, 26, 7.5, bold)
-  draw(page2, declaration.spouse_employer_name || '', 153, 670, 370); draw(page2, declaration.spouse_employer_address || '', 153, 650, 370)
-  page2.drawText('PŘIPRAVENO V OLVENDU - ČEKÁ NA PROKAZATELNÉ UČINĚNÍ PROHLÁŠENÍ', { x: 120, y: 465, size: 8, font: bold, color: red })
+  let identity
+  if (profile.tax_residency_code && profile.tax_residency_code.toUpperCase() !== 'CZ') {
+    const { data: records, error } = await admin.from('payroll_identity_documents')
+      .select('document_type,document_number,issuing_country_code').eq('employee_id', employeeId)
+      .in('document_type', ['passport', 'id_card']).not('verified_at', 'is', null)
+      .or(`valid_until.is.null,valid_until.gte.${new Date().toISOString().slice(0, 10)}`)
+      .order('verified_at', { ascending: false }).limit(1)
+    if (error) throw new Error('Nepodařilo se ověřit identifikační doklad daňového nerezidenta.')
+    const record = records?.[0]
+    if (record) identity = {
+      label: record.document_type === 'passport' ? 'Cestovní pas' : 'Průkaz totožnosti',
+      number: record.document_number, country: record.issuing_country_code,
+    }
+  }
+  const doc = await PDFDocument.load(templateBytes, { updateMetadata: false })
+  doc.registerFontkit(fontkit)
+  const fonts = await loadFonts()
+  const regular = await doc.embedFont(fonts.regular, { subset: true })
+  const bold = await doc.embedFont(fonts.bold, { subset: true })
+  fillTaxDeclaration(doc, { regular, bold }, { company: COMPANY, employee, profile, declaration, children: children || [], identity })
   doc.setTitle(`Prohlášení poplatníka ${declaration.tax_year} - ${employeeName(employee)}`); doc.setAuthor(COMPANY.name); doc.setSubject('MFin 25 5457 - vzor č. 28')
   const bytes = await doc.save({ useObjectStreams: false })
   const fileName = `Prohlaseni-poplatnika-${declaration.tax_year}-${cleanName(employeeName(employee))}-v${declaration.version_no}.pdf`
-  const document = await insertDocument(admin, { employee_id: employeeId, document_type: 'tax_declaration', title: `Prohlášení poplatníka ${declaration.tax_year}`, tax_year: declaration.tax_year, version_no: declaration.version_no, lifecycle_state: 'prepared', effective_from: `${declaration.tax_year}-01-01`, effective_to: `${declaration.tax_year}-12-31`, template_code: 'MFin 25 5457', template_version: '28', generated_data: { declaration_id: declaration.id, source_url: TAX_FORM_2027 } }, bytes, fileName)
-  const { error: updateError } = await admin.from('payroll_tax_declaration_versions').update({ document_id: document.id, status: 'prepared' }).eq('id', declaration.id)
-  if (updateError) throw new Error(updateError.message)
+  const document = await insertDocument(admin, { employee_id: employeeId, document_type: 'tax_declaration', title: `Prohlášení poplatníka ${declaration.tax_year}`, tax_year: declaration.tax_year, version_no: declaration.version_no, lifecycle_state: 'prepared', effective_from: `${declaration.tax_year}-01-01`, effective_to: `${declaration.tax_year}-12-31`, template_code: 'MFin 25 5457', template_version: '28', generated_data: { declaration_id: declaration.id, source_url: TAX_FORM_2027, layout_version: 2, declaration_type: declaration.declaration_type } }, bytes, fileName)
+  const { data: linked, error: updateError } = await admin.from('payroll_tax_declaration_versions')
+    .update({ document_id: document.id, status: 'prepared' }).eq('id', declaration.id)
+    .eq('status', 'draft').is('document_id', null).eq('updated_at', declaration.updated_at).select('id').maybeSingle()
+  if (updateError || !linked) {
+    const { error: removeError } = await admin.from('payroll_employee_documents').delete().eq('id', document.id)
+    if (!removeError) await admin.storage.from(document.storage_bucket).remove([document.storage_path])
+    throw new Error(updateError?.message || 'Prohlášení se během přípravy změnilo. Otevřete kartu znovu.')
+  }
   return document
 }
 
@@ -405,9 +420,9 @@ async function signDocument(admin: ReturnType<typeof createClient>, actor: any, 
   pdf.registerFontkit(fontkit); const fonts = await loadFonts(); const regular = await pdf.embedFont(fonts.regular, { subset: true }); const bold = await pdf.embedFont(fonts.bold, { subset: true })
   const signedAt = new Date(); const signedLabel = signedAt.toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' }); const ip = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim()
   if (document.document_type === 'tax_declaration' && pdf.getPageCount() >= 2) {
-    const page = pdf.getPage(1)
-    page.drawText(`Elektronicky učinil(a): ${body.signer_name}`, { x: 250, y: 465, size: 8, font: bold, color: rgb(0.05, 0.05, 0.05) })
-    page.drawText(`Datum a čas: ${signedLabel}`, { x: 250, y: 451, size: 8, font: regular, color: rgb(0.05, 0.05, 0.05) })
+    showTaxDeclarationSigner(pdf.getPage(1), { regular, bold }, {
+      name: body.signer_name, date: signedLabel, additional: document.generated_data?.declaration_type === 'additional',
+    })
   }
   const evidencePage = pdf.addPage([595.28, 841.89]); const dark = rgb(23 / 255, 33 / 255, 43 / 255); const muted = rgb(95 / 255, 107 / 255, 124 / 255); const red = rgb(213 / 255, 16 / 255, 26 / 255)
   evidencePage.drawRectangle({ x: 0, y: 807, width: 595.28, height: 35, color: dark })

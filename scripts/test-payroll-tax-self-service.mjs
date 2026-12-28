@@ -108,5 +108,56 @@ assert.equal((await db.query('select count(*)::int as n from public.payroll_tax_
 
 await db.exec('set role anon')
 await assert.rejects(() => myChoices(), /permission denied/)
+await db.exec('reset role')
+const automaticQuestions = await readFile(new URL('../database/payroll_tax_automatic_questions_v95.sql', import.meta.url), 'utf8')
+await db.exec(automaticQuestions.replace('current_date', "date '2026-12-28'"))
+assert.equal((await db.query('select count(*)::int as n from public.payroll_tax_self_service')).rows[0].n, 4)
+await assert.rejects(async () => {
+  await actingAs(worker)
+  await db.query('select public.payroll_ensure_tax_question_2027($1)', [other])
+}, /permission denied/)
+await db.exec('reset role')
+
+const newHire = id(6), laterAccount = id(7), former = id(8), signed = id(9), existing = id(10)
+await db.exec(`
+  insert into public.employees values
+    ('${newHire}','${newHire}',true,'Nový','Člověk',null),
+    ('${laterAccount}',null,true,'Pozdější','Účet',null),
+    ('${former}','${former}',true,'Bývalý','Člověk',null),
+    ('${signed}','${signed}',true,'Podepsaný','Člověk',null),
+    ('${existing}','${existing}',true,'Ruční','Návrh',null);
+  insert into public.payroll_tax_declaration_versions (employee_id,tax_year,status,statement_data) values
+    ('${signed}',2027,'signed','{}'), ('${existing}',2027,'draft','{}');
+  insert into public.payroll_employment_contracts values
+    ('${newHire}','draft',null,'2027-01-01',null),
+    ('${laterAccount}','locked',null,'2027-02-01',null),
+    ('${former}','locked',null,'2026-07-01','2026-12-31'),
+    ('${signed}','locked',null,'2027-03-01',null),
+    ('${existing}','locked',null,'2027-04-01',null);
+`)
+await actingAs(newHire)
+assert.equal(await myChoices(), null)
+await db.exec('reset role')
+await db.query("update public.payroll_employment_contracts set record_state='locked' where employee_id=$1", [newHire])
+await actingAs(newHire)
+const automatic = await myChoices()
+assert.equal(automatic.status, 'open')
+assert.equal(automatic.choice, null)
+assert.equal(automatic.tax_year, 2027)
+await submit(automatic.declaration_id, 'decline')
+await db.exec('reset role')
+await db.query("update public.payroll_employment_contracts set valid_from='2027-01-02' where employee_id=$1", [newHire])
+await actingAs(newHire)
+assert.equal((await myChoices()).choice, 'decline')
+await db.exec('reset role')
+await db.query('update public.employees set auth_user_id=$1 where id=$1', [laterAccount])
+await actingAs(laterAccount)
+assert.equal((await myChoices()).status, 'open')
+for (const employee of [former, signed, existing]) {
+  await actingAs(employee)
+  assert.equal(await myChoices(), null)
+}
+await db.exec('reset role')
+assert.equal((await db.query('select count(*)::int as n from public.signature_email_notifications')).rows[0].n, 1)
 await db.close()
-console.log('Daňové volby: vlastní účet, kontrola a vrácení, nepovolený přístup i stav bez podpisu prošly.')
+console.log('Daňové volby: vlastní účet, kontrola a vrácení, nepovolený přístup i automatické otevření bez e-mailu prošly.')

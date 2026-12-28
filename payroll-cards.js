@@ -518,7 +518,7 @@ async function loadTaxCollection(publish = false) {
     })
     if (error) throw error
     const people = data || []
-    const canPublish = person => person.eligible && ['ready', 'missing_email'].includes(person.notice_status)
+    const canPublish = person => person.eligible && person.notice_status === 'ready'
     const labels = {
       ready: 'Připraveno k rozeslání', missing_email: 'Chybí e-mail', mobile_only: 'Zpřístupněno v mobilu, chybí e-mail', no_account: 'Chybí účet do mobilu',
       completed: 'Už vyplněno', queued: 'Čeká na odeslání', sending: 'Odesílá se',
@@ -527,7 +527,7 @@ async function loadTaxCollection(publish = false) {
     taxCollection.targets = people.filter(canPublish).map(person => person.employee_id)
     taxCollection.people.innerHTML = people.length ? people.map(person => `<div class="data-point"><strong>${esc(person.employee_name)}</strong><span>${esc(labels[person.notice_status])}</span></div>`).join('')
       : '<p>Pro tento rok nejsou způsobilé mzdové karty.</p>'
-    taxCollection.status.textContent = `${taxCollection.year} · Prohlášení se zpřístupní v mobilní sekci Moje. Každý dostane vlastní e-mail, pokud má vyplněnou adresu.`
+    taxCollection.status.textContent = `${taxCollection.year} · Otázka se zobrazí automaticky v mobilní sekci Moje. E-mailové upozornění odešlete samostatně.`
     taxCollection.publish.disabled = !taxCollection.targets.length
     if (publish) await load()
   } catch (error) {
@@ -607,7 +607,7 @@ function openTaxEditor(tax = null) {
     if (!field.name) continue
     const value = source[field.name] ?? extra[field.name]
     if (field.type === 'checkbox') field.checked = Boolean(value)
-    else if (['spouse_employed', 'spouse_claims_child_credit'].includes(field.name)) field.value = value == null ? '' : String(value)
+    else if (['spouse_shared_household', 'spouse_employed', 'spouse_claims_child_credit'].includes(field.name)) field.value = value == null ? '' : String(value)
     else field.value = value ?? ''
   }
   el.taxDialog.showModal()
@@ -617,7 +617,7 @@ async function saveTaxAndGenerate() {
   if (!el.taxForm.reportValidity()) return
   const form = new FormData(el.taxForm); const current = taxFor(state.activeEmployeeId); const statementData = {}
   ;['spouse_name', 'spouse_national_id', 'spouse_address'].forEach((key) => { statementData[key] = emptyToNull(form.get(key)) })
-  const payload = { employee_id: state.activeEmployeeId, tax_year: Number(form.get('tax_year')), version_no: current?.status === 'signed' ? Number(current.version_no) + 1 : Number(current?.version_no || 1), form_version: Number(form.get('tax_year')) >= 2027 ? '28' : '27', declaration_type: form.get('declaration_type'), valid_from_month: numberOrNull(form.get('valid_from_month')), valid_to_month: numberOrNull(form.get('valid_to_month')), status: 'draft', taxpayer_credit: el.taxForm.elements.taxpayer_credit.checked, disability_credit_level: Number(form.get('disability_credit_level') || 0), ztp_p_credit: el.taxForm.elements.ztp_p_credit.checked, student_credit: el.taxForm.elements.student_credit.checked, other_employer_declaration: el.taxForm.elements.other_employer_declaration.checked, spouse_employed: boolOrNull(form.get('spouse_employed')), spouse_claims_child_credit: boolOrNull(form.get('spouse_claims_child_credit')), spouse_employer_name: emptyToNull(form.get('spouse_employer_name')), spouse_employer_address: emptyToNull(form.get('spouse_employer_address')), statement_data: statementData }
+  const payload = { employee_id: state.activeEmployeeId, tax_year: Number(form.get('tax_year')), version_no: current?.status === 'signed' ? Number(current.version_no) + 1 : Number(current?.version_no || 1), form_version: Number(form.get('tax_year')) >= 2027 ? '28' : '27', declaration_type: form.get('declaration_type'), valid_from_month: numberOrNull(form.get('valid_from_month')), valid_to_month: numberOrNull(form.get('valid_to_month')), status: 'draft', taxpayer_credit: el.taxForm.elements.taxpayer_credit.checked, disability_credit_level: Number(form.get('disability_credit_level') || 0), ztp_p_credit: el.taxForm.elements.ztp_p_credit.checked, student_credit: el.taxForm.elements.student_credit.checked, other_employer_declaration: el.taxForm.elements.other_employer_declaration.checked, spouse_shared_household: boolOrNull(form.get('spouse_shared_household')), spouse_employed: boolOrNull(form.get('spouse_employed')), spouse_claims_child_credit: boolOrNull(form.get('spouse_claims_child_credit')), spouse_employer_name: emptyToNull(form.get('spouse_employer_name')), spouse_employer_address: emptyToNull(form.get('spouse_employer_address')), statement_data: statementData }
   const choices = choicesForTax(current)
   if (choices && (choices.status !== 'reviewed' || choices.choice !== 'olmika' ||
       choices.from_month !== payload.valid_from_month || choices.taxpayer_credit !== payload.taxpayer_credit ||
