@@ -2,9 +2,9 @@ import { supabase } from './supabase.js'
 
 const $ = (id) => document.getElementById(id)
 const el = {
-  body: $('cardsBody'), search: $('searchInput'), filter: $('statusFilter'), year: $('yearInput'), refresh: $('refreshBtn'), saveState: $('saveState'),
+  body: $('cardsBody'), search: $('searchInput'), activity: $('activityFilter'), filter: $('statusFilter'), year: $('yearInput'), refresh: $('refreshBtn'), saveState: $('saveState'),
   personCount: $('personCount'), contractCount: $('contractCount'), lockedCount: $('lockedCount'), incompleteCount: $('incompleteCount'), signatureCount: $('signatureCount'), issueCount: $('issueCount'), rowSummary: $('rowSummary'), filterSummary: $('filterSummary'),
-  profileDialog: $('profileDialog'), profileForm: $('profileForm'), profileEmployeeId: $('profileEmployeeId'), profileTitle: $('profileTitle'), profileSubtitle: $('profileSubtitle'), saveProfile: $('saveProfileBtn'), closeProfile: $('closeProfileBtn'),
+  profileDialog: $('profileDialog'), directoryEmployeeLink: $('directoryEmployeeLink'), profileForm: $('profileForm'), profileEmployeeId: $('profileEmployeeId'), profileTitle: $('profileTitle'), profileSubtitle: $('profileSubtitle'), saveProfile: $('saveProfileBtn'), closeProfile: $('closeProfileBtn'),
   contractList: $('contractList'), addContract: $('addContractBtn'), contractDialog: $('contractDialog'), contractForm: $('contractForm'), contractDialogTitle: $('contractDialogTitle'), saveContract: $('saveContractBtn'), closeContract: $('closeContractBtn'), cancelContract: $('cancelContractBtn'),
   taxPanel: $('taxDeclarationPanel'), childList: $('childList'), prepareTax: $('prepareTaxBtn'), addChild: $('addChildBtn'), taxDialog: $('taxDialog'), taxForm: $('taxForm'), saveTax: $('saveTaxBtn'), closeTax: $('closeTaxBtn'), cancelTax: $('cancelTaxBtn'),
   documentList: $('documentList'), createDocument: $('createDocumentBtn'), uploadDocument: $('uploadDocumentBtn'), uploadInput: $('documentUploadInput'), documentDialog: $('documentDialog'), documentForm: $('documentForm'), documentContractSelect: $('documentContractSelect'), generateDocument: $('generateDocumentBtn'), closeDocument: $('closeDocumentBtn'), cancelDocument: $('cancelDocumentBtn'),
@@ -13,12 +13,16 @@ const el = {
   complianceBtn: $('complianceBtn'), complianceDialog: $('complianceDialog'), closeCompliance: $('closeComplianceBtn'), issueList: $('issueList'), ruleList: $('ruleList'), rulesReviewed: $('rulesReviewed')
 }
 
+let linkedEmployeeId = new URLSearchParams(location.search).get('employee')
+
 const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], signingRequests: [], audits: [], issues: [], rules: [], mobileSubmissions: [], taxChoices: [], activeEmployeeId: null }
 const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const emptyToNull = (value) => String(value ?? '').trim() || null
 const numberOrNull = (value) => value === '' || value == null ? null : Number(value)
 const boolOrNull = (value) => value === '' || value == null ? null : value === true || value === 'true'
+const normalizeSearch = (value) => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLocaleLowerCase('cs-CZ')
 const fullName = (employee) => [employee?.name, employee?.surname].filter(Boolean).join(' ')
+const employeeSortName = (employee) => normalizeSearch(`${employee.surname ?? ''} ${employee.name ?? ''}`)
 const dateLabel = (value) => value ? new Date(`${String(value).slice(0, 10)}T12:00:00`).toLocaleDateString('cs-CZ') : 'neuvedeno'
 const dateTimeLabel = (value) => value ? new Date(value).toLocaleString('cs-CZ') : 'neuvedeno'
 const money = (value) => value == null ? 'neuvedeno' : `${Number(value).toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Kč`
@@ -46,7 +50,7 @@ async function load() {
   try {
     const year = Number(el.year.value)
     const results = await Promise.all([
-      supabase.from('employees').select('id,name,surname,email,phone,active').eq('active', true).order('surname').order('name'),
+      supabase.from('employees').select('id,name,surname,email,phone,active,position'),
       supabase.from('payroll_employee_profiles').select('*'),
       supabase.from('payroll_employment_contracts').select('*').order('primary_contract', { ascending: false }).order('valid_from', { ascending: false, nullsFirst: false }),
       supabase.from('payroll_tax_declaration_versions').select('*').eq('tax_year', year).order('version_no', { ascending: false }),
@@ -61,9 +65,16 @@ async function load() {
     ])
     for (const result of results) if (result.error) throw result.error
     ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.signingRequests, state.audits, state.issues, state.rules, state.mobileSubmissions, state.taxChoices] = results.map((result) => result.data || [])
-    renderOverview(); renderCompliance()
-    if (state.activeEmployeeId) renderActiveCard()
-    setState(`Načteno pro rok ${year}.`, 'success')
+    const requestedId = linkedEmployeeId
+    linkedEmployeeId = null
+    const linkedEmployee = requestedId ? employeeFor(requestedId) : null
+    if (linkedEmployee && linkedEmployee.active !== true) el.activity.value = 'inactive'
+    renderOverview()
+    renderCompliance()
+    if (linkedEmployee) openProfile(linkedEmployee.id)
+    else if (state.activeEmployeeId) renderActiveCard()
+    if (requestedId && !linkedEmployee) setState('Tento zaměstnanec není v dostupné evidenci.', 'warning')
+    else setState(`Načteno pro rok ${year}.`, 'success')
   } catch (error) {
     console.error(error)
     const missing = error?.code === 'PGRST205' || String(error?.message || '').includes('payroll_tax_declaration_versions')
@@ -73,25 +84,34 @@ async function load() {
 }
 
 function rowMatches(employee) {
-  const query = el.search.value.trim().toLocaleLowerCase('cs-CZ')
+  const query = normalizeSearch(el.search.value)
   const status = cardStatus(employee.id)
   if (el.filter.value === 'ready' && status !== 'ready') return false
   if (el.filter.value === 'incomplete' && status === 'ready') return false
   if (!query) return true
   const profile = profileFor(employee.id)
-  return [fullName(employee), profile.personal_number, ...contractsFor(employee.id).flatMap((c) => [c.job_title, c.contract_code, c.employment_kind])].filter(Boolean).join(' ').toLocaleLowerCase('cs-CZ').includes(query)
+  return normalizeSearch([
+    fullName(employee), `${employee.surname ?? ''} ${employee.name ?? ''}`, employee.position,
+    `${employee.name ?? ''} ${profile.birth_surname ?? ''}`, profile.personal_number,
+    ...contractsFor(employee.id).flatMap((c) => [c.job_title, c.contract_code, c.employment_kind])
+  ].filter(Boolean).join(' ')).includes(query)
 }
 
 function renderOverview() {
-  const employees = state.employees.filter(rowMatches)
-  const currentContracts = state.contracts.filter((c) => c.record_state !== 'superseded')
-  el.personCount.textContent = state.employees.length
+  const people = state.employees.filter((employee) => {
+    if (el.activity.value === 'all') return true
+    return (employee.active === true) === (el.activity.value === 'active')
+  })
+  const employeeIds = new Set(people.map(({ id }) => String(id)))
+  const employees = people.filter(rowMatches).sort((a, b) => employeeSortName(a).localeCompare(employeeSortName(b), 'cs'))
+  const currentContracts = state.contracts.filter((c) => employeeIds.has(String(c.employee_id)) && c.record_state !== 'superseded')
+  el.personCount.textContent = people.length
   el.contractCount.textContent = currentContracts.length
   el.lockedCount.textContent = currentContracts.filter((c) => c.record_state === 'locked').length
-  el.incompleteCount.textContent = state.employees.filter((e) => cardStatus(e.id) !== 'ready').length
-  el.signatureCount.textContent = state.documents.filter((d) => ['prepared', 'sent_for_signature'].includes(d.lifecycle_state)).length
+  el.incompleteCount.textContent = people.filter((e) => cardStatus(e.id) !== 'ready').length
+  el.signatureCount.textContent = state.documents.filter((d) => employeeIds.has(String(d.employee_id)) && ['prepared', 'sent_for_signature'].includes(d.lifecycle_state)).length
   el.issueCount.textContent = state.issues.length
-  el.rowSummary.textContent = `${employees.length} z ${state.employees.length} osob`
+  el.rowSummary.textContent = `${employees.length} z ${people.length} osob`
   el.filterSummary.textContent = el.filter.value === 'all' ? '' : el.filter.options[el.filter.selectedIndex].textContent
   el.body.innerHTML = employees.map((employee, index) => overviewRow(employee, index)).join('') || '<tr><td colspan="11" class="empty">Filtru neodpovídá žádná karta.</td></tr>'
   document.querySelectorAll('[data-open-card]').forEach((button) => button.addEventListener('click', () => openProfile(button.dataset.openCard)))
@@ -107,7 +127,7 @@ function overviewRow(employee, index) {
   const contractsHtml = contracts.length ? contracts.map((c) => `<span class="badge ${c.record_state}">${c.record_state === 'locked' ? '<span class="lock-icon">🔒</span>' : ''}${esc(kindLabel[c.employment_kind] || c.employment_kind)} · ${esc(c.job_title || 'bez pozice')}</span>`).join(' ') : '<span class="required-note">Chybí pracovní vztah</span>'
   const taxStatus = choicesForTax(tax)?.status === 'submitted' ? 'Ke kontrole' : stateLabel[tax?.status] || tax?.status
   const taxHtml = tax ? `<span class="badge ${tax.status === 'signed' ? 'signed' : 'waiting'}">${esc(taxStatus)} · v${tax.version_no}</span>` : '<span class="required-note">Není připraveno</span>'
-  return `<tr class="row-${status}"><td><span class="row-number">${index + 1}</span></td><td><span class="status-dot ${status}">${status === 'ready' ? '✓' : status === 'warning' ? '!' : '×'}</span></td><td><button class="employee-open" data-open-card="${employee.id}">${esc(fullName(employee))}<small>${esc(employee.email || employee.phone || 'bez kontaktu')}</small></button></td><td class="overview-cell"><strong>${esc(profile.personal_number || 'chybí')}</strong></td><td class="overview-cell">${contractsHtml}</td><td class="overview-cell"><strong>${primary ? dateLabel(primary.valid_from) : '—'}</strong><small>${primary?.valid_to ? `do ${dateLabel(primary.valid_to)}` : 'bez konce'}</small></td><td class="overview-cell"><strong>${primary ? money(primary.base_amount) : '—'}</strong><small>${primary ? payLabel[primary.pay_type] : ''}</small></td><td class="overview-cell"><strong>${esc(profile.health_insurer_code || 'chybí')}</strong><small>${profile.health_insurance_minimum_exemption ? 'výjimka z minima' : ''}</small></td><td>${taxHtml}</td><td class="overview-cell"><strong>${documents.length}</strong><small>${documents.filter((d) => d.lifecycle_state === 'signed').length} podepsaných</small></td><td><button class="btn small" data-open-card="${employee.id}" type="button">Otevřít kartu</button></td></tr>`
+  return `<tr class="row-${status}"><td><span class="row-number">${index + 1}</span></td><td><span class="status-dot ${status}">${status === 'ready' ? '✓' : status === 'warning' ? '!' : '×'}</span></td><td><button class="employee-open" data-open-card="${employee.id}">${esc(fullName(employee))}<small>${employee.active !== true ? 'Neaktivní · ' : ''}${esc(employee.email || employee.phone || 'bez kontaktu')}</small></button></td><td class="overview-cell"><strong>${esc(profile.personal_number || 'chybí')}</strong></td><td class="overview-cell">${contractsHtml}</td><td class="overview-cell"><strong>${primary ? dateLabel(primary.valid_from) : '—'}</strong><small>${primary?.valid_to ? `do ${dateLabel(primary.valid_to)}` : 'bez konce'}</small></td><td class="overview-cell"><strong>${primary ? money(primary.base_amount) : '—'}</strong><small>${primary ? payLabel[primary.pay_type] : ''}</small></td><td class="overview-cell"><strong>${esc(profile.health_insurer_code || 'chybí')}</strong><small>${profile.health_insurance_minimum_exemption ? 'výjimka z minima' : ''}</small></td><td>${taxHtml}</td><td class="overview-cell"><strong>${documents.length}</strong><small>${documents.filter((d) => d.lifecycle_state === 'signed').length} podepsaných</small></td><td><button class="btn small" data-open-card="${employee.id}" type="button">Otevřít kartu</button></td></tr>`
 }
 
 function activateTab(name) {
@@ -119,6 +139,7 @@ function openProfile(employeeId, tab = 'person') {
   state.activeEmployeeId = employeeId
   $('contractDraftFeedback').hidden = true
   const employee = employeeFor(employeeId); const profile = profileFor(employeeId)
+  el.directoryEmployeeLink.href = `./employees.html?employee=${encodeURIComponent(employeeId)}`
   el.profileEmployeeId.value = employeeId; el.profileTitle.textContent = fullName(employee); el.profileSubtitle.textContent = `${profile.personal_number ? `Osobní číslo ${profile.personal_number}` : 'Osobní číslo zatím chybí'} · ${contractsFor(employeeId).length} pracovních vztahů`
   for (const field of el.profileForm.elements) {
     if (!field.name) continue
@@ -786,7 +807,7 @@ function renderCompliance() {
 }
 
 el.year.value = String(new Date().getFullYear() + (new Date().getMonth() === 11 ? 1 : 0))
-el.refresh.addEventListener('click', load); el.search.addEventListener('input', renderOverview); el.filter.addEventListener('change', renderOverview); el.year.addEventListener('change', load)
+el.refresh.addEventListener('click', load); el.search.addEventListener('input', renderOverview); el.filter.addEventListener('change', renderOverview); el.activity.addEventListener('change', renderOverview); el.year.addEventListener('change', load)
 el.closeProfile.addEventListener('click', () => el.profileDialog.close()); el.saveProfile.addEventListener('click', saveProfileForm); document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => activateTab(b.dataset.tab)))
 el.contractForm.elements.employment_kind.addEventListener('change', updateContractDraftFields)
 el.contractForm.elements.signed_on.addEventListener('change', updateContractDraftFields)
