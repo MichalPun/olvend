@@ -13,7 +13,8 @@ const el = {
   complianceBtn: $('complianceBtn'), complianceDialog: $('complianceDialog'), closeCompliance: $('closeComplianceBtn'), issueList: $('issueList'), ruleList: $('ruleList'), rulesReviewed: $('rulesReviewed')
 }
 
-let linkedEmployeeId = new URLSearchParams(location.search).get('employee')
+const cardLink = new URLSearchParams(location.search)
+let linkedEmployeeId = cardLink.get('employee')
 
 const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], signingRequests: [], audits: [], issues: [], rules: [], mobileSubmissions: [], taxChoices: [], activeEmployeeId: null }
 const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -50,7 +51,7 @@ async function load() {
   try {
     const year = Number(el.year.value)
     const results = await Promise.all([
-      supabase.from('employees').select('id,name,surname,email,phone,active,position'),
+      supabase.from('employees').select('id,name,surname,email,phone,active,position,employment_type,employment_start_date,employment_end_date,contracted_weekly_hours,annual_hours_limit'),
       supabase.from('payroll_employee_profiles').select('*'),
       supabase.from('payroll_employment_contracts').select('*').order('primary_contract', { ascending: false }).order('valid_from', { ascending: false, nullsFirst: false }),
       supabase.from('payroll_tax_declaration_versions').select('*').eq('tax_year', year).order('version_no', { ascending: false }),
@@ -71,8 +72,12 @@ async function load() {
     if (linkedEmployee && linkedEmployee.active !== true) el.activity.value = 'inactive'
     renderOverview()
     renderCompliance()
-    if (linkedEmployee) openProfile(linkedEmployee.id)
-    else if (state.activeEmployeeId) renderActiveCard()
+    if (linkedEmployee) {
+      const onboarding = cardLink.get('onboarding') === '1' && linkedEmployee.active === true
+        && ['hpp', 'dpp', 'dpc'].includes(linkedEmployee.employment_type) && isFirstContract(linkedEmployee.id)
+      openProfile(linkedEmployee.id, onboarding ? 'contracts' : 'person')
+      if (onboarding) openContractEditor()
+    } else if (state.activeEmployeeId) renderActiveCard()
     if (requestedId && !linkedEmployee) setState('Tento zaměstnanec není v dostupné evidenci.', 'warning')
     else setState(`Načteno pro rok ${year}.`, 'success')
   } catch (error) {
@@ -234,11 +239,42 @@ function renderContracts() {
   document.querySelectorAll('[data-contract-document]').forEach((b) => b.addEventListener('click', () => openDocumentEditor(b.dataset.contractDocument)))
 }
 
+function isFirstContract(employeeId) {
+  return !state.contracts.some((contract) => String(contract.employee_id) === String(employeeId))
+}
+
+function newContractDefaults(employeeId) {
+  const defaults = {
+    employee_id: employeeId, employment_kind: 'hpp', work_pattern: 'regular', pay_type: 'monthly',
+    work_location_type: 'fixed', insurer_registration_state: 'pending', record_state: 'draft',
+    attendance_tracking: true, generate_contract_draft: true, dpp_max_hours: 300
+  }
+  const employee = employeeFor(employeeId)
+  if (!employee || !isFirstContract(employeeId)) return defaults
+  const kind = employee.employment_type === 'external' ? 'other' : employee.employment_type || defaults.employment_kind
+  const weeklyHours = numberOrNull(employee.contracted_weekly_hours)
+  const annualHours = numberOrNull(employee.annual_hours_limit)
+  return {
+    ...defaults,
+    employment_kind: kind,
+    job_title: employee.position,
+    valid_from: employee.employment_start_date,
+    valid_to: employee.employment_end_date,
+    contract_term: employee.employment_end_date ? 'fixed' : null,
+    wage_effective_from: employee.employment_start_date,
+    primary_contract: true,
+    weekly_hours: weeklyHours !== null && weeklyHours <= 40 ? weeklyHours : null,
+    information_expected_weekly_hours: kind === 'dpp' && weeklyHours > 0 && weeklyHours <= 40 ? weeklyHours : null,
+    dpp_max_hours: annualHours === null ? defaults.dpp_max_hours
+      : Number.isInteger(annualHours) && annualHours >= 1 && annualHours <= 300 ? annualHours : null
+  }
+}
+
 function openContractEditor(contractId = null) {
-  el.contractForm.reset(); el.contractForm.elements.attendance_tracking.checked = true
+  el.contractForm.reset()
   const contract = contractId ? state.contracts.find((row) => String(row.id) === String(contractId)) : null
   el.contractDialogTitle.textContent = contract ? `Upravit ${kindLabel[contract.employment_kind] || 'vztah'}` : 'Nový pracovní vztah'
-  const source = contract || { employee_id: state.activeEmployeeId, employment_kind: 'hpp', work_pattern: 'regular', pay_type: 'monthly', work_location_type: 'fixed', insurer_registration_state: 'pending', record_state: 'draft', generate_contract_draft: true, dpp_max_hours: 300 }
+  const source = contract || newContractDefaults(state.activeEmployeeId)
   for (const field of el.contractForm.elements) {
     if (!field.name) continue
     if (field.type === 'checkbox') field.checked = Boolean(source[field.name])
