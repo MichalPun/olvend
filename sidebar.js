@@ -289,7 +289,7 @@
           children: [
             { key: "inventory", href: "inventory.html", label: "Zásoby" },
             { key: "purchases-recurring", href: "purchases.html?view=recurring", label: "Stálé objednávky" },
-            { key: "price-labels", href: "price-label-print.html?v=20261020-reprint-v9", label: "Tisk cenovek" }
+            { key: "price-labels", href: "price-label-print.html?v=20261228-connected-labels", label: "Tisk cenovek" }
           ]
         },
         {
