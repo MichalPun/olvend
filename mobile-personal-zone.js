@@ -1,4 +1,4 @@
-import { supabase } from './supabase.js?v=20260815-offline-auth-refresh-v4'
+import { hiringProfileId, supabase } from './supabase.js?v=20261230-hiring'
 
 const $ = selector => document.querySelector(selector)
 const $$ = selector => [...document.querySelectorAll(selector)]
@@ -200,6 +200,7 @@ async function sendMeeting() {
 }
 
 async function init() {
+  if (hiringProfileId) return
   const now = new Date(); setText('personalPeriodLabel', monthLabel(now))
   $('#bonusMonthPrev').onclick = async () => { state.month.setMonth(state.month.getMonth() - 1); if (state.month < new Date(2026, 7, 1)) state.month = new Date(2026, 7, 1); await loadBonus() }
   $('#bonusMonthNext').onclick = async () => { const next = new Date(state.month); next.setMonth(next.getMonth() + 1); if (next <= new Date(new Date().getFullYear(), new Date().getMonth(), 1)) { state.month = next; await loadBonus() } }
