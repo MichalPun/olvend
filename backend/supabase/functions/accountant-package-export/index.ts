@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { PDFDocument, StandardFonts, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
 import JSZip from 'npm:jszip@3.10.1'
 import * as XLSX from 'npm:xlsx@0.18.5'
-import { evidenceRows, moneyReceivedBatchXml, packageReadme, safeFileName } from './export-core.mjs'
+import { evidenceRows, moneyReceivedBatchXml, normalizedLinesForMoney, packageReadme, safeFileName } from './export-core.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -18,6 +18,7 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 const bytesToHex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 const sha256 = async (bytes: Uint8Array) => bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
 const dateOnly = (value: unknown, fallback = '') => String(value || fallback || '').slice(0, 10)
+const roundMoney = (value: unknown) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100
 const nowPragueParts = () => new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 }).formatToParts(new Date()).reduce((result, part) => ({ ...result, [part.type]: part.value }), {} as Record<string, string>)
@@ -26,6 +27,15 @@ function packageNumber() {
   const part = nowPragueParts()
   const random = crypto.randomUUID().replace(/-/g, '').slice(0, 4).toUpperCase()
   return `UCT-${part.year}${part.month}${part.day}-${part.hour}${part.minute}${part.second}-${random}`
+}
+
+function attachmentRank(attachment: any) {
+  const name = String(attachment?.file_name || '').toLowerCase()
+  if (/\.isdoc$|\.xml$/.test(name)) return 400
+  if (/(^|[-_ ])invoice([-. _]|$)|faktura/.test(name) && !/receipt|potvrzen/.test(name)) return 300
+  if (/receipt|potvrzen/.test(name)) return 50
+  if (/email[_-](head|foot)|signature|logo|banner/.test(name)) return 0
+  return 100
 }
 
 function worksheet(rows: Record<string, unknown>[], widths: number[]) {
@@ -38,7 +48,7 @@ function worksheet(rows: Record<string, unknown>[], widths: number[]) {
 function buildWorkbook(documents: any[], linesByInvoice: Map<string, any[]>, stampResults: Map<string, any>, generatedAt: string, moneyFiles: string[]) {
   const book = XLSX.utils.book_new()
   const overview = evidenceRows(documents, stampResults)
-  const lineRows = documents.flatMap((document) => (linesByInvoice.get(String(document.id)) || []).map((line, index) => ({
+  const lineRows = documents.flatMap((document) => normalizedLinesForMoney(document, linesByInvoice.get(String(document.id)) || []).map((line, index) => ({
     'Evidenční číslo': document.internal_number,
     'Dodavatel': document.supplier_name,
     'Číslo dokladu': document.document_number,
@@ -184,7 +194,7 @@ Deno.serve(async (req) => {
     if (requestedIds.length && invoiceIds.length !== requestedIds.length) throw Object.assign(new Error('Některá vybraná faktura už byla převzata nebo vrácena.'), { status: 409 })
 
     const [{ data: invoices, error: invoiceError }, { data: lines, error: lineError }, { data: attachments, error: attachmentError }, { data: companySetting }] = await Promise.all([
-      admin.from('finance_received_invoices').select('id,internal_number,supplier_name,supplier_company_id,supplier_tax_id,document_number,document_type,issue_date,taxable_date,due_date,source_received_at,currency,exchange_rate,net_amount,vat_amount,total_amount,variable_symbol,constant_symbol,specific_symbol,category,category_key,cost_center,operational_summary,payment_status,paid_at,requires_physical_receipt').in('id', invoiceIds).order('taxable_date').order('internal_number'),
+      admin.from('finance_received_invoices').select('id,internal_number,supplier_name,supplier_company_id,supplier_tax_id,document_number,document_type,issue_date,taxable_date,due_date,document_period_from,document_period_to,source_received_at,currency,exchange_rate,net_amount,vat_amount,total_amount,variable_symbol,constant_symbol,specific_symbol,category,category_key,cost_center,operational_summary,payment_status,paid_at,requires_physical_receipt').in('id', invoiceIds).order('taxable_date').order('internal_number'),
       admin.from('finance_invoice_lines_v2').select('invoice_id,line_number,supplier_item_code,description,quantity,unit_code,unit_price_net,net_amount,vat_rate,vat_amount,total_amount,category_key').in('invoice_id', invoiceIds).order('invoice_id').order('line_number'),
       admin.from('finance_invoice_attachments').select('invoice_id,storage_bucket,storage_path,file_name,mime_type,size_bytes,sha256,id').in('invoice_id', invoiceIds).eq('kind', 'original').order('id'),
       admin.from('app_settings').select('value').eq('key', 'company_profile').maybeSingle(),
@@ -196,7 +206,8 @@ Deno.serve(async (req) => {
     const attachmentByInvoice = new Map<string, any>()
     ;(attachments || []).forEach((attachment) => {
       const key = String(attachment.invoice_id)
-      if (!attachmentByInvoice.has(key)) attachmentByInvoice.set(key, attachment)
+      const current = attachmentByInvoice.get(key)
+      if (!current || attachmentRank(attachment) > attachmentRank(current)) attachmentByInvoice.set(key, attachment)
     })
     for (const invoice of invoices || []) if (!attachmentByInvoice.has(String(invoice.id))) throw new Error(`Faktura ${invoice.internal_number} nemá originál.`)
     const linesByInvoice = new Map<string, any[]>()
@@ -205,6 +216,16 @@ Deno.serve(async (req) => {
       if (!linesByInvoice.has(key)) linesByInvoice.set(key, [])
       linesByInvoice.get(key)!.push(line)
     })
+    for (const invoice of invoices || []) {
+      const exportLines = normalizedLinesForMoney(invoice, linesByInvoice.get(String(invoice.id)) || [])
+      const exportTotal = roundMoney(exportLines.reduce((sum: number, line: any) => sum + Number(line.net_amount || 0) + Number(line.vat_amount || 0), 0))
+      if (Math.abs(exportTotal - roundMoney(invoice.total_amount)) >= 0.005) {
+        throw new Error(`Kontrola částky ${invoice.internal_number} selhala: položky ${exportTotal.toFixed(2)}, k úhradě ${Number(invoice.total_amount).toFixed(2)}.`)
+      }
+      if (!dateOnly(invoice.taxable_date, invoice.issue_date).match(/^\d{4}-\d{2}-\d{2}$/)) {
+        throw new Error(`Faktura ${invoice.internal_number} nemá datum pro určení účetního roku.`)
+      }
+    }
 
     const zip = new JSZip()
     const stampResults = new Map<string, any>()
@@ -253,6 +274,7 @@ Deno.serve(async (req) => {
       generated_at: generatedAt,
       generated_by: actor.kind,
       invoice_ids: invoiceIds,
+      invoice_numbers: Object.fromEntries((invoices || []).map((invoice) => [invoice.id, invoice.internal_number])),
       money_xml_files: moneyFiles,
       stamped_count: [...stampResults.values()].filter((item) => item.stamped).length,
       unstamped_count: [...stampResults.values()].filter((item) => !item.stamped).length,

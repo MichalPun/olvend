@@ -29,8 +29,19 @@ function inferVatRate(line) {
   return roundMoney(ratio)
 }
 
-function normalizedLines(document, lines = []) {
-  if (lines.length) return lines.map((line, index) => ({
+function periodText(document) {
+  const from = dateOnly(document.document_period_from)
+  const to = dateOnly(document.document_period_to)
+  if (!from && !to) return ''
+  if (from && to && from === to) return `Období ${from}`
+  return `Období ${from || '?'} až ${to || '?'}`
+}
+
+export function normalizedLinesForMoney(document, lines = []) {
+  const currency = String(document.currency || 'CZK').toUpperCase()
+  const collapseForeignSoftware = currency !== 'CZK' && document.category_key === 'software'
+  const sourceLines = collapseForeignSoftware ? [] : lines
+  const normalized = sourceLines.length ? sourceLines.map((line, index) => ({
     ...line,
     line_number: Number(line.line_number || index + 1),
     description: clean(line.description || document.operational_summary || document.category || 'Přijatá faktura'),
@@ -41,8 +52,7 @@ function normalizedLines(document, lines = []) {
     total_amount: roundMoney(line.total_amount || Number(line.net_amount || 0) + Number(line.vat_amount || 0)),
     vat_rate: inferVatRate(line),
     unit_price_net: Number.isFinite(Number(line.unit_price_net)) ? Number(line.unit_price_net) : roundMoney(Number(line.net_amount || 0) / (Number(line.quantity || 1) || 1)),
-  }))
-  return [{
+  })) : [{
     line_number: 1,
     description: clean(document.operational_summary || document.category || `Přijatá faktura ${document.document_number || ''}`),
     quantity: 1,
@@ -53,6 +63,23 @@ function normalizedLines(document, lines = []) {
     vat_rate: inferVatRate(document),
     unit_price_net: roundMoney(document.net_amount),
   }]
+
+  const lineTotal = roundMoney(normalized.reduce((sum, line) => sum + Number(line.net_amount || 0) + Number(line.vat_amount || 0), 0))
+  const payableTotal = roundMoney(document.total_amount)
+  const roundingDifference = roundMoney(payableTotal - lineTotal)
+  if (Math.abs(roundingDifference) >= 0.005) normalized.push({
+    line_number: normalized.length + 1,
+    description: 'Zaokrouhlení / dorovnání na částku k úhradě',
+    quantity: 1,
+    unit_code: 'ks',
+    net_amount: roundingDifference,
+    vat_amount: 0,
+    total_amount: roundingDifference,
+    vat_rate: 0,
+    unit_price_net: roundingDifference,
+    reconciliation: true,
+  })
+  return normalized
 }
 
 function vatSummary(document, lines) {
@@ -98,7 +125,7 @@ function lineXml(line, foreignCurrency) {
   const vat = roundMoney(line.vat_amount)
   const unitNet = roundMoney(Number(line.unit_price_net || net / quantity))
   const unitVat = roundMoney(vat / quantity)
-  return `<Polozka><Popis>${xmlEscape(line.description)}</Popis><PocetMJ>${quantity}</PocetMJ><SazbaDPH>${Number(line.vat_rate || 0)}</SazbaDPH><Cena>${number(unitNet)}</Cena><SouhrnDPH><Zaklad_MJ>${number(unitNet)}</Zaklad_MJ><DPH_MJ>${number(unitVat)}</DPH_MJ><Zaklad>${number(net)}</Zaklad><DPH>${number(vat)}</DPH></SouhrnDPH><CenaTyp>0</CenaTyp><Sleva>0</Sleva><Poradi>${Number(line.line_number || 1)}</Poradi><Valuty>${foreignCurrency ? '1' : '0'}</Valuty><NesklPolozka><MernaJednotka><Zkratka>${xmlEscape(line.unit_code || 'ks')}</Zkratka><Nazev>${xmlEscape(line.unit_code || 'ks')}</Nazev></MernaJednotka><Zaloha>0</Zaloha><TypZarDoby>N</TypZarDoby><ZarDoba>0</ZarDoba><Protizapis>0</Protizapis><Hmotnost>0</Hmotnost></NesklPolozka><CenaPoSleve>1</CenaPoSleve></Polozka>`
+  return `<Polozka><Popis>${xmlEscape(line.description)}</Popis><PocetMJ>${quantity}</PocetMJ><SazbaDPH>${Number(line.vat_rate || 0)}</SazbaDPH><Cena>${number(unitNet)}</Cena><SouhrnDPH><Zaklad_MJ>${number(unitNet)}</Zaklad_MJ><DPH_MJ>${number(unitVat)}</DPH_MJ><Zaklad>${number(net)}</Zaklad><DPH>${number(vat)}</DPH></SouhrnDPH><CenaTyp>0</CenaTyp><Sleva>0</Sleva><Poradi>${Number(line.line_number || 1)}</Poradi><Valuty>${foreignCurrency ? '1' : '0'}</Valuty><NesklPolozka><MJ>${xmlEscape(line.unit_code || 'ks')}</MJ><Zaloha>0</Zaloha><TypZarDoby>N</TypZarDoby><ZarDoba>0</ZarDoba><Protizapis>0</Protizapis><Hmotnost>0</Hmotnost></NesklPolozka><CenaPoSleve>1</CenaPoSleve></Polozka>`
 }
 
 function invoiceXml(document, lines, company) {
@@ -114,16 +141,19 @@ function invoiceXml(document, lines, company) {
   const summary = vatSummary(document, lines)
   const totalBase = roundMoney(Number(document.total_amount || 0) * exchangeRate)
   const currencyBlock = foreign ? `<Valuty><Mena><Kod>${xmlEscape(currency)}</Kod><Mnozstvi>1</Mnozstvi><Kurs>${number(exchangeRate)}</Kurs></Mena>${summaryXml(vatSummary({ ...document, exchange_rate: 1 }, lines))}<Celkem>${number(document.total_amount)}</Celkem></Valuty>` : ''
-  const description = clean(`${document.category || 'Přijatá faktura'}: ${document.operational_summary || document.document_number || ''}`).slice(0, 240)
-  return `<FaktPrij><Doklad>${xmlEscape(document.internal_number)}</Doklad><Popis>${xmlEscape(description)}</Popis><Vystaveno>${xmlEscape(issueDate)}</Vystaveno><DatUcPr>${xmlEscape(taxableDate)}</DatUcPr><PlnenoDPH>${xmlEscape(taxableDate)}</PlnenoDPH><Splatno>${xmlEscape(dueDate)}</Splatno><Doruceno>${xmlEscape(receivedDate)}</Doruceno><DatSkPoh>${xmlEscape(taxableDate)}</DatSkPoh>${document.constant_symbol ? `<KonstSym>${xmlEscape(document.constant_symbol)}</KonstSym>` : ''}<VarSymbol>${xmlEscape(document.variable_symbol || document.document_number || '')}</VarSymbol>${document.specific_symbol ? `<SpecSymbol>${xmlEscape(document.specific_symbol)}</SpecSymbol>` : ''}<Ucet>${xmlEscape(moneyBankAccountAbbreviation(company))}</Ucet><PrijatDokl>${xmlEscape(document.document_number || '')}</PrijatDokl><Druh>N</Druh><Dobropis>${credit ? '1' : '0'}</Dobropis><Uhrada>převodem</Uhrada><ZpVypDPH>1</ZpVypDPH><SazbaDPH1>12</SazbaDPH1><SazbaDPH2>21</SazbaDPH2><Proplatit>${number(paid ? 0 : totalBase)}</Proplatit><Vyuctovano>0</Vyuctovano>${summaryXml(summary)}<Celkem>${number(totalBase)}</Celkem>${currencyBlock}<Vystavil>OLVEND</Vystavil><PriUhrZbyv>${number(paid ? 0 : totalBase)}</PriUhrZbyv><ValutyProp>${foreign ? number(document.total_amount) : '0'}</ValutyProp><SumZaloha>0</SumZaloha><SumZalohaC>0</SumZalohaC>${supplierXml(document)}<DopravTuz>0</DopravTuz><DopravZahr>0</DopravZahr><Sleva>0</Sleva><SeznamPolozek>${lines.map((line) => lineXml(line, foreign)).join('')}</SeznamPolozek>${companyXml(company)}</FaktPrij>`
+  const period = periodText(document)
+  const description = clean(`${document.category || 'Přijatá faktura'}: ${document.operational_summary || document.document_number || ''}${period ? ` | ${period}` : ''}`).slice(0, 240)
+  const note = clean(`${period}${period ? ' | ' : ''}Evidenční číslo OLVEND: ${document.internal_number}`)
+  const kind = document.document_type === 'advance_invoice' ? 'L' : 'N'
+  return `<FaktPrij><Doklad>${xmlEscape(document.internal_number)}</Doklad><Popis>${xmlEscape(description)}</Popis><Vystaveno>${xmlEscape(issueDate)}</Vystaveno><DatUcPr>${xmlEscape(taxableDate)}</DatUcPr><PlnenoDPH>${xmlEscape(taxableDate)}</PlnenoDPH><Splatno>${xmlEscape(dueDate)}</Splatno><Doruceno>${xmlEscape(receivedDate)}</Doruceno><DatSkPoh>${xmlEscape(taxableDate)}</DatSkPoh>${document.constant_symbol ? `<KonstSym>${xmlEscape(document.constant_symbol)}</KonstSym>` : ''}<VarSymbol>${xmlEscape(document.variable_symbol || document.document_number || '')}</VarSymbol>${document.specific_symbol ? `<SpecSymbol>${xmlEscape(document.specific_symbol)}</SpecSymbol>` : ''}<Ucet>${xmlEscape(moneyBankAccountAbbreviation(company))}</Ucet><PrijatDokl>${xmlEscape(document.document_number || '')}</PrijatDokl><Druh>${kind}</Druh><Dobropis>${credit ? '1' : '0'}</Dobropis><Uhrada>převodem</Uhrada><ZpVypDPH>1</ZpVypDPH><SazbaDPH1>12</SazbaDPH1><SazbaDPH2>21</SazbaDPH2><Proplatit>${number(paid ? 0 : totalBase)}</Proplatit><Vyuctovano>0</Vyuctovano>${summaryXml(summary)}<Celkem>${number(totalBase)}</Celkem>${currencyBlock}<Vystavil>OLVEND</Vystavil><PriUhrZbyv>${number(paid ? 0 : totalBase)}</PriUhrZbyv><Poznamka>${xmlEscape(note)}</Poznamka><ValutyProp>${foreign ? number(document.total_amount) : '0'}</ValutyProp><SumZaloha>0</SumZaloha><SumZalohaC>0</SumZalohaC>${supplierXml(document)}<DopravTuz>0</DopravTuz><DopravZahr>0</DopravZahr><Sleva>0</Sleva><SeznamPolozek>${lines.map((line) => lineXml(line, foreign)).join('')}</SeznamPolozek>${companyXml(company)}</FaktPrij>`
 }
 
 export function moneyReceivedBatchXml(documents = [], linesByInvoice = new Map(), company = {}, exportDate = new Date().toISOString().slice(0, 10)) {
   const years = Array.from(new Set(documents.map((document) => dateOnly(document.taxable_date, document.issue_date).slice(0, 4)).filter(Boolean)))
   if (years.length !== 1) throw new Error('Jeden Money XML soubor musí obsahovat doklady z jednoho účetního roku.')
   const year = years[0]
-  const invoices = documents.map((document) => invoiceXml(document, normalizedLines(document, linesByInvoice.get(String(document.id)) || []), company)).join('')
-  return `\ufeff<?xml version="1.0" encoding="UTF-8"?>\r\n<MoneyData ICAgendy="${xmlEscape(company.ico || '04579968')}" KodAgendy="" HospRokOd="${year}-01-01" HospRokDo="${year}-12-31" description="přijaté faktury z OLVENDU" ExpZkratka="_FP" ExpDate="${exportDate}" ExpTime="" VyberZaznamu="0"><SeznamFaktPrij>${invoices}</SeznamFaktPrij><SeznamFaktPrij_DPP/></MoneyData>`
+  const invoices = documents.map((document) => invoiceXml(document, normalizedLinesForMoney(document, linesByInvoice.get(String(document.id)) || []), company)).join('')
+  return `\ufeff<?xml version="1.0" encoding="UTF-8"?>\r\n<MoneyData ICAgendy="${xmlEscape(company.ico || '04579968')}" KodAgendy="" HospRokOd="${year}-01-01" HospRokDo="${year}-12-31" description="přijaté faktury z OLVENDU" ExpZkratka="_FP" ExpDate="${exportDate}" ExpTime="00:00:00" VyberZaznamu="0"><SeznamFaktPrij>${invoices}</SeznamFaktPrij><SeznamFaktPrij_DPP/></MoneyData>`
 }
 
 export function evidenceRows(documents = [], stampResults = new Map()) {
@@ -156,5 +186,5 @@ export function evidenceRows(documents = [], stampResults = new Map()) {
 }
 
 export function packageReadme(packageNumber, documentCount, moneyFiles = []) {
-  return `OLVEND – ÚČETNÍ BALÍČEK ${packageNumber}\r\n\r\nObsah:\r\n- 00_PREHLED.xlsx – kontrolní přehled ${documentCount} přijatých faktur\r\n- 01_MONEY/ – nativní Money S3 XML pro agendu Faktury přijaté\r\n- 02_FAKTURY_ORAZITKOVANE/ – faktury s evidenčním číslem OLVEND / Money\r\n\r\nMoney XML soubory: ${moneyFiles.join(', ') || 'žádné'}\r\n\r\nOLVEND nevyplňuje MD/D ani účetní předkontace. Tyto údaje doplní účetní v Money podle svých pravidel.\r\nPřed ostrým importem doporučujeme v Money použít test importu a zkontrolovat číselnou řadu přijatých faktur.\r\n`
+  return `OLVEND – ÚČETNÍ BALÍČEK ${packageNumber}\r\n\r\nObsah:\r\n- 00_PREHLED.xlsx – kontrolní přehled ${documentCount} přijatých faktur\r\n- 01_MONEY/ – nativní Money S3 XML pro agendu Faktury přijaté; každý účetní rok je v samostatném souboru\r\n- 02_FAKTURY_ORAZITKOVANE/ – faktury s evidenčním číslem OLVEND / Money\r\n\r\nMoney XML soubory: ${moneyFiles.join(', ') || 'žádné'}\r\n\r\nOLVEND nevyplňuje MD/D, předkontace ani členění DPH. Tyto údaje doplní účetní v Money podle svých pravidel.\r\nZálohová faktura je v Money XML označena druhem L. Rozdíl mezi součtem položek a konečnou částkou k úhradě je vložen jako samostatné dorovnání, aby importovaná částka přesně odpovídala originálu.\r\nPřed ostrým importem doporučujeme v Money použít test importu a zkontrolovat číselnou řadu přijatých faktur.\r\n`
 }
