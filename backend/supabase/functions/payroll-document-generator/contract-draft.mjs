@@ -312,7 +312,16 @@ export async function renderContractDraft(model, { PDFDocument, rgb, fontkit, fo
   cells([[model.information ? 'SOUVISEJÍCÍ SMLOUVA' : 'DOKUMENT', model.code], ['VYDÁNÍ', model.edition || '1.0'], ['ZAČÁTEK', model.starts]], neutral)
   text('SMLUVNÍ STRANY', left, y, 9, bold, red)
   y -= 10
-  party('ZAMĚSTNAVATEL', company.name, [company.registeredAddress, 'IČO ' + company.ico, 'Krajský soud v Brně, oddíl C, vložka 90740'])
+  const representatives = model.representatives
+  const employerDetails = [company.registeredAddress, 'IČO ' + company.ico, 'Krajský soud v Brně, oddíl C, vložka 90740']
+  if (representatives) {
+    employerDetails.push(
+      'Za zaměstnavatele jednají',
+      `${representatives.employer_chair.name}, předseda sboru jednatelů`,
+      `${representatives.employer_director.name}, jednatel`,
+    )
+  }
+  party('ZAMĚSTNAVATEL', company.name, employerDetails)
   party('ZAMĚSTNANEC', model.name, model.information ? [model.position] : ['Datum narození ' + model.birthDate, model.address])
   y -= 18
   text('SJEDNANÉ PODMÍNKY', left, y, 9, bold, red)
@@ -339,7 +348,12 @@ export async function renderContractDraft(model, { PDFDocument, rgb, fontkit, fo
   if (!model.information) {
     room(88)
     const pageIndex = doc.getPageCount() - 1
-    signaturePlacements = drawContractSignatureLines(page, pageIndex, left, right, y - 51, regular, muted)
+    const names = representatives && {
+      employer_chair: representatives.employer_chair.name,
+      employer_director: representatives.employer_director.name,
+      employee: model.name,
+    }
+    signaturePlacements = drawContractSignatureLines(page, pageIndex, left, right, y - 51, regular, muted, names, bold, ink)
   }
 
   const pages = doc.getPages()

@@ -294,6 +294,7 @@ function newContractDefaults(employeeId) {
   }
 }
 
+let representativeChoicesRequest
 function openContractEditor(contractId = null) {
   el.contractForm.reset()
   const contract = contractId ? state.contracts.find((row) => String(row.id) === String(contractId)) : null
@@ -307,11 +308,37 @@ function openContractEditor(contractId = null) {
   }
   updateContractDraftFields()
   el.contractDialog.showModal()
+  loadContractRepresentativeChoices(source.employee_id, source.employer_director_id)
+}
+
+async function loadContractRepresentativeChoices(employeeId, selectedId) {
+  const request = Symbol()
+  representativeChoicesRequest = request
+  const select = el.contractForm.elements.employer_director_id
+  const status = $('employerRepresentativesStatus')
+  select.disabled = true
+  select.replaceChildren(new Option('Vyberte jednatele', ''))
+  $('employerChairName').textContent = '—'
+  status.textContent = 'Načítám oprávněné zástupce…'
+  try {
+    const { data, error } = await supabase.functions.invoke('payroll-document-generator', {
+      body: { action: 'contract_representative_choices', employee_id: employeeId },
+    })
+    if (representativeChoicesRequest !== request || !el.contractDialog.open) return
+    if (error) throw new Error(await signingServiceError(error))
+    $('employerChairName').textContent = data.chair
+    select.append(...data.directors.map(person => new Option(person.name, person.id, false, person.id === selectedId)))
+    select.disabled = !data.directors.length
+    status.textContent = data.directors.length ? 'Obě jména se vyplní do PDF i do podpisových rolí.' : 'Pro tuto smlouvu není dostupný druhý jednatel.'
+  } catch (error) {
+    if (representativeChoicesRequest === request) status.textContent = error.message
+  }
 }
 
 function updateContractDraftFields() {
   const fields = el.contractForm.elements
   const eligible = ['hpp', 'dpp'].includes(fields.employment_kind.value) && !fields.signed_on.value
+  $('employerRepresentativesField').hidden = !eligible || !fields.generate_contract_draft.checked
   $('autoContractDraftField').hidden = !eligible
   $('dppMaxHoursField').hidden = fields.employment_kind.value !== 'dpp'
   $('autoContractDraftField').style.display = eligible ? '' : 'none'
@@ -332,6 +359,8 @@ function contractPayload() {
   payload.social_insurance_participation = boolOrNull(payload.social_insurance_participation); payload.health_insurance_participation = boolOrNull(payload.health_insurance_participation)
   ;['small_scale_employment', 'primary_contract', 'attendance_tracking', 'route_bonus_eligible'].forEach((key) => { payload[key] = el.contractForm.elements[key].checked })
   payload.generate_contract_draft = !$('autoContractDraftField').hidden && el.contractForm.elements.generate_contract_draft.checked
+  if (!payload.generate_contract_draft) delete payload.employer_director_id
+  else if (Object.hasOwn(payload, 'employer_director_id')) payload.employer_director_id = emptyToNull(payload.employer_director_id)
   payload.schedule_hours_per_week = payload.weekly_hours; payload.status = payload.valid_from ? 'active' : 'draft'; delete payload.id
   return payload
 }

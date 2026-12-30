@@ -247,7 +247,7 @@ const draftDocuments = [
 ]
 
 async function prepareContractDrafts(admin: ReturnType<typeof createClient>, actor: any, body: any) {
-  let query = admin.from('payroll_employment_contracts').select('id')
+  let query = admin.from('payroll_employment_contracts').select('id,signed_on')
     .eq('employee_id', body.employee_id).eq('generate_contract_draft', true)
     .eq('current_version', true).is('parent_contract_id', null)
     .in('employment_kind', ['hpp', 'dpp']).in('record_state', ['draft', 'locked'])
@@ -267,10 +267,10 @@ async function prepareContractDrafts(admin: ReturnType<typeof createClient>, act
 
   const results = []
   const reviewNotices = []
-  for (const { id } of contracts || []) {
+  for (const { id, signed_on } of contracts || []) {
     const readyDocuments = new Map<string, string>()
     for (const draft of draftDocuments) {
-      const result = await prepareEmploymentDraft(admin, actor, id, draft, getAssets)
+      const result = await prepareEmploymentDraft(admin, actor, id, !signed_on, draft, getAssets)
       if (!result) continue
       results.push({ contract_id: id, kind: draft.kind, ...result })
       if (result.document_id && ['generated', 'unchanged'].includes(result.status)) {
@@ -291,7 +291,7 @@ async function prepareContractDrafts(admin: ReturnType<typeof createClient>, act
 }
 
 async function prepareEmploymentDraft(
-  admin: ReturnType<typeof createClient>, actor: any, id: string, draft: typeof draftDocuments[number],
+  admin: ReturnType<typeof createClient>, actor: any, id: string, unsigned: boolean, draft: typeof draftDocuments[number],
   getAssets: () => Promise<{ fonts: Awaited<ReturnType<typeof loadFonts>>, logo: Uint8Array }>,
 ) {
   const { data: snapshot, error: sourceError } = await admin.rpc(draft.snapshot, { p_contract_id: id })
@@ -300,17 +300,21 @@ async function prepareEmploymentDraft(
   const { source, fingerprint } = snapshot
   const information = draft.kind === 'information'
   const type = information ? 'other' : draftTypes[source.kind as keyof typeof draftTypes].documentType
-  let query = admin.from('payroll_employee_documents')
-    .select('id,template_code,generated_data,lifecycle_state,created_at,version_no,note')
+  const { data: documents, error: documentsError } = await admin.from('payroll_employee_documents')
+    .select('id,template_code,generated_data,lifecycle_state,version_no')
     .eq('contract_id', id).eq('document_type', type)
-  query = information ? query.eq('template_code', draft.template) : query.in('lifecycle_state', ['draft','prepared','sent_for_signature','signed'])
-  const { data: documents, error: documentsError } = await query
   if (documentsError) throw new Error(documentsError.message)
-  if (!information && documents?.some((d) => d.template_code !== draft.template || ['sent_for_signature','signed'].includes(d.lifecycle_state))) {
-    return { status: 'existing' }
-  }
-  const active = documents?.filter((d) => ['draft','prepared'].includes(d.lifecycle_state)) || []
+  const termsDocuments = (documents || []).filter(d => d.template_code === draft.template)
+  if (!information && documents?.some(d =>
+    ['sent_for_signature','signed'].includes(d.lifecycle_state)
+    || (['draft','prepared'].includes(d.lifecycle_state) && d.template_code !== draft.template)
+  )) return { status: 'existing' }
+  const active = termsDocuments.filter(d => ['draft','prepared'].includes(d.lifecycle_state))
+  const representatives = source.employer_representatives
   const missing = draft.fields(source)
+  if (!representatives && (unsigned || Object.hasOwn(source, 'employer_representatives'))) {
+    missing.push('oprávněného druhého jednatele za OLMIKU v pracovním vztahu')
+  }
   if (missing.length) {
     if (information && active.length) {
       const { error } = await admin.from('payroll_employee_documents').update({ lifecycle_state: 'superseded' })
@@ -324,17 +328,21 @@ async function prepareEmploymentDraft(
   const { data: code, error: codeError } = await admin.rpc('payroll_reserve_contract_document_number', { p_contract_id: id })
   if (codeError) throw new Error(codeError.message)
   const model = draft.describe(source, code)
-  const version = information ? Math.max(0, ...(documents || []).filter((d) => d.note).map((d) => d.version_no)) + 1 : 1
+  const version = Math.max(0, ...termsDocuments.map(d => d.version_no)) + 1
   const edition = `${version}.0`
-  const { bytes, signaturePlacements } = await renderContractDraft({ ...model, edition }, { PDFDocument, rgb, fontkit, ...await getAssets(), company: COMPANY })
+  const { bytes, signaturePlacements } = await renderContractDraft({ ...model, edition, representatives }, { PDFDocument, rgb, fontkit, ...await getAssets(), company: COMPANY })
   let document
   try {
     document = await insertDocument(admin, {
       employee_id: source.employee_id, contract_id: id, document_type: type,
       title: `${code} · ${model.label} · vydání ${edition}`, version_no: version,
       lifecycle_state: 'draft', effective_from: source.valid_from, effective_to: source.valid_to,
-      template_code: draft.template, template_version: signaturePlacements ? '1.1' : '1.0',
-      generated_data: { source_fingerprint: fingerprint, signature_placements: signaturePlacements }, updated_by: actor.id,
+      template_code: draft.template, template_version: representatives ? '1.2' : '1.0',
+      generated_data: {
+        source_fingerprint: fingerprint, signature_placements: signaturePlacements,
+        ...(representatives && { employer_representatives: representatives }),
+      },
+      updated_by: actor.id,
     }, bytes, `${code}_${cleanName(model.label)}_${cleanName(model.name)}_v${edition}.pdf`)
   } catch (error) {
     if ((error as { code?: string }).code !== '23505') throw error
@@ -361,6 +369,9 @@ async function prepareSigningRequest(admin: ReturnType<typeof createClient>, act
   }
   if (document.document_type === 'amendment' || /^HPP_.*Dodatek_02_/i.test(document.file_name || '')) {
     throw new Error('Tento dodatek vystavte se samostatnými rolemi zaměstnance a zástupců OLMIKA.')
+  }
+  if (document.generated_data?.employer_representatives) {
+    throw new Error('Použijte podpisové role jmenovitě uvedené ve smlouvě.')
   }
   if (document.lifecycle_state !== 'prepared') throw new Error('K podpisu lze předat pouze zkontrolovaný dokument ve stavu Připraveno.')
   if (RESTRICTED_DELIVERY_DOCUMENTS.has(document.document_type)) {
@@ -788,7 +799,7 @@ async function signRoleDocument(req: Request, admin: ReturnType<typeof createCli
 async function roleSigningOptions(admin: ReturnType<typeof createClient>, actor: any, documentId: string) {
   if (!actor.can_manage_payroll) throw new Error('Přístup k přípravě podpisu byl odepřen.')
   const { data: document, error: documentError } = await admin.from('payroll_employee_documents')
-    .select('employee_id,contract_id,document_type,lifecycle_state').eq('id', documentId).single()
+    .select('employee_id,contract_id,document_type,lifecycle_state,generated_data').eq('id', documentId).single()
   if (documentError || !document || document.lifecycle_state !== 'prepared' || !document.contract_id
     || !['employment_contract', 'dpp'].includes(document.document_type)) {
     throw new Error('Pracovní smlouva nebo dohoda není připravena k podpisu.')
@@ -801,8 +812,15 @@ async function roleSigningOptions(admin: ReturnType<typeof createClient>, actor:
   const eligible = (authorities || []).filter((row: any) => row.employees.active !== false && row.employees.auth_user_id)
   const chair = eligible.find(row => row.authority_role === 'chair')
   if (!chair) throw new Error('Předseda sboru jednatelů nemá aktivní účet pro podpis.')
-  const directors = eligible.filter(row => row.authority_role === 'director' && row.employee_id !== document.employee_id)
+  let directors = eligible.filter(row => row.authority_role === 'director' && row.employee_id !== document.employee_id)
     .map((row: any) => ({ id: row.employee_id, name: employeeName(row.employees) }))
+  const named = document.generated_data?.employer_representatives
+  if (named) {
+    directors = directors.filter(d => d.id === named.employer_director.id && d.name === named.employer_director.name)
+    if (!directors.length || chair.employee_id !== named.employer_chair.id || employeeName(chair.employees) !== named.employer_chair.name) {
+      throw new Error('Zástupci uvedení v PDF se změnili. Připravte a zkontrolujte nové PDF.')
+    }
+  }
   if (!directors.length) throw new Error('Pro tuto smlouvu není dostupný druhý jednatel s účtem pro podpis.')
   const requiresApproval = (authorities || []).some(row => row.employee_id === document.employee_id)
   let approvals: any[] = []
@@ -851,6 +869,14 @@ Deno.serve(async (req) => {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
     const actor = await actorFor(req, admin); if (!actor) return json({ error: 'Přístup odepřen.' }, 403)
     const body = await req.json()
+    if (body.action === 'contract_representative_choices') {
+      if (!actor.can_manage_payroll) return json({ error: 'Přístup k mzdovým dokumentům byl odepřen.' }, 403)
+      const { data, error } = await admin.rpc('payroll_employer_signer_choices', { p_employee_id: body.employee_id })
+      if (error) throw new Error(error.message)
+      const chairs = (data || []).filter((choice: any) => choice.role === 'chair')
+      if (chairs.length !== 1) throw new Error('Pro přípravu smlouvy musí být evidován jeden oprávněný předseda.')
+      return json({ chair: chairs[0].name, directors: (data || []).filter((choice: any) => choice.role === 'director') })
+    }
     if (body.action === 'prepare_contract_drafts') {
       if (!actor.can_manage_payroll) return json({ error: 'Přístup k mzdovým dokumentům byl odepřen.' }, 403)
       return json(await prepareContractDrafts(admin, actor, body))
