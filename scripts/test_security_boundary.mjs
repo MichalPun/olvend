@@ -23,10 +23,18 @@ const start=html.indexOf('async function loadMachineByQr('),end=html.indexOf('as
 const context=vm.createContext({supabase:{rpc:async()=>({data:{machine:{id:58},location:{name:'Test'}}}),from:()=>{throw Error('Anonymous QR must not read tables')}},session:null,machine:null,location:null,openRequests:[]});
 vm.runInContext(html.slice(start,end),context);
 await context.loadMachineByQr('test-token');assert.equal(context.machine.id,58);assert.equal(context.openRequests.length,0);
-for (const test of [{session:null,active:false,redirect:true},{session:{user:{id:'test'}},active:false,redirect:true},{session:{user:{id:'test'}},active:true,redirect:false}]) {
+for (const test of [
+  {session:null,active:false,redirect:'index.html'},
+  {session:{user:{id:'test'}},active:false,redirect:'index.html'},
+  {session:{user:{id:'test'}},active:true,redirect:null},
+  {session:null,active:false,redirect:'index.html?next=mzdova-karta',path:'/mobile.html?section=mzdova-karta'},
+  {session:null,active:false,redirect:'index.html',path:'/mobile.html?section=https://example.test'},
+]) {
   let redirect=null;
   const client={auth:{getSession:async()=>({data:{session:test.session}}),signOut:async()=>({})},rpc:async()=>({data:test.active})};
-  const sandbox=vm.createContext({window:{location:{pathname:'/machines.html',replace:url=>{redirect=url}},setTimeout:()=>{}}});
+  const location = new URL(test.path || '/machines.html', 'https://olvend.onrender.com');
+  location.replace = url => { redirect = url };
+  const sandbox=vm.createContext({URL,window:{location,setTimeout:()=>{}}});
   const module=new vm.SourceTextModule(fs.readFileSync('supabase.js','utf8'),{context:sandbox});
   await module.link(specifier => {
     if (specifier.includes('supabase-js')) {
@@ -38,7 +46,7 @@ for (const test of [{session:null,active:false,redirect:true},{session:{user:{id
     return new vm.SyntheticModule(['installPrivateFileLinks'],function(){this.setExport('installPrivateFileLinks',()=>{})},{context:sandbox})
   });
   if(test.redirect)await assert.rejects(module.evaluate());else await module.evaluate();
-  assert.equal(redirect,test.redirect?'index.html':null);
+  assert.equal(redirect,test.redirect);
 }
 console.log('PASS: application syntax, private file origin/path handling and signed links, anonymous QR uses restricted RPC only');
 
