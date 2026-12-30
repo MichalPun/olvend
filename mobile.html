@@ -7062,6 +7062,10 @@
           <header class="approved-heading"><div><span class="approved-kicker">Personální a mzdové údaje</span><h2>Doplnění mzdové karty</h2></div><span class="approved-nav" id="payrollOnboardingPercent">0 %</span></header>
           <article class="approved-hero blue"><div class="approved-hero-body"><div><span>Bez papírového přepisování</span><strong>Doplňte jen to, co chybí</strong><p>Citlivé hodnoty, které už evidujeme, zobrazujeme pouze maskovaně. Změny se do mzdové karty přenesou až po kontrole.</p></div><span class="approved-mascot receipt" aria-hidden="true"><span class="face"></span><span class="eye"></span><span class="eye right"></span><span class="smile"></span></span></div><div class="payroll-profile-progress" id="payrollOnboardingProgress"><span></span></div></article>
           <button class="secondary-btn" id="hiringSignOut" type="button" hidden>Odhlásit se</button>
+          <section id="hiringSigningSection" hidden>
+            <div class="approved-section-head"><h3>Moje dokumenty k podpisu</h3></div>
+            <div id="hiringSigningDocuments"></div>
+          </section>
           <div class="payroll-onboarding-state" id="payrollOnboardingState">Načítám stav…</div>
           <form class="payroll-onboarding-form" id="payrollOnboardingForm">
             <section class="payroll-onboarding-section"><h3>1. Osobní údaje</h3><p>Údaje potřebné pro smlouvy, mzdovou evidenci a zákonná hlášení.</p><div class="payroll-onboarding-grid">
@@ -18102,6 +18106,13 @@
         state.employeeDocuments = []
         return
       }
+      if (hiringProfileId) {
+        const { data, error } = await supabase.functions.invoke('payroll-document-generator', { body: { action: 'list_role_signing' } })
+        if (error) throw new Error('Dokumenty k podpisu se nepodařilo načíst. Obnovte stránku.')
+        state.signingRequests = data?.steps || []
+        state.employeeDocuments = []
+        return
+      }
       state.setupWarnings = state.setupWarnings.filter((message) => !message.startsWith('Personální dokumenty:'))
       const [requests, documents, roleRequests] = await Promise.all([
         supabase.from('payroll_signing_requests').select('*').eq('employee_id', state.employee.id).order('created_at', { ascending: false }),
@@ -25385,6 +25396,52 @@
       }
     }
 
+    function bindMobileSigningEvents() {
+      document.getElementById('mobileSigningSearch')?.addEventListener('input', renderSigningRequests)
+      document.getElementById('mobileSigningWorkspace')?.addEventListener('click', (event) => {
+        const requestButton = event.target.closest('[data-mobile-sign-request]')
+        const documentButton = event.target.closest('[data-mobile-signed-document]')
+        const signedRoleButton = event.target.closest('[data-mobile-signed-role-document]')
+        const readingCopyButton = event.target.closest('[data-mobile-reading-copy-step]')
+        const approvalButton = event.target.closest('[data-mobile-approval-step]')
+        const approvalCaseButton = event.target.closest('[data-mobile-approval-case]')
+        const finalizeRoleButton = event.target.closest('[data-mobile-role-finalize]')
+        if (finalizeRoleButton) finishMobileRoleSigning(finalizeRoleButton).catch(handleError)
+        if (requestButton) openMobileSigning(requestButton.dataset.mobileSignRequest)
+        if (documentButton) openEmployeeDocument(documentButton.dataset.mobileSignedDocument).catch(handleError)
+        if (signedRoleButton) openMobileSignedRoleDocument(signedRoleButton.dataset.mobileSignedRoleDocument).catch(handleError)
+        if (readingCopyButton) openMobileSignedRoleDocument(readingCopyButton.dataset.mobileReadingCopyStep, true).catch(handleError)
+        if (approvalButton) openMobileApprovalSigning(approvalButton.dataset.mobileApprovalStep)
+        if (approvalCaseButton) openApprovalSignedDocument(approvalCaseButton.dataset.mobileApprovalCase).catch(handleError)
+      })
+      document.querySelectorAll('[data-mobile-sign-close]').forEach((button) => button.addEventListener('click', closeMobileSigning))
+      els.mobileSigningOpenPdf?.addEventListener('click', async () => {
+        try {
+          if (state.activeSigningMode === 'approval') {
+            const approvalDocument = approvalDocumentForStep(activeApprovalStep())
+            if (!approvalDocument) throw new Error('PDF dokument není dostupný.')
+            await openApprovalDocument(approvalDocument.id)
+          } else if (activeSigningRequest()?.role_signing) {
+            await openMobileRolePdf(activeSigningRequest().id)
+          } else {
+            const employeeDocument = signingDocumentFor(activeSigningRequest())
+            if (!employeeDocument) throw new Error('PDF dokument není dostupný.')
+            await openEmployeeDocument(employeeDocument.id)
+          }
+          state.mobileSigningDocumentOpened = true
+          els.mobileSigningOpenPdf.textContent = 'PDF otevřeno ✓'
+          validateMobileSigning()
+        } catch (error) {
+          handleError(error)
+        }
+      })
+      els.mobileSigningConsent?.addEventListener('change', validateMobileSigning)
+      els.mobileSigningName?.addEventListener('input', validateMobileSigning)
+      els.mobileSignatureClear?.addEventListener('click', resetMobileSignature)
+      setupMobileSignaturePad()
+      els.mobileSigningConfirm?.addEventListener('click', () => (state.activeSigningMode === 'approval' ? signApprovalDocument() : signEmployeeDocument()).catch(handleError))
+    }
+
     function bindEvents() {
       window.addEventListener('online', updateOperatorConnectionState)
       window.addEventListener('offline', updateOperatorConnectionState)
@@ -26492,49 +26549,7 @@
         if (button.dataset.payslipAction === 'open') openPayslipDocument(button.dataset.payslipId).catch(handleError)
         if (button.dataset.payslipAction === 'ack') acknowledgePayslip(button.dataset.payslipId).catch(handleError)
       })
-      document.getElementById('mobileSigningSearch')?.addEventListener('input', renderSigningRequests)
-      document.getElementById('mobileSigningWorkspace')?.addEventListener('click', (event) => {
-        const requestButton = event.target.closest('[data-mobile-sign-request]')
-        const documentButton = event.target.closest('[data-mobile-signed-document]')
-        const signedRoleButton = event.target.closest('[data-mobile-signed-role-document]')
-        const readingCopyButton = event.target.closest('[data-mobile-reading-copy-step]')
-        const approvalButton = event.target.closest('[data-mobile-approval-step]')
-        const approvalCaseButton = event.target.closest('[data-mobile-approval-case]')
-        const finalizeRoleButton = event.target.closest('[data-mobile-role-finalize]')
-        if (finalizeRoleButton) finishMobileRoleSigning(finalizeRoleButton).catch(handleError)
-        if (requestButton) openMobileSigning(requestButton.dataset.mobileSignRequest)
-        if (documentButton) openEmployeeDocument(documentButton.dataset.mobileSignedDocument).catch(handleError)
-        if (signedRoleButton) openMobileSignedRoleDocument(signedRoleButton.dataset.mobileSignedRoleDocument).catch(handleError)
-        if (readingCopyButton) openMobileSignedRoleDocument(readingCopyButton.dataset.mobileReadingCopyStep, true).catch(handleError)
-        if (approvalButton) openMobileApprovalSigning(approvalButton.dataset.mobileApprovalStep)
-        if (approvalCaseButton) openApprovalSignedDocument(approvalCaseButton.dataset.mobileApprovalCase).catch(handleError)
-      })
-      document.querySelectorAll('[data-mobile-sign-close]').forEach((button) => button.addEventListener('click', closeMobileSigning))
-      els.mobileSigningOpenPdf?.addEventListener('click', async () => {
-        try {
-          if (state.activeSigningMode === 'approval') {
-            const approvalDocument = approvalDocumentForStep(activeApprovalStep())
-            if (!approvalDocument) throw new Error('PDF dokument není dostupný.')
-            await openApprovalDocument(approvalDocument.id)
-          } else if (activeSigningRequest()?.role_signing) {
-            await openMobileRolePdf(activeSigningRequest().id)
-          } else {
-            const employeeDocument = signingDocumentFor(activeSigningRequest())
-            if (!employeeDocument) throw new Error('PDF dokument není dostupný.')
-            await openEmployeeDocument(employeeDocument.id)
-          }
-          state.mobileSigningDocumentOpened = true
-          els.mobileSigningOpenPdf.textContent = 'PDF otevřeno ✓'
-          validateMobileSigning()
-        } catch (error) {
-          handleError(error)
-        }
-      })
-      els.mobileSigningConsent?.addEventListener('change', validateMobileSigning)
-      els.mobileSigningName?.addEventListener('input', validateMobileSigning)
-      els.mobileSignatureClear?.addEventListener('click', resetMobileSignature)
-      setupMobileSignaturePad()
-      els.mobileSigningConfirm?.addEventListener('click', () => (state.activeSigningMode === 'approval' ? signApprovalDocument() : signEmployeeDocument()).catch(handleError))
+      bindMobileSigningEvents()
       document.querySelectorAll('[data-more-href]').forEach((button) => {
         button.addEventListener('click', () => {
           window.location.href = button.dataset.moreHref
@@ -27371,9 +27386,19 @@
       els.savePayrollOnboardingDraft.addEventListener('click', () => savePayrollOnboarding(false).catch(handleError))
       els.submitPayrollOnboarding.addEventListener('click', () => savePayrollOnboarding(true).catch(handleError))
       state.employee = { id: hiringProfileId }
-      void supabase.functions.invoke('employee-hiring', { body: { action: 'first_login' } })
+      const firstLogin = supabase.functions.invoke('employee-hiring', { body: { action: 'first_login' } })
       await loadPayrollOnboarding()
       if (!state.payrollOnboarding) renderPayrollOnboarding()
+      await firstLogin
+      document.getElementById('hiringSigningDocuments').append(document.getElementById('mobileSigningWorkspace'))
+      document.getElementById('hiringSigningSection').hidden = false
+      bindMobileSigningEvents()
+      try {
+        await loadEmployeeSigning()
+        renderSigningRequests()
+      } catch (error) {
+        els.mobileSigningList.textContent = error.message
+      }
     }
 
     async function init() {
