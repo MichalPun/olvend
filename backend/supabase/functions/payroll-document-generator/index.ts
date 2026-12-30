@@ -19,14 +19,26 @@ const APP_URL = Deno.env.get('APP_PUBLIC_URL') || 'https://olvend.onrender.com'
 const TAX_FORM_2027 = 'https://financnisprava.gov.cz/assets/cs/prilohy/dt-databaze-aktualnich-danovych-tiskopis/5457_28.pdf'
 const COMPANY = { name: 'OLMIKA s.r.o.', ico: '04579968', registeredAddress: 'Lidická 700/19, 602 00 Brno', workplace: 'Blučina 627, 664 56 Blučina' }
 
-async function actorFor(req: Request, admin: ReturnType<typeof createClient>) {
+const hiringSigningActions = new Set(['list_role_signing', 'open_role_signing', 'open_signed_role_document', 'sign_role_document'])
+
+async function actorFor(req: Request, admin: ReturnType<typeof createClient>, action: string) {
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim()
   if (!token) return null
   const { data: userData } = await admin.auth.getUser(token)
   if (!userData.user) return null
   const { data: employee } = await admin.from('employees').select('id,name,surname,email,auth_user_id,role,permissions,active').eq('auth_user_id', userData.user.id).maybeSingle()
-  if (!employee || employee.active === false) return null
-  return { ...employee, can_manage_payroll: String(employee.role || '').toLowerCase() === 'admin' || employee.permissions?.payroll === true }
+  if (employee && employee.active !== false) {
+    return { ...employee, can_manage_payroll: String(employee.role || '').toLowerCase() === 'admin' || employee.permissions?.payroll === true }
+  }
+  if (!hiringSigningActions.has(action) || !userData.user.app_metadata?.olvend_hiring_id) return null
+  const { data: hiring, error } = await admin.rpc('payroll_verified_hiring_signer', {
+    p_employee_id: null, p_auth_user_id: userData.user.id,
+  }).maybeSingle()
+  if (error || !hiring) return null
+  const { data: person } = await admin.from('employees').select('id,name,surname')
+    .eq('id', hiring.employee_id).eq('role', 'onboarding').is('auth_user_id', null).eq('active', true).maybeSingle()
+  if (!person) return null
+  return { ...person, auth_user_id: userData.user.id, can_manage_payroll: false, hiring_signer: true }
 }
 
 const hash = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
@@ -620,7 +632,9 @@ async function getRoleSigning(admin: ReturnType<typeof createClient>, actor: any
     .eq('id', stepId).eq('employee_id', actor.id).maybeSingle()
   const request = (step as any)?.payroll_signing_requests
   const document = request?.payroll_employee_documents
-  if (error || !request?.role_signing || !document) throw new Error('Podpisový krok pro tento účet nebyl nalezen.')
+  if (error || !request?.role_signing || !document || (actor.hiring_signer && !isHiringSigningStep(step, document))) {
+    throw new Error('Podpisový krok pro tento účet nebyl nalezen.')
+  }
   return { step, request, document }
 }
 
@@ -630,8 +644,13 @@ function readingCopyPath(request: any, document: any) {
     ? `${request.id}/${document.file_sha256}.pdf` : null
 }
 
+function isHiringSigningStep(step: any, document: any) {
+  return step?.signer_role === 'employee' && document?.template_code === 'olmika_contract_v1'
+    && ['employment_contract', 'dpp'].includes(document.document_type)
+}
+
 async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: any) {
-  const select = 'id,signer_role,signed_at,payroll_signing_requests!inner(id,document_id,employee_id,status,expires_at,created_at,completed_at,delivery_email,delivery_status,role_signing,payroll_employee_documents(id,title,document_type,file_sha256,lifecycle_state,signed_at))'
+  const select = 'id,signer_role,signed_at,payroll_signing_requests!inner(id,document_id,employee_id,status,expires_at,created_at,completed_at,delivery_email,delivery_status,role_signing,payroll_employee_documents(id,title,document_type,template_code,file_sha256,lifecycle_state,signed_at))'
   const assigned = () => admin.from('payroll_signature_steps').select(select)
     .eq('employee_id', actor.id).eq('payroll_signing_requests.role_signing', true)
   const results = await Promise.all([
@@ -640,7 +659,8 @@ async function listRoleSigning(admin: ReturnType<typeof createClient>, actor: an
       .order('signed_at', { ascending: false }),
   ])
   for (const result of results) if (result.error) throw new Error(result.error.message)
-  const steps = results.flatMap(result => result.data || [])
+  const steps = results.flatMap(result => result.data || []).filter((step: any) =>
+    !actor.hiring_signer || isHiringSigningStep(step, step.payroll_signing_requests?.payroll_employee_documents))
   const copyPaths = [...new Set(steps.flatMap((step: any) => {
     const request = step.payroll_signing_requests
     const path = readingCopyPath(request, request?.payroll_employee_documents)
@@ -867,8 +887,8 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
   try {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } })
-    const actor = await actorFor(req, admin); if (!actor) return json({ error: 'Přístup odepřen.' }, 403)
     const body = await req.json()
+    const actor = await actorFor(req, admin, body.action); if (!actor) return json({ error: 'Přístup odepřen.' }, 403)
     if (body.action === 'contract_representative_choices') {
       if (!actor.can_manage_payroll) return json({ error: 'Přístup k mzdovým dokumentům byl odepřen.' }, 403)
       const { data, error } = await admin.rpc('payroll_employer_signer_choices', { p_employee_id: body.employee_id })
