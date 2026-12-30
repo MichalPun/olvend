@@ -110,7 +110,11 @@ const localPreview = ['127.0.0.1', 'localhost'].includes(window.location.hostnam
 if (!publicPages.has(pageName) && !localPreview) {
   const { data: sessionData } = await supabase.auth.getSession()
   if (!sessionData?.session) {
-    window.location.replace(restrictedPortalPages.has(pageName) ? 'accountant-login.html' : 'index.html')
+    const payrollProfileLink = pageName === 'mobile.html' &&
+      new URL(window.location.href).searchParams.get('section') === 'mzdova-karta'
+    const loginPage = restrictedPortalPages.has(pageName) ? 'accountant-login.html'
+      : payrollProfileLink ? 'index.html?next=mzdova-karta' : 'index.html'
+    window.location.replace(loginPage)
     throw new Error('Pro pokračování se přihlaste.')
   }
   // An existing local session may open cached PWA data without a network.
