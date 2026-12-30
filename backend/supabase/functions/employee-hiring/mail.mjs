@@ -48,7 +48,7 @@ export function hiringMail(kind, row) {
     : ''
   const photo = kind === 'activation'
     ? '<td width="90" align="right" valign="middle" style="padding-left:12px"><img src="' + site +
-      '/assets/onboarding/olvend-welcome.jpg" width="90" height="120" alt="Kávový automat OLMIKA" style="display:block;width:90px;height:auto;border-radius:8px;outline:1px solid #6b8198"></td>'
+      '/assets/onboarding/olvend-welcome-team.jpg" width="90" height="120" alt="Ilustrační snímek kolegů v provozu" style="display:block;width:90px;height:auto;border-radius:8px;outline:1px solid #6b8198"></td>'
     : ''
   const html = '<!doctype html><html lang="cs"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;background:#eaf0f6;font-family:Arial,sans-serif;color:#14243b">' +
     '<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:24px 12px">' +
