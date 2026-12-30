@@ -1,5 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { EncryptedPDFError, PDFDocument, StandardFonts, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
+import { PDFDocument, StandardFonts, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
 import JSZip from 'npm:jszip@3.10.1'
 import * as XLSX from 'npm:xlsx@0.18.5'
 import { attachmentRank, evidenceRows, isPdfAttachment, moneyReceivedBatchXml, normalizedLinesForMoney, packageReadme, safeFileName } from './export-core.mjs'
@@ -235,7 +235,7 @@ Deno.serve(async (req) => {
           stampResults.set(String(invoice.id), { stamped: true, fileName })
           continue
         } catch (error) {
-          note = error instanceof EncryptedPDFError
+          note = error instanceof Error && error.message.startsWith('Input document to `PDFDocument.load` is encrypted.')
             ? 'Originální PDF je chráněné a nelze do něj vložit razítko.'
             : 'Do originálního PDF se nepodařilo vložit razítko.'
         }
