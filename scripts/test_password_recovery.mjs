@@ -69,6 +69,8 @@ assert.equal(t.location.href,'mobile.html');
 const workerQuery = '?next=pracovni-podminky&employee=72e230df-7434-4d40-bbc5-19c23d8a1310';
 t = await setup({search:workerQuery});
 assert.equal(t.location.href,'payroll-cards.html?employee=72e230df-7434-4d40-bbc5-19c23d8a1310&onboarding=1');
+t = await setup({search:'?next=kontrola-dokumentu&employee=72e230df-7434-4d40-bbc5-19c23d8a1310'});
+assert.equal(t.location.href,'payroll-cards.html?employee=72e230df-7434-4d40-bbc5-19c23d8a1310&review=documents');
 t = await setup({search:'?next=pracovni-podminky&employee=https://example.test'});
 assert.equal(t.location.href,'mobile.html');
 t = await setup({user:{id:'fixture-user',app_metadata:{olvend_hiring_id:'pending'}},hiringProfileId:'own-employee'});

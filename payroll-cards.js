@@ -93,8 +93,8 @@ async function load() {
     renderCompliance()
     if (linkedEmployee) {
       const onboarding = cardLink.get('onboarding') === '1' && linkedEmployee.active === true
-      const mobileReview = cardLink.get('review') === 'mobile'
-      const firstTab = onboarding ? 'contracts' : mobileReview ? 'mobile' : 'person'
+      const review = cardLink.get('review')
+      const firstTab = onboarding ? 'contracts' : ['mobile', 'documents'].includes(review) ? review : 'person'
       openProfile(linkedEmployee.id, firstTab)
       if (onboarding && isFirstContract(linkedEmployee.id)) openContractEditor()
     } else if (state.activeEmployeeId) renderActiveCard()
@@ -366,13 +366,17 @@ async function tryContractDrafts(employeeId, contractId, force = false) {
     const missing = (kind) => [...new Set(results.filter((item) => (item.kind || 'contract') === kind).flatMap((item) => item.missing || []))]
     const contractMissing = missing('contract')
     const infoMissing = missing('information').filter((field) => !contractMissing.includes(field))
+    const notices = data.review_notices || []
+    const mailFailed = notices.some((notice) => notice.status === 'failed')
     return {
       message: [
         ready,
         contractMissing.length ? `Ke smlouvě doplňte ${contractMissing.join(', ')}.` : '',
         infoMissing.length ? `K písemné informaci doplňte ${infoMissing.join(', ')}.` : '',
+        notices.some((notice) => notice.status === 'sent') ? 'Autorovi pozvánky byl odeslán e-mail ke kontrole.' : '',
+        mailFailed ? 'E-mail s upozorněním se nepodařilo odeslat. V pracovních vztazích znovu zvolte Připravit dokumenty.' : '',
       ].filter(Boolean).join(' '),
-      type: contractMissing.length || infoMissing.length ? 'warning' : 'success',
+      type: contractMissing.length || infoMissing.length || mailFailed ? 'warning' : 'success',
       showDocuments: updated.length > 0 || (force && results.some((result) => result.status === 'unchanged')),
     }
   } catch (error) {

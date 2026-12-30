@@ -7,6 +7,7 @@ import {
 } from './contract-draft.mjs'
 import { fillTaxDeclaration, showTaxDeclarationSigner } from './tax-declaration-layout.mjs'
 import { drawSignatureAtRole } from './signature-placement.mjs'
+import { sendHiringReviewNotice } from './hiring-review-notice.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -265,13 +266,28 @@ async function prepareContractDrafts(admin: ReturnType<typeof createClient>, act
   ]).then(([fonts, logo]) => ({ fonts, logo }))
 
   const results = []
+  const reviewNotices = []
   for (const { id } of contracts || []) {
+    const readyDocuments = new Map<string, string>()
     for (const draft of draftDocuments) {
       const result = await prepareEmploymentDraft(admin, actor, id, draft, getAssets)
-      if (result) results.push({ contract_id: id, kind: draft.kind, ...result })
+      if (!result) continue
+      results.push({ contract_id: id, kind: draft.kind, ...result })
+      if (result.document_id && ['generated', 'unchanged'].includes(result.status)) {
+        readyDocuments.set(draft.kind, result.document_id)
+      }
+    }
+    const agreementId = readyDocuments.get('contract')
+    const informationId = readyDocuments.get('information')
+    if (agreementId && informationId) {
+      const status = await sendHiringReviewNotice(admin, id, agreementId, informationId, {
+        key: Deno.env.get('RESEND_API_KEY'),
+        from: Deno.env.get('EMAIL_FROM'),
+      })
+      if (status) reviewNotices.push({ contract_id: id, status })
     }
   }
-  return { results }
+  return { results, review_notices: reviewNotices }
 }
 
 async function prepareEmploymentDraft(

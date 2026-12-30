@@ -2,10 +2,10 @@ const site = 'https://olvend.onrender.com'
 const mobileProfile = site + '/mobile.html?section=mzdova-karta'
 const mobileApp = site + '/mobile.html'
 
-function personalReview(id) {
+function employeeCardLink(id, action, value) {
   const url = new URL('payroll-cards.html', site)
   url.searchParams.set('employee', id)
-  url.searchParams.set('onboarding', '1')
+  url.searchParams.set(action, value)
   return url.href
 }
 
@@ -15,6 +15,7 @@ const escape = (value) => String(value).replace(/[&<>"']/g, (character) => ({
 
 function hiringMail(kind, row) {
   const name = [row.first_name, row.last_name].join(' ')
+  const agreement = row.employment_kind === 'dpp' ? 'DPP' : 'Pracovní smlouva'
   const messages = {
     activation: {
       subject: 'Vítejte v OLMIKA | Váš účet v OLVENDU',
@@ -34,7 +35,15 @@ function hiringMail(kind, row) {
       heading: 'Pracovní podmínky čekají na vás.',
       body: name + ' vyplnil(a) vstupní formulář. Otevřete pracovní vztah a zadejte druh práce, místo, nástup, odměnu a rozvrh.',
       button: 'Vyplnit pracovní podmínky',
-      link: personalReview(row.employee_id)
+      link: employeeCardLink(row.employee_id, 'onboarding', '1')
+    },
+    review: {
+      subject: 'OLVEND | ' + name + ' · dokumenty ke kontrole',
+      badge: 'NÁSTUP ZAMĚSTNANCE',
+      heading: 'Dokumenty čekají na kontrolu.',
+      body: agreement + ' a písemná informace jsou připravené. Otevřete mzdovou kartu a zkontrolujte oba návrhy.',
+      button: 'Zkontrolovat dokumenty',
+      link: employeeCardLink(row.employee_id, 'review', 'documents')
     },
     profile: {
       subject: 'OLVEND | Doplňte údaje pro svůj nástup',

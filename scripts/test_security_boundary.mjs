@@ -31,6 +31,8 @@ for (const test of [
   {session:null,active:false,redirect:'index.html',path:'/mobile.html?section=https://example.test'},
   {session:null,active:false,redirect:'index.html?next=pracovni-podminky&employee=72e230df-7434-4d40-bbc5-19c23d8a1310',
     path:'/payroll-cards.html?onboarding=1&employee=72e230df-7434-4d40-bbc5-19c23d8a1310'},
+  {session:null,active:false,redirect:'index.html?next=kontrola-dokumentu&employee=72e230df-7434-4d40-bbc5-19c23d8a1310',
+    path:'/payroll-cards.html?review=documents&employee=72e230df-7434-4d40-bbc5-19c23d8a1310'},
   {session:{user:{app_metadata:{olvend_hiring_id:'fixture'}}},active:false,redirect:null,path:'/mobile.html',hiringProfileId:'own-card'},
   {session:{user:{app_metadata:{olvend_hiring_id:'fixture'}}},active:false,redirect:'index.html',path:'/dashboard.html'},
 ]) {
@@ -38,7 +40,7 @@ for (const test of [
   const client={auth:{getSession:async()=>({data:{session:test.session}}),signOut:async()=>({})},rpc:async(name)=>({data:name === 'employee_hiring_profile_id' ? test.hiringProfileId : test.active})};
   const location = new URL(test.path || '/machines.html', 'https://olvend.onrender.com');
   location.replace = url => { redirect = url };
-  const sandbox=vm.createContext({URL,window:{location,setTimeout:()=>{}}});
+  const sandbox=vm.createContext({URL,URLSearchParams,window:{location,setTimeout:()=>{}}});
   const module=new vm.SourceTextModule(fs.readFileSync('supabase.js','utf8'),{context:sandbox});
   await module.link(specifier => {
     if (specifier.includes('supabase-js')) {
