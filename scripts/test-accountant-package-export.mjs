@@ -1,4 +1,4 @@
-import { evidenceRows, moneyReceivedBatchXml, packageReadme, safeFileName } from '../backend/supabase/functions/accountant-package-export/export-core.mjs'
+import { attachmentRank, evidenceRows, isPdfAttachment, moneyReceivedBatchXml, packageReadme, safeFileName } from '../backend/supabase/functions/accountant-package-export/export-core.mjs'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -83,4 +83,15 @@ test('finalizace balíčku zapisuje audit do skutečných sloupců finance_invoi
     assert.match(sql, /finance_invoice_events\s*\(invoice_id,event_type,note,metadata,actor_user_id\)/)
     assert.doesNotMatch(sql, /finance_invoice_events\s*\(invoice_id,event_type,detail,created_by\)/)
   }
+})
+
+test('k Money XML nebo ISDOC upřednostní existující PDF fakturu', () => {
+  const pdf = { file_name: 'doklad.PDF', mime_type: 'application/octet-stream' }
+  const xml = { file_name: 'doklad.xml', mime_type: 'application/xml' }
+  const isdoc = { file_name: 'doklad.isdoc', mime_type: 'application/octet-stream' }
+  assert.equal(isPdfAttachment(pdf), true)
+  assert.equal(isPdfAttachment(xml), false)
+  assert.equal(attachmentRank(pdf) > attachmentRank(xml), true)
+  assert.equal(attachmentRank(pdf) > attachmentRank(isdoc), true)
+  assert.equal(attachmentRank({ file_name: 'email_head.pdf' }) < attachmentRank(xml), true)
 })

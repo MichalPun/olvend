@@ -1,8 +1,8 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { PDFDocument, StandardFonts, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
+import { EncryptedPDFError, PDFDocument, StandardFonts, rgb } from 'https://esm.sh/pdf-lib@1.17.1'
 import JSZip from 'npm:jszip@3.10.1'
 import * as XLSX from 'npm:xlsx@0.18.5'
-import { evidenceRows, moneyReceivedBatchXml, normalizedLinesForMoney, packageReadme, safeFileName } from './export-core.mjs'
+import { attachmentRank, evidenceRows, isPdfAttachment, moneyReceivedBatchXml, normalizedLinesForMoney, packageReadme, safeFileName } from './export-core.mjs'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -27,15 +27,6 @@ function packageNumber() {
   const part = nowPragueParts()
   const random = crypto.randomUUID().replace(/-/g, '').slice(0, 4).toUpperCase()
   return `UCT-${part.year}${part.month}${part.day}-${part.hour}${part.minute}${part.second}-${random}`
-}
-
-function attachmentRank(attachment: any) {
-  const name = String(attachment?.file_name || '').toLowerCase()
-  if (/\.isdoc$|\.xml$/.test(name)) return 400
-  if (/(^|[-_ ])invoice([-. _]|$)|faktura/.test(name) && !/receipt|potvrzen/.test(name)) return 300
-  if (/receipt|potvrzen/.test(name)) return 50
-  if (/email[_-](head|foot)|signature|logo|banner/.test(name)) return 0
-  return 100
 }
 
 function worksheet(rows: Record<string, unknown>[], widths: number[]) {
@@ -235,16 +226,23 @@ Deno.serve(async (req) => {
       if (originalError || !original) throw new Error(`Originál ${invoice.internal_number} nelze načíst: ${originalError?.message || 'soubor chybí'}`)
       const source = new Uint8Array(await original.arrayBuffer())
       const base = `${safeFileName(invoice.internal_number)}-${safeFileName(invoice.supplier_name, 'dodavatel')}`
-      try {
-        const stamped = await stampPdf(source, invoice)
-        const fileName = `${base}-evidence.pdf`
-        zip.file(`02_FAKTURY_ORAZITKOVANE/${fileName}`, stamped)
-        stampResults.set(String(invoice.id), { stamped: true, fileName })
-      } catch (error) {
-        const originalName = `${base}-${safeFileName(attachment.file_name, 'original.pdf')}`
-        zip.file(`03_ORIGINALY_NEORAZITKOVANE/${originalName}`, source)
-        stampResults.set(String(invoice.id), { stamped: false, fileName: originalName, error: error instanceof Error ? error.message : String(error) })
+      let note = 'U dokladu je k dispozici originál v jiném formátu než PDF.'
+      if (isPdfAttachment(attachment)) {
+        try {
+          const stamped = await stampPdf(source, invoice)
+          const fileName = `${base}-evidence.pdf`
+          zip.file(`02_FAKTURY_ORAZITKOVANE/${fileName}`, stamped)
+          stampResults.set(String(invoice.id), { stamped: true, fileName })
+          continue
+        } catch (error) {
+          note = error instanceof EncryptedPDFError
+            ? 'Originální PDF je chráněné a nelze do něj vložit razítko.'
+            : 'Do originálního PDF se nepodařilo vložit razítko.'
+        }
       }
+      const originalName = `${base}-${safeFileName(attachment.file_name, 'original')}`
+      zip.file(`03_ORIGINALY_NEORAZITKOVANE/${originalName}`, source)
+      stampResults.set(String(invoice.id), { stamped: false, fileName: originalName, error: note })
     }
 
     const company = companySetting?.value || {}

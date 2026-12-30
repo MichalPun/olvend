@@ -29,6 +29,22 @@ function inferVatRate(line) {
   return roundMoney(ratio)
 }
 
+export function isPdfAttachment(attachment) {
+  return String(attachment?.mime_type || '').toLowerCase() === 'application/pdf'
+    || /\.pdf$/i.test(attachment?.file_name || '')
+}
+
+export function attachmentRank(attachment) {
+  const name = String(attachment?.file_name || '').toLowerCase()
+  if (/email[_-](head|foot)|signature|logo|banner/.test(name)) return 0
+  if (isPdfAttachment(attachment)) {
+    if (/(^|[-_ ])invoice([-. _]|$)|faktura/.test(name) && !/receipt|potvrzen/.test(name)) return 500
+    return /receipt|potvrzen/.test(name) ? 250 : 400
+  }
+  if (/\.isdoc$|\.xml$/.test(name)) return 300
+  return /receipt|potvrzen/.test(name) ? 50 : 100
+}
+
 function periodText(document) {
   const from = dateOnly(document.document_period_from)
   const to = dateOnly(document.document_period_to)
