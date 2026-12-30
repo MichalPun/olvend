@@ -114,11 +114,13 @@ if (!publicPages.has(pageName) && !localPreview) {
     const payrollProfileLink = pageName === 'mobile.html' &&
       new URL(window.location.href).searchParams.get('section') === 'mzdova-karta'
     const pageQuery = new URL(window.location.href).searchParams
-    const hiringEmployee = pageName === 'payroll-cards.html' && pageQuery.get('onboarding') === '1' ? pageQuery.get('employee') : null
-    const hiringReviewLink = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(hiringEmployee || '')
+    const hiringEmployee = pageName === 'payroll-cards.html' ? pageQuery.get('employee') || '' : ''
+    const payrollNext = pageQuery.get('onboarding') === '1' ? 'pracovni-podminky'
+      : pageQuery.get('review') === 'documents' ? 'kontrola-dokumentu' : ''
+    const hiringReviewLink = payrollNext && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(hiringEmployee)
     const loginPage = restrictedPortalPages.has(pageName) ? 'accountant-login.html'
       : payrollProfileLink ? 'index.html?next=mzdova-karta'
-      : hiringReviewLink ? 'index.html?next=pracovni-podminky&employee=' + encodeURIComponent(hiringEmployee) : 'index.html'
+      : hiringReviewLink ? 'index.html?' + new URLSearchParams({ next: payrollNext, employee: hiringEmployee }).toString() : 'index.html'
     window.location.replace(loginPage)
     throw new Error('Pro pokračování se přihlaste.')
   }
