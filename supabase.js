@@ -102,24 +102,33 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
 })
 
 // UI guard complements database authorization; it is not the security boundary.
-const publicPages = new Set(['', 'index.html', 'accountant-login.html', 'zebra-login.html', 'machine-qr.html', 'route-skip-approval.html', 'route-add-approval.html'])
+const publicPages = new Set(['', 'index.html', 'accountant-login.html', 'zebra-login.html', 'machine-qr.html', 'route-skip-approval.html', 'route-add-approval.html', 'employee-start.html'])
 const restrictedPortalPages = new Set(['accountant-portal.html'])
 const internalFinancePages = new Set(['finance.html', 'received-invoices.html', 'finance-settings.html'])
 const pageName = window.location.pathname.split('/').pop()
+export let hiringProfileId = null
 const localPreview = ['127.0.0.1', 'localhost'].includes(window.location.hostname) && new URL(window.location.href).searchParams.get('preview') === '1'
 if (!publicPages.has(pageName) && !localPreview) {
   const { data: sessionData } = await supabase.auth.getSession()
   if (!sessionData?.session) {
     const payrollProfileLink = pageName === 'mobile.html' &&
       new URL(window.location.href).searchParams.get('section') === 'mzdova-karta'
+    const pageQuery = new URL(window.location.href).searchParams
+    const hiringEmployee = pageName === 'payroll-cards.html' && pageQuery.get('onboarding') === '1' ? pageQuery.get('employee') : null
+    const hiringReviewLink = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(hiringEmployee || '')
     const loginPage = restrictedPortalPages.has(pageName) ? 'accountant-login.html'
-      : payrollProfileLink ? 'index.html?next=mzdova-karta' : 'index.html'
+      : payrollProfileLink ? 'index.html?next=mzdova-karta'
+      : hiringReviewLink ? 'index.html?next=pracovni-podminky&employee=' + encodeURIComponent(hiringEmployee) : 'index.html'
     window.location.replace(loginPage)
     throw new Error('Pro pokračování se přihlaste.')
   }
+  if (pageName === 'mobile.html' && sessionData.session.user?.app_metadata?.olvend_hiring_id) {
+    const { data } = await supabase.rpc('employee_hiring_profile_id')
+    hiringProfileId = typeof data === 'string' ? data : null
+  }
   // An existing local session may open cached PWA data without a network.
   // As soon as the device is online, the employee status is checked server-side again.
-  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+  if (!hiringProfileId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
     const restrictedPortal = restrictedPortalPages.has(pageName)
     const internalFinance = internalFinancePages.has(pageName)
     const accessCheck = restrictedPortal
@@ -141,5 +150,7 @@ if (!publicPages.has(pageName) && !localPreview) {
     }
   }
 }
-installPrivateFileLinks(supabase, supabaseUrl)
-window.setTimeout(() => syncOfflineRequests(), 0)
+if (!hiringProfileId && pageName !== 'employee-start.html') {
+  installPrivateFileLinks(supabase, supabaseUrl)
+  window.setTimeout(() => syncOfflineRequests(), 0)
+}

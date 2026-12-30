@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const html = fs.readFileSync('index.html', 'utf8');
 const code = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1];
-async function setup({hash='', search='', stored=null, user={id:'fixture-user',email:'fixture@example.test'}, importFails=false, updateFails=false}={}) {
+async function setup({hash='', search='', stored=null, user={id:'fixture-user',email:'fixture@example.test'}, importFails=false, updateFails=false,hiringProfileId=null}={}) {
   const elements = new Map();
   const el = id => {
     if (!elements.has(id)) elements.set(id,{value:'',classList:{add(){}},style:{},textContent:'',disabled:false,checked:true,handlers:{},addEventListener(type,fn){this.handlers[type]=fn},reportValidity(){return !!this.value},reset(){this.resetCalled=true}});
@@ -19,7 +19,7 @@ async function setup({hash='', search='', stored=null, user={id:'fixture-user',e
     signOut:async()=>{calls.push(['signOut']);return {}},
     resetPasswordForEmail:async(email,options)=>{calls.push(['reset',email,options]);return {}},
     signInWithPassword:async()=>({data:{user}})
-  },from:()=>({select:()=>({eq:()=>({eq:()=>({maybeSingle:async()=>({data:{id:1,role:'operator'}})})})})})};
+  },rpc:async()=>({data:hiringProfileId}),from:()=>({select:()=>({eq:()=>({eq:()=>({maybeSingle:async()=>({data:{id:1,role:'operator'}})})})})})};
   const context=vm.createContext({URL,URLSearchParams,console,document:{getElementById:el},
     sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     localStorage:{setItem:()=>{},removeItem:()=>{}},
@@ -66,4 +66,11 @@ await t.el('forgotPasswordBtn').handlers.click();
 assert.equal(t.calls[0][2].redirectTo,'https://olvend.onrender.com/index.html'+payrollQuery);
 t = await setup({search:'?next=https://example.test/mzdova-karta'});
 assert.equal(t.location.href,'mobile.html');
+const workerQuery = '?next=pracovni-podminky&employee=72e230df-7434-4d40-bbc5-19c23d8a1310';
+t = await setup({search:workerQuery});
+assert.equal(t.location.href,'payroll-cards.html?employee=72e230df-7434-4d40-bbc5-19c23d8a1310&onboarding=1');
+t = await setup({search:'?next=pracovni-podminky&employee=https://example.test'});
+assert.equal(t.location.href,'mobile.html');
+t = await setup({user:{id:'fixture-user',app_metadata:{olvend_hiring_id:'pending'}},hiringProfileId:'own-employee'});
+assert.equal(t.location.href,'mobile.html?section=mzdova-karta');
 console.log('PASS: recovery routing, expired links, identity binding, refresh, password validation/save failures, email redirect, unavailable scripts, normal login');

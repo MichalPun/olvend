@@ -93,9 +93,10 @@ async function load() {
     renderCompliance()
     if (linkedEmployee) {
       const onboarding = cardLink.get('onboarding') === '1' && linkedEmployee.active === true
-        && ['hpp', 'dpp', 'dpc'].includes(linkedEmployee.employment_type) && isFirstContract(linkedEmployee.id)
-      openProfile(linkedEmployee.id, onboarding ? 'contracts' : 'person')
-      if (onboarding) openContractEditor()
+      const mobileReview = cardLink.get('review') === 'mobile'
+      const firstTab = onboarding ? 'contracts' : mobileReview ? 'mobile' : 'person'
+      openProfile(linkedEmployee.id, firstTab)
+      if (onboarding && isFirstContract(linkedEmployee.id)) openContractEditor()
     } else if (state.activeEmployeeId) renderActiveCard()
     if (requestedId && !linkedEmployee) setState('Tento zaměstnanec není v dostupné evidenci.', 'warning')
     else setState(`Načteno pro rok ${year}.`, 'success')
