@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id)
 const preview = new URL(location.href).searchParams.get('preview') === '1'
 const READY_ID = 'ready-current'
 const money = (value, currency = 'CZK') => new Intl.NumberFormat('cs-CZ', { style: 'currency', currency: currency || 'CZK', maximumFractionDigits: 2 }).format(Number(value || 0))
+const pragueDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit' })
 const formatDate = (value) => value ? new Intl.DateTimeFormat('cs-CZ').format(new Date(`${String(value).slice(0, 10)}T12:00:00`)) : '—'
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]))
 
@@ -68,23 +69,56 @@ function renderPackages() {
   document.querySelectorAll('.package-card').forEach((button) => button.addEventListener('click', () => selectPackage(button.dataset.packageId).catch((error) => setStatus(error.message, 'error'))))
 }
 
+function previousMonth(today = new Date()) {
+  const [year, month] = pragueDate.format(today).split('-').map(Number)
+  const isoDate = (value) => value.toISOString().slice(0, 10)
+  return [isoDate(new Date(Date.UTC(year, month - 2, 1))), isoDate(new Date(Date.UTC(year, month - 1, 0)))]
+}
+
+function updateReadySelection() {
+  const from = $('periodFrom').value
+  const to = $('periodTo').value
+  const rows = packageData.documents
+  const invalidRange = from && to && from > to
+  const hasRange = Boolean(from || to)
+  const undatedCount = rows.filter((row) => !row.taxable).length
+  documents = invalidRange ? [] : hasRange
+    ? rows.filter((row) => row.taxable && (!from || row.taxable >= from) && (!to || row.taxable <= to))
+    : rows
+
+  const result = $('periodResult')
+  result.classList.toggle('error', Boolean(invalidRange || (!hasRange && undatedCount)))
+  $('periodTo').setAttribute('aria-invalid', String(Boolean(invalidRange)))
+  const count = `Vybráno ${documents.length} z ${rows.length} připravených dokladů.`
+  if (invalidRange) result.textContent = 'Datum Do musí být stejné nebo pozdější než datum Od.'
+  else if (undatedCount && hasRange) result.textContent = `${count} Doklady bez obou dat jsou mimo výběr (${undatedCount}).`
+  else if (undatedCount) result.textContent = `${count} Export blokuje chybějící DUZP i datum vystavení u ${undatedCount} dokladů.`
+  else result.textContent = count
+
+  for (const field of $('periodForm').elements) field.disabled = busy
+  $('clearPeriodBtn').disabled = busy || !hasRange
+}
+
 function renderDocuments() {
-  const totals = currentTotals(documents)
   const isReady = packageData?.virtual === true
+  $('periodFilter').hidden = !isReady
+  if (isReady) updateReadySelection()
+  const summary = isReady ? virtualPackage(documents) : packageData
+  const totals = currentTotals(documents)
   $('packageTitle').textContent = packageData?.package_number || 'Připravené faktury'
   $('packageDescription').textContent = isReady ? 'Tyto doklady OLVEND zabalí do kontrolního Excelu, Money XML a orazítkovaných PDF při jednom stažení.' : packageData ? `${periodLabel(packageData)} · archiv již vytvořeného účetního balíčku.` : 'Zatím nebyly předány žádné podklady.'
-  $('metricReady').textContent = packageData?.document_count ?? documents.length
-  $('metricPeriod').textContent = packageData ? periodLabel(packageData) : '—'
-  $('metricNet').textContent = packageData ? money(packageData.net_total ?? totals.net) : '—'
-  $('metricVat').textContent = packageData ? money(packageData.vat_total ?? totals.vat) : '—'
-  $('metricTotal').textContent = packageData ? money(packageData.gross_total ?? totals.total) : '—'
+  $('metricReady').textContent = summary?.document_count ?? documents.length
+  $('metricPeriod').textContent = summary ? periodLabel(summary) : '—'
+  $('metricNet').textContent = packageData ? money(summary?.net_total ?? totals.net) : '—'
+  $('metricVat').textContent = packageData ? money(summary?.vat_total ?? totals.vat) : '—'
+  $('metricTotal').textContent = packageData ? money(summary?.gross_total ?? totals.total) : '—'
   $('accountantVisibleCount').textContent = documents.length
-  $('accountantVisibleTotal').textContent = packageData ? money(packageData.gross_total ?? totals.total) : '—'
-  $('downloadReadyBtn').disabled = busy || !packageData || (!isReady && !packageData.storage_path)
-  $('downloadButtonLabel').textContent = isReady ? 'Vytvořit a stáhnout balíček' : 'Stáhnout celý balíček'
+  $('accountantVisibleTotal').textContent = packageData ? money(summary?.gross_total ?? totals.total) : '—'
+  $('downloadReadyBtn').disabled = busy || !packageData || (isReady ? !documents.length || documents.some((row) => !row.taxable) : !packageData.storage_path)
+  $('downloadButtonLabel').textContent = isReady ? 'Stáhnout vybrané doklady' : 'Stáhnout celý balíček'
   $('downloadHint').textContent = isReady ? 'Excel + Money XML + PDF' : packageData?.storage_path ? 'Hotový archiv ZIP' : 'Souhrnný ZIP není dostupný'
   $('documentBody').innerHTML = documents.length ? documents.map((row) => `
-    <tr><td><strong class="invoice-number">${escapeHtml(row.number || '—')}</strong></td><td><strong>${escapeHtml(row.supplier || '—')}</strong></td><td>${escapeHtml(row.documentNumber || '—')}</td><td><span class="invoice-category">${escapeHtml(row.category || 'Nezařazeno')}</span></td><td>${formatDate(row.taxable)}</td><td class="money"><strong>${money(row.total, row.currency)}</strong></td><td><span class="payment-status ${row.payment === 'Uhrazeno' ? 'paid' : ''}">${escapeHtml(row.payment)}</span></td><td class="download-column"><button class="invoice-download" data-invoice-id="${row.id}" type="button"><span aria-hidden="true">↓</span> PDF</button></td></tr>`).join('') : '<tr><td colspan="8"><div class="empty-state"><strong>V tomto balíčku nejsou žádné faktury.</strong><span>Pokud je to neočekávané, kontaktujte správce OLVENDU.</span></div></td></tr>'
+    <tr><td><strong class="invoice-number">${escapeHtml(row.number || '—')}</strong></td><td><strong>${escapeHtml(row.supplier || '—')}</strong></td><td>${escapeHtml(row.documentNumber || '—')}</td><td><span class="invoice-category">${escapeHtml(row.category || 'Nezařazeno')}</span></td><td>${formatDate(row.taxable)}</td><td class="money"><strong>${money(row.total, row.currency)}</strong></td><td><span class="payment-status ${row.payment === 'Uhrazeno' ? 'paid' : ''}">${escapeHtml(row.payment)}</span></td><td class="download-column"><button class="invoice-download" data-invoice-id="${row.id}" type="button"><span aria-hidden="true">↓</span> PDF</button></td></tr>`).join('') : `<tr><td colspan="8"><div class="empty-state"><strong>${isReady ? 'Pro zvolené období nejsou vybrané žádné faktury.' : 'V tomto balíčku nejsou žádné faktury.'}</strong></div></td></tr>`
   document.querySelectorAll('.invoice-download').forEach((button) => button.addEventListener('click', () => downloadStampedInvoice(Number(button.dataset.invoiceId)).catch((error) => setStatus(error.message, 'error'))))
   renderPackages()
 }
@@ -105,9 +139,8 @@ async function selectPackage(packageId) {
   if (!selected) return
   packageData = selected
   if (selected.virtual) {
-    documents = selected.documents || []
     renderDocuments()
-    setStatus(`${documents.length} faktur je připraveno k předání účetní.`, 'success')
+    setStatus(`${selected.documents.length} faktur je připraveno k předání účetní.`, 'success')
     return
   }
   documents = []
@@ -183,7 +216,7 @@ async function downloadExistingPackage() {
 }
 
 async function downloadBatch() {
-  if (preview) return setStatus('Náhled: kompletní ZIP by se nyní vytvořil a stáhl.', 'success')
+  if (preview) return setStatus(`Náhled: balíček by obsahoval ${documents.length} vybraných dokladů.`, 'success')
   if (packageData?.virtual) return createReadyPackage()
   if (!packageData?.storage_path) throw new Error('Souhrnný ZIP pro tento balíček není připravený.')
   return downloadExistingPackage()
@@ -226,6 +259,21 @@ async function initialize() {
   $('internalFinanceLink').hidden = access.scope !== 'internal'
   await loadPortal()
 }
+
+$('periodForm').addEventListener('submit', (event) => event.preventDefault())
+for (const id of ['periodFrom', 'periodTo']) {
+  $(id).addEventListener('input', () => renderDocuments())
+}
+$('previousMonthBtn').addEventListener('click', () => {
+  const [from, to] = previousMonth()
+  $('periodFrom').value = from
+  $('periodTo').value = to
+  renderDocuments()
+})
+$('clearPeriodBtn').addEventListener('click', () => {
+  $('periodForm').reset()
+  renderDocuments()
+})
 
 $('downloadReadyBtn').addEventListener('click', () => downloadBatch().catch((error) => setStatus(error.message, 'error')))
 $('logoutBtn').addEventListener('click', () => logout().catch((error) => setStatus(error.message, 'error')))
