@@ -32,7 +32,7 @@ create unique index employee_hiring_email_unique on public.employee_hiring_invit
   where submitted_at is not null and cancelled_at is null;
 
 create function public.employee_hiring_claim(p_hash text, p_first text, p_last text, p_email text)
-returns jsonb language plpgsql set search_path = pg_catalog, public as $$
+returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $$
 declare invitation public.employee_hiring_invites;
 begin
   select * into invitation from public.employee_hiring_invites
@@ -59,7 +59,7 @@ exception when unique_violation then
 end $$;
 
 create function public.employee_hiring_owned_auth(p_id uuid)
-returns uuid language sql stable set search_path = pg_catalog, public as $$
+returns uuid language sql stable security definer set search_path = pg_catalog, public as $$
   select u.id from auth.users u
   join public.employee_hiring_invites i on i.email = lower(u.email)
   where i.id = p_id and i.cancelled_at is null
@@ -67,7 +67,7 @@ returns uuid language sql stable set search_path = pg_catalog, public as $$
 $$;
 
 create function public.employee_hiring_attach(p_id uuid, p_auth_id uuid)
-returns jsonb language plpgsql set search_path = pg_catalog, public as $$
+returns jsonb language plpgsql security definer set search_path = pg_catalog, public as $$
 declare invitation public.employee_hiring_invites;
 declare person_id uuid;
 begin
