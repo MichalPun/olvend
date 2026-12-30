@@ -1,13 +1,19 @@
 const site = 'https://olvend.onrender.com'
-export const mobileProfile = site + '/mobile.html?section=mzdova-karta'
-export const mobileApp = site + '/mobile.html'
-export const personalReview = (id) => site + '/payroll-cards.html?employee=' + encodeURIComponent(id) + '&onboarding=1'
+const mobileProfile = site + '/mobile.html?section=mzdova-karta'
+const mobileApp = site + '/mobile.html'
+
+function personalReview(id) {
+  const url = new URL('payroll-cards.html', site)
+  url.searchParams.set('employee', id)
+  url.searchParams.set('onboarding', '1')
+  return url.href
+}
 
 const escape = (value) => String(value).replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[character])
 
-export function hiringMail(kind, row) {
+function hiringMail(kind, row) {
   const name = [row.first_name, row.last_name].join(' ')
   const messages = {
     activation: {
@@ -67,3 +73,5 @@ export function hiringMail(kind, row) {
     ...(message.details || []).map(([title, copy]) => title + '\n' + copy), kind === 'activation' ? mobileApp : ''].filter(Boolean).join('\n\n')
   return { subject: message.subject, html, text }
 }
+
+export { hiringMail, mobileProfile }
