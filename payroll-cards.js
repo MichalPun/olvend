@@ -249,7 +249,7 @@ function openProfile(employeeId, tab = 'person') {
   $('contractDraftFeedback').hidden = true
   const employee = employeeFor(employeeId); const profile = profileFor(employeeId)
   el.directoryEmployeeLink.href = `./employees.html?employee=${encodeURIComponent(employeeId)}`
-  el.profileEmployeeId.value = employeeId; el.profileTitle.textContent = fullName(employee); el.profileSubtitle.textContent = `${profile.personal_number ? `Osobní číslo ${profile.personal_number}` : 'Osobní číslo zatím chybí'} · ${contractsFor(employeeId).length} pracovních vztahů`
+  el.profileEmployeeId.value = employeeId; el.profileTitle.textContent = fullName(employee)
   for (const field of el.profileForm.elements) {
     if (!field.name) continue
     if (field.type === 'checkbox') field.checked = Boolean(profile[field.name])
@@ -261,6 +261,8 @@ function openProfile(employeeId, tab = 'person') {
 function renderActiveCard() {
   if (!state.activeEmployeeId) return
   const profile = profileFor(state.activeEmployeeId); const contracts = contractsFor(state.activeEmployeeId); const tax = taxFor(state.activeEmployeeId); const documents = documentsFor(state.activeEmployeeId)
+  $('personalNumber').value = profile.personal_number || ''
+  el.profileSubtitle.textContent = `${profile.personal_number ? `Osobní číslo ${profile.personal_number}` : 'Osobní číslo se přidělí při uložení karty'} · ${contracts.length} pracovních vztahů`
   const profileComplete = profile.birth_date && profile.national_id && profile.street && profile.city && profile.postal_code && profile.health_insurer_code
   el.personTabState.textContent = profileComplete ? '✓' : '!'; el.contractTabCount.textContent = contracts.length; el.taxTabState.textContent = taxCardStatus(tax).done ? '✓' : '!'; el.documentTabCount.textContent = documents.length
   el.mobileSubmissionCount.textContent = mobileSubmissionsFor(state.activeEmployeeId).filter((row) => row.status === 'submitted').length || ''
