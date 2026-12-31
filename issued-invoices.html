@@ -627,6 +627,7 @@
   <script src="./sidebar.js?v=20261215-finance-simple-v1"></script>
   <script type="module">
     import { supabase } from './supabase.js'
+    import { documentSeriesStart, documentSeriesYearInPrague } from './document-series.mjs'
 
     const statusLine = document.getElementById('statusLine')
     const summaryGrid = document.getElementById('summaryGrid')
@@ -2590,14 +2591,16 @@
       const saved = extractSeriesNumber(row?.note)
       if (saved) return saved
       const config = loadSalesSeries()[type] || DEFAULT_SALES_SERIES.invoice
-      const issuedValue = row?.issued_at || (issuedDate?.value ? `${issuedDate.value}T00:00:00` : new Date().toISOString())
-      const year = new Date(issuedValue).getFullYear().toString().slice(-2)
-      const base = Number(config.nextNumber || 1)
+      const fullYear = row?.issued_at
+        ? documentSeriesYearInPrague(new Date(row.issued_at))
+        : Number(issuedDate?.value?.slice(0, 4)) || documentSeriesYearInPrague()
+      const year = String(fullYear).slice(-2)
+      const base = documentSeriesStart(config, fullYear)
       if (!row?.id) {
-        const lastSequence = documents.filter((item) => item.document_type === type && new Date(item.issued_at || item.created_at || Date.now()).getFullYear().toString().slice(-2) === year).reduce((max, item) => Math.max(max, parseSeriesSequence(extractSeriesNumber(item.note), config, year) ?? (base - 1)), base - 1)
+        const lastSequence = documents.filter((item) => item.document_type === type && documentSeriesYearInPrague(new Date(item.issued_at || item.created_at || Date.now())) === fullYear).reduce((max, item) => Math.max(max, parseSeriesSequence(extractSeriesNumber(item.note), config, year) ?? (base - 1)), base - 1)
         return `${config.prefix}${year}-${String(lastSequence + 1).padStart(config.padding, '0')}`
       }
-      const before = documents.filter((item) => item.document_type === type && item.status !== 'cancelled' && Number(item.id || 0) < Number(row.id || 0) && new Date(item.issued_at || item.created_at || Date.now()).getFullYear().toString().slice(-2) === year).length
+      const before = documents.filter((item) => item.document_type === type && item.status !== 'cancelled' && Number(item.id || 0) < Number(row.id || 0) && documentSeriesYearInPrague(new Date(item.issued_at || item.created_at || Date.now())) === fullYear).length
       return `${config.prefix}${year}-${String(base + before).padStart(config.padding, '0')}`
     }
     function parseSeriesSequence(series, config, year) {
@@ -2609,21 +2612,30 @@
     }
     async function nextDocumentSeriesNumber(type, issuedValue) {
       const config = loadSalesSeries()[type] || DEFAULT_SALES_SERIES.invoice
-      const issuedDateValue = new Date(issuedValue || new Date())
-      const fullYear = issuedDateValue.getFullYear()
+      const fullYear = Number(issuedValue.slice(0, 4))
       const year = String(fullYear).slice(-2)
-      const base = Number(config.nextNumber || 1)
-      const { data, error } = await supabase
-        .from('sales_documents')
-        .select('id, note')
-        .eq('document_type', type)
-        .gte('issued_at', `${fullYear}-01-01T00:00:00`)
-        .lt('issued_at', `${fullYear + 1}-01-01T00:00:00`)
-      if (error) throw error
-      const lastSequence = (data || []).reduce((max, row) => {
-        const sequence = parseSeriesSequence(extractSeriesNumber(row.note), config, year)
-        return sequence == null ? max : Math.max(max, sequence)
-      }, base - 1)
+      let lastSequence = documentSeriesStart(config, fullYear) - 1
+      let lastId = 0
+      const pageSize = 500
+      // In Prague, the start of January is one hour ahead of UTC.
+      for (;;) {
+        const { data, error } = await supabase
+          .from('sales_documents')
+          .select('id, note')
+          .eq('document_type', type)
+          .gte('issued_at', `${fullYear}-01-01T00:00:00+01:00`)
+          .lt('issued_at', `${fullYear + 1}-01-01T00:00:00+01:00`)
+          .gt('id', lastId)
+          .order('id')
+          .limit(pageSize)
+        if (error) throw error
+        for (const row of data) {
+          const sequence = parseSeriesSequence(extractSeriesNumber(row.note), config, year)
+          if (sequence != null) lastSequence = Math.max(lastSequence, sequence)
+        }
+        if (data.length < pageSize) break
+        lastId = data.at(-1).id
+      }
       return `${config.prefix}${year}-${String(lastSequence + 1).padStart(config.padding, '0')}`
     }
     function documentTypeMeta(type) {
@@ -4918,11 +4930,10 @@
       const totals = documentTotals(lines, vatMode)
       const total = totals.total
       const issuedAtValue = `${issuedDate.value || todayIso()}T00:00:00`
-      const seriesNumber = currentDocumentId
-        ? documentNumber(documents.find((item) => String(item.id) === String(currentDocumentId)) || {})
-        : await nextDocumentSeriesNumber(documentType.value, issuedAtValue)
       const existingDocument = currentDocumentId ? documents.find((item) => String(item.id) === String(currentDocumentId)) : null
-      const movementReference = `sales-document:${seriesNumber}:${Date.now()}`
+      const type = documentType.value
+      let seriesNumber = currentDocumentId ? documentNumber(existingDocument || {}) : ''
+      let movementReference
       const customer = currentCustomerDetail()
       upsertCustomer(customer)
       await savePaymentSettings()
@@ -4939,11 +4950,7 @@
         roundingMode: roundingMode.value || 'none',
         roundingAmount: totals.rounding,
         stockLocationId: stockIssueLocation.value || null,
-        stockMovementReference: movementReference,
         vatRows: totals.vatRows,
-        variableSymbol: (!currentDocumentId && (!variableSymbol.value.trim() || variableSymbol.value.trim() === variableSymbolFromSeries(documentNumberPreview.textContent)))
-          ? variableSymbolFromSeries(seriesNumber)
-          : (variableSymbol.value.trim() || variableSymbolFromSeries(seriesNumber)),
         customerOrderNumber: customerOrderNumber.value.trim(),
         payment: {
           iban: paymentIban.value.trim(),
@@ -4953,17 +4960,30 @@
         partnerBilling: partnerBillingForSave
       }
       const userNote = documentNote.value.trim()
+      const enteredSymbol = variableSymbol.value.trim()
+      const automaticSymbol = !enteredSymbol || (!currentDocumentId && enteredSymbol === variableSymbolFromSeries(documentNumberPreview.textContent))
       const payload = {
-        document_type: documentType.value,
+        document_type: type,
         customer_name: customerName.value.trim(),
         issued_at: issuedAtValue,
         total_amount: total,
-        status: documentStatus.value || 'issued',
-        note: [`[rada:${seriesNumber}]`, `[meta:${encodeMeta(meta)}]`, userNote].filter(Boolean).join(' ')
+        status: documentStatus.value || 'issued'
+      }
+      function payloadWithNumber(number) {
+        movementReference = `sales-document:${number}:${Date.now()}`
+        const numberedMeta = {
+          ...meta,
+          stockMovementReference: movementReference,
+          variableSymbol: automaticSymbol ? variableSymbolFromSeries(number) : enteredSymbol
+        }
+        return {
+          ...payload,
+          note: [`[rada:${number}]`, `[meta:${encodeMeta(numberedMeta)}]`, userNote].filter(Boolean).join(' ')
+        }
       }
       let documentId = currentDocumentId
       if (documentId) {
-        const { error } = await supabase.from('sales_documents').update(payload).eq('id', documentId)
+        const { error } = await supabase.from('sales_documents').update(payloadWithNumber(seriesNumber)).eq('id', documentId)
         if (error) throw error
         const previousItemCount = documents.find((item) => String(item.id) === String(documentId))?.items?.length || 0
         const { data: deletedItems, error: deleteError } = await supabase
@@ -4976,9 +4996,16 @@
           throw new Error('Původní položky faktury se nepodařilo smazat. Chybí databázové oprávnění pro mazání řádků dokladu.')
         }
       } else {
-        const { data, error } = await supabase.from('sales_documents').insert([payload]).select('id').single()
-        if (error) throw error
-        documentId = data.id
+        const maxAttempts = 3
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          seriesNumber = await nextDocumentSeriesNumber(type, issuedAtValue)
+          const { data, error } = await supabase.from('sales_documents').insert([payloadWithNumber(seriesNumber)]).select('id').single()
+          if (!error) {
+            documentId = data.id
+            break
+          }
+          if (attempt === maxAttempts || error.code !== '23505' || !error.message.includes('sales_documents_annual_series_unique')) throw error
+        }
       }
       const { error: itemsError } = await supabase.from('sales_document_items').insert(lines.map((line) => ({
         document_id: documentId,
