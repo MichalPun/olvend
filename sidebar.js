@@ -106,6 +106,7 @@
       currentLabel: "QR servis",
       activeKey: "qr-service"
     },
+    "inventory-year-end.html": { currentLabel: "Uzávěrka zásob", activeKey: "inventory" },
     "inventory.html": {
       currentLabel: "Inventář / zásoby",
       activeKey: "inventory"
