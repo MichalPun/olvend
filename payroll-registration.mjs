@@ -211,6 +211,9 @@ function renderQueue() {
   registrationTasks = csszTasksForMonth(month, contracts, [...drafts.values()], {
     employees, submissionStates, includeCompleted: $('show-completed').checked,
   })
+  for (const action of ['start', 'end']) {
+    $(`regzec-retry-${action}`).hidden = !registrationTasks.some(task => task.action === action && task.canRetry)
+  }
   renderCsszTasks($('registration-queue'), { month, tasks:registrationTasks, employees })
 }
 
@@ -366,11 +369,11 @@ function showRegzecReview(preview, input, { description, included = [], excluded
 
 batchConfirmation.onchange = () => { regzecSend.disabled = !regzecReady || !batchConfirmation.checked }
 
-async function prepareBatch(action) {
+async function prepareBatch(action, onlyRejected = false) {
   if (batchBusy) return
   const month = $('queue-month').value
   const candidates = registrationTasks.filter(task => task.action === action && task.saved &&
-    task.contract.record_state === 'locked')
+    task.contract.record_state === 'locked' && (!onlyRejected || task.canRetry))
   const status = $('regzec-batch-status')
   batchBusy = true
   status.textContent = 'Kontroluji uložené návrhy pro hromadné podání…'
@@ -421,6 +424,8 @@ async function prepareBatch(action) {
 
 $('regzec-batch-start').onclick = () => prepareBatch('start')
 $('regzec-batch-end').onclick = () => prepareBatch('end')
+$('regzec-retry-start').onclick = () => prepareBatch('start', true)
+$('regzec-retry-end').onclick = () => prepareBatch('end', true)
 
 $('databox').onclick = async () => {
   if (!prepared) return
