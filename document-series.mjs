@@ -12,3 +12,8 @@ export function documentSeriesStart(config, year) {
 export function documentSeriesYearInPrague(date = new Date()) {
   return Number(pragueYear.format(date))
 }
+
+export function issuedDocumentSeriesPrefix(config, type, year) {
+  const separator = type === 'invoice' && Number(year) >= firstAnnualDocumentSeriesYear ? '' : '-'
+  return `${config.prefix}${String(year).slice(-2)}${separator}`
+}
