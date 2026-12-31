@@ -1,4 +1,4 @@
-import { applyClosedWagesToMonthlyXml, linkMonthlyCorrection, planTaxCorrection, validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
+import { applyClosedWagesToMonthlyXml, linkMonthlyCorrection, planTaxCorrection, validateFilingXml } from './payroll-jmhz-2027.mjs?v=regzec-automation'
 
 import { beginPayrollIsds } from './payroll-isds.mjs'
 
