@@ -559,7 +559,8 @@ const isdsRegzec = createRegzecOutbox({
     },
     async findFiling(filingKey) {
       return isdsValue(await admin.from('isds_outbox_submissions').select('state,message_id')
-        .eq('filing_key', filingKey).in('state', ['sending','sent']).maybeSingle())
+        .eq('filing_key', filingKey).in('state', ['sending','sent'])
+        .or('cssz_result.is.null,cssz_result.eq.accepted').maybeSingle())
     },
   },
 })

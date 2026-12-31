@@ -1,8 +1,8 @@
 import { supabase } from './supabase.js'
 import { regzecOutbox, initializePayrollIsds } from './payroll-isds.mjs?v=regzec-direct-outbox'
 import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
-import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=cssz-outbox-status'
-import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs?v=cssz-occupation-draft'
+import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=regzec27-logical-check'
+import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs?v=regzec27-logical-check'
 
 const $ = id => document.getElementById(id)
 const cleanId = value => String(value || '').replace(/[\s/]/g, '')

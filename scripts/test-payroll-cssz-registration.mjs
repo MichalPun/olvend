@@ -15,6 +15,7 @@ const base = { action:'start', employee, profile, contract, input, today:'2026-1
 const start = registrationXml(base)
 assert.deepEqual(start.missing,[])
 assert.match(start.xml, /rel="S" relDetail="1" sme="A"/)
+assert.match(start.xml, /<pens early="N" reducedAge="N"\/>/)
 assert.doesNotMatch(start.xml, /\boid=/)
 assert.match(registrationXml({...base,today:'2026-12-23'}).missing.join(' '), /nejdříve 8 dnů/)
 assert.match(registrationXml({...base,previousVersions:true}).missing.join(' '), /dodatkem/)
@@ -69,6 +70,10 @@ assert.equal(filedTask.date, '2027-01-04')
 assert.equal(filedTask.state, 'waiting')
 assert.equal(filedTask.saved, false)
 assert.match(filedTask.note, /12345.*Čeká na výsledek ČSSZ/)
+const rejected = csszTasksForMonth('2027-01', registrationContracts, [
+  { contract_id:'new', action:'start', fields:{ eventDate:'2027-01-04' } },
+], { submissionStates:[{ contract_id:'new', action:'start', state:'cssz_rejected', message_id:'12345' }] })
+assert.equal(rejected.find(task => task.contract.id === 'new').saved, true)
 
 
 const legacyEnd = { ...end.contract, id:'external-end', record_state:'draft', status:'ended', jmhz_employment_id:null }
