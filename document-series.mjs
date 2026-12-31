@@ -13,7 +13,16 @@ export function documentSeriesYearInPrague(date = new Date()) {
   return Number(pragueYear.format(date))
 }
 
+export function issuedDocumentSeriesCode(config, type, year) {
+  if (!type || type === 'invoice' || Number(year) < firstAnnualDocumentSeriesYear) return config.prefix
+  return config.annualPrefix || config.prefix.replace(/^OV(?=[A-Z])/, '')
+}
+
 export function issuedDocumentSeriesPrefix(config, type, year) {
-  const separator = type === 'invoice' && Number(year) >= firstAnnualDocumentSeriesYear ? '' : '-'
-  return `${config.prefix}${String(year).slice(-2)}${separator}`
+  const separator = type && Number(year) >= firstAnnualDocumentSeriesYear ? '' : '-'
+  return `${issuedDocumentSeriesCode(config, type, year)}${String(year).slice(-2)}${separator}`
+}
+
+export function issuedDocumentSeriesPadding(config, year) {
+  return Number(year) >= firstAnnualDocumentSeriesYear ? 4 : Number(config.padding || 4)
 }

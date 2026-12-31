@@ -627,7 +627,7 @@
   <script src="./sidebar.js?v=20261215-finance-simple-v1"></script>
   <script type="module">
     import { supabase } from './supabase.js'
-    import { documentSeriesStart, documentSeriesYearInPrague, firstAnnualDocumentSeriesYear, issuedDocumentSeriesPrefix } from './document-series.mjs'
+    import { documentSeriesStart, documentSeriesYearInPrague, firstAnnualDocumentSeriesYear, issuedDocumentSeriesPadding, issuedDocumentSeriesPrefix } from './document-series.mjs'
 
     const statusLine = document.getElementById('statusLine')
     const summaryGrid = document.getElementById('summaryGrid')
@@ -873,7 +873,7 @@
     }
     function moneyS3SeriesNumber(row) {
       const number = moneyS3DocumentNumber(row)
-      if (row.document_type === 'invoice' && row.issued_at) {
+      if (row.issued_at) {
         const year = documentSeriesYearInPrague(new Date(row.issued_at))
         const ordinal = number.match(/^[A-Za-z]+([0-9]{2})([0-9]+)$/)
         if (year >= firstAnnualDocumentSeriesYear && ordinal?.[1] === String(year).slice(-2)) {
@@ -1227,6 +1227,7 @@
         return [type, {
           ...defaults,
           prefix: String(custom.prefix || defaults.prefix).trim().toUpperCase(),
+          annualPrefix: String(custom.annualPrefix || '').trim().toUpperCase(),
           nextNumber: Math.max(1, Number(custom.nextNumber || defaults.nextNumber)),
           padding: Math.min(8, Math.max(1, Number(custom.padding || defaults.padding)))
         }]
@@ -2606,10 +2607,10 @@
       const base = documentSeriesStart(config, fullYear)
       if (!row?.id) {
         const lastSequence = documents.filter((item) => item.document_type === type && documentSeriesYearInPrague(new Date(item.issued_at || item.created_at || Date.now())) === fullYear).reduce((max, item) => Math.max(max, parseSeriesSequence(extractSeriesNumber(item.note), prefix) ?? (base - 1)), base - 1)
-        return `${prefix}${String(lastSequence + 1).padStart(config.padding, '0')}`
+        return `${prefix}${String(lastSequence + 1).padStart(issuedDocumentSeriesPadding(config, fullYear), '0')}`
       }
       const before = documents.filter((item) => item.document_type === type && item.status !== 'cancelled' && Number(item.id || 0) < Number(row.id || 0) && documentSeriesYearInPrague(new Date(item.issued_at || item.created_at || Date.now())) === fullYear).length
-      return `${prefix}${String(base + before).padStart(config.padding, '0')}`
+      return `${prefix}${String(base + before).padStart(issuedDocumentSeriesPadding(config, fullYear), '0')}`
     }
     function parseSeriesSequence(series, prefix) {
       const value = String(series || '')
@@ -2644,7 +2645,10 @@
         if (data.length < pageSize) break
         lastId = data.at(-1).id
       }
-      return `${prefix}${String(lastSequence + 1).padStart(config.padding, '0')}`
+      if (fullYear >= firstAnnualDocumentSeriesYear && lastSequence >= 9999) {
+        throw new Error(`Číselná řada ${prefix} je vyčerpaná.`)
+      }
+      return `${prefix}${String(lastSequence + 1).padStart(issuedDocumentSeriesPadding(config, fullYear), '0')}`
     }
     function documentTypeMeta(type) {
       if (type === 'advance_invoice') return { label:'Zálohová faktura', prefix:'OVZ' }
@@ -4742,18 +4746,24 @@
       const taxableDate = meta.taxableSupplyDate || date
       const accountingDate = taxableDate
       const vatSummary = moneyS3VatSummary(amounts.vatRows || [], amounts.rounding, vatMode)
+      const series = moneyS3Series(row)
+      // Money's optional registry code is limited to five characters.
+      const seriesXml = series.length <= 5 ? `<Rada>${moneyS3Escape(series)}</Rada>` : ''
+      const serial = moneyS3SeriesNumber(row)
+      const serialXml = serial ? `<CisRada>${moneyS3Escape(serial)}</CisRada>` : ''
+      const dueXml = due ? `<Splatno>${moneyS3Escape(due)}</Splatno>` : ''
       const noteParts = [
         meta.customerOrderNumber ? `Objednavka ${meta.customerOrderNumber}` : '',
         vatMode !== 'domestic' ? vatModeMeta(vatMode).invoiceText : ''
       ].filter(Boolean)
-      return `<FaktVyd><Doklad>${moneyS3Escape(moneyS3DocumentNumber(row))}</Doklad><GUID>${moneyS3Guid(moneyS3DocumentNumber(row))}</GUID><Rada>${moneyS3Escape(moneyS3Series(row))}</Rada><CisRada>${moneyS3Escape(moneyS3SeriesNumber(row))}</CisRada><Popis>${moneyS3Escape(noteParts.join(' | ') || documentTypeMeta(row.document_type).label)}</Popis><Vystaveno>${moneyS3Escape(date)}</Vystaveno><DatUcPr>${moneyS3Escape(accountingDate)}</DatUcPr><PlnenoDPH>${moneyS3Escape(taxableDate)}</PlnenoDPH><Splatno>${moneyS3Escape(due)}</Splatno><DatSkPoh>${moneyS3Escape(date)}</DatSkPoh><KodDPH>19Ř01,02</KodDPH><ZjednD>0</ZjednD><VarSymbol>${moneyS3Escape(meta.variableSymbol || variableSymbolFromSeries(moneyS3DocumentNumber(row)))}</VarSymbol><Ucet>BÚRB</Ucet><Druh>N</Druh><Dobropis>0</Dobropis><Uhrada>převodem</Uhrada><PredKontac>FV001</PredKontac><ZpVypDPH>1</ZpVypDPH><SazbaDPH1>12</SazbaDPH1><SazbaDPH2>21</SazbaDPH2><Proplatit>${moneyS3Number(row.status === 'paid' ? 0 : amounts.total)}</Proplatit><Vyuctovano>0</Vyuctovano><SouhrnDPH><Zaklad0>${moneyS3Number(vatSummary.base0)}</Zaklad0><Zaklad5>${moneyS3Number(vatSummary.baseReduced)}</Zaklad5><Zaklad22>${moneyS3Number(vatSummary.baseStandard)}</Zaklad22><DPH5>${moneyS3Number(vatSummary.vatReduced)}</DPH5><DPH22>${moneyS3Number(vatSummary.vatStandard)}</DPH22></SouhrnDPH><Celkem>${moneyS3Number(amounts.total)}</Celkem>${moneyS3CurrencyXml(row)}<Vystavil>Michal Punčochář</Vystavil><PriUhrZbyv>0</PriUhrZbyv><SumZaloha>0</SumZaloha><SumZalohaC>0</SumZalohaC><DodOdb>${moneyS3CustomerXml(customer, row)}</DodOdb><KonecPrij>${moneyS3CustomerXml(customer, row)}</KonecPrij><DopravTuz>0</DopravTuz><DopravZahr>0</DopravZahr><Sleva>0</Sleva><MojeFirma>${moneyS3CompanyXml()}</MojeFirma></FaktVyd>`
+      return `<FaktVyd><Doklad>${moneyS3Escape(moneyS3DocumentNumber(row))}</Doklad><GUID>${moneyS3Guid(moneyS3DocumentNumber(row))}</GUID>${seriesXml}${serialXml}<Popis>${moneyS3Escape(noteParts.join(' | ') || documentTypeMeta(row.document_type).label)}</Popis><Vystaveno>${moneyS3Escape(date)}</Vystaveno><DatUcPr>${moneyS3Escape(accountingDate)}</DatUcPr><PlnenoDPH>${moneyS3Escape(taxableDate)}</PlnenoDPH>${dueXml}<DatSkPoh>${moneyS3Escape(date)}</DatSkPoh><KodDPH>19Ř01,02</KodDPH><ZjednD>0</ZjednD><VarSymbol>${moneyS3Escape(meta.variableSymbol || variableSymbolFromSeries(moneyS3DocumentNumber(row)))}</VarSymbol><Ucet>BÚRB</Ucet><Druh>N</Druh><Dobropis>0</Dobropis><Uhrada>převodem</Uhrada><PredKontac>FV001</PredKontac><ZpVypDPH>1</ZpVypDPH><SazbaDPH1>12</SazbaDPH1><SazbaDPH2>21</SazbaDPH2><Proplatit>${moneyS3Number(row.status === 'paid' ? 0 : amounts.total)}</Proplatit><Vyuctovano>0</Vyuctovano><SouhrnDPH><Zaklad0>${moneyS3Number(vatSummary.base0)}</Zaklad0><Zaklad5>${moneyS3Number(vatSummary.baseReduced)}</Zaklad5><Zaklad22>${moneyS3Number(vatSummary.baseStandard)}</Zaklad22><DPH5>${moneyS3Number(vatSummary.vatReduced)}</DPH5><DPH22>${moneyS3Number(vatSummary.vatStandard)}</DPH22></SouhrnDPH><Celkem>${moneyS3Number(amounts.total)}</Celkem>${moneyS3CurrencyXml(row)}<Vystavil>Michal Punčochář</Vystavil><PriUhrZbyv>0</PriUhrZbyv><SumZaloha>0</SumZaloha><SumZalohaC>0</SumZalohaC><DodOdb>${moneyS3CustomerXml(customer, row)}</DodOdb><KonecPrij>${moneyS3CustomerXml(customer, row)}</KonecPrij><DopravTuz>0</DopravTuz><DopravZahr>0</DopravZahr><Sleva>0</Sleva><MojeFirma>${moneyS3CompanyXml()}</MojeFirma></FaktVyd>`
     }
     function moneyS3Xml(row) {
       return moneyS3BatchXml([row])
     }
     function moneyS3BatchXml(rows) {
       const today = todayIso()
-      return sanitizeXmlText(`\ufeff<?xml version="1.0" encoding="UTF-8"?>\r\n<MoneyData ICAgendy="04579968" KodAgendy="" HospRokOd="${today.slice(0, 4)}-01-01" HospRokDo="${today.slice(0, 4)}-12-31" description="faktury vydané" ExpZkratka="_FV" ExpDate="${today}" ExpTime="" JazykVerze="CZ" VyberZaznamu="0"><SeznamFaktVyd>${rows.map(moneyS3InvoiceXml).join('')}</SeznamFaktVyd><SeznamFaktVyd_DPP/></MoneyData>`)
+      return sanitizeXmlText(`\ufeff<?xml version="1.0" encoding="UTF-8"?>\r\n<MoneyData ICAgendy="04579968" KodAgendy="" HospRokOd="${today.slice(0, 4)}-01-01" HospRokDo="${today.slice(0, 4)}-12-31" description="faktury vydané" ExpZkratka="_FV" ExpDate="${today}" JazykVerze="CZ" VyberZaznamu="0"><SeznamFaktVyd>${rows.map(moneyS3InvoiceXml).join('')}</SeznamFaktVyd><SeznamFaktVyd_DPP/></MoneyData>`)
     }
     async function markMoneyS3Exported(rows) {
       const ids = rows.map((row) => Number(row.id)).filter(Boolean)
