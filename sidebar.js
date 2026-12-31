@@ -324,7 +324,8 @@
           children: [
             { key: "finance-overview", href: "finance.html", label: "Přehled" },
             { key: "finance-documents", href: "received-invoices.html", label: "Doklady" },
-            { key: "finance-payments", href: "liabilities.html", label: "Platby" }
+            { key: "finance-payments", href: "liabilities.html", label: "Platby" },
+            { key: "budget", href: "budget.html", label: "Rozpočet" }
           ]
         },
         {
