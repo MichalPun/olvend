@@ -23,6 +23,10 @@ assert.equal(estimateNkpz(contract, [{...contract, employment_kind:'hpp', signed
 const ordinary = registrationXml({...base, contract:{...contract, employment_kind:'dpp', job_title:'Údržbář'},
   input:{...input, activity:'T', education:'', nkpz:'1222'}})
 assert.match(ordinary.xml,/rel="T" relDetail="1" sme="N"/)
+const occupationFromDraft = registrationXml({ ...base, contract:{ ...contract, cz_isco_code:null }, input:{ ...input, czIsco:'43233' } })
+assert.deepEqual(occupationFromDraft.missing, [])
+assert.match(occupationFromDraft.xml, /<prof clas="43233"/)
+assert.match(registrationXml({ ...base, input:{ ...input, czIsco:'43233' } }).xml, /<prof clas="11204"/)
 
 const end = { ...base, action:'end', today:'2027-01-01', knownOic:'1012345678',
   contract:{...contract, employment_kind:'dpp', valid_from:'2024-01-01', valid_to:'2026-12-31', jmhz_employment_id:'12345'},
@@ -56,6 +60,15 @@ assert.deepEqual(monthlyTasks.map(task => [task.contract.id, task.action, task.l
   ['new', 'start', 'Přihláška', true],
   ['next', 'start', 'Přihláška', false],
 ])
+
+const filed = csszTasksForMonth('2027-01', registrationContracts, [
+  { contract_id:'new', action:'start', fields:{ eventDate:'2027-01-04' } },
+], { submissionStates:[{ contract_id:'new', action:'start', state:'sent', message_id:'12345' }] })
+const filedTask = filed.find(task => task.contract.id === 'new')
+assert.equal(filedTask.date, '2027-01-04')
+assert.equal(filedTask.state, 'waiting')
+assert.equal(filedTask.saved, false)
+assert.match(filedTask.note, /12345.*Čeká na výsledek ČSSZ/)
 
 
 const legacyEnd = { ...end.contract, id:'external-end', record_state:'draft', status:'ended', jmhz_employment_id:null }

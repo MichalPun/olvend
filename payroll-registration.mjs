@@ -1,8 +1,8 @@
 import { supabase } from './supabase.js'
 import { regzecOutbox, initializePayrollIsds } from './payroll-isds.mjs?v=regzec-direct-outbox'
 import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
-import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=cssz-inactive-drafts'
-import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs'
+import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=cssz-outbox-status'
+import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs?v=cssz-occupation-draft'
 
 const $ = id => document.getElementById(id)
 const cleanId = value => String(value || '').replace(/[\s/]/g, '')
@@ -18,6 +18,7 @@ const dateLabel = value => value ? value.split('-').reverse().join('.') : 'bez k
 const drafts = new Map()
 const profileByEmployee = new Map()
 const employeeById = new Map()
+let submissionStates = []
 const requested = new URLSearchParams(location.search)
 const requestedId = requested.get('contract')
 let contracts = []
@@ -124,6 +125,7 @@ function renderDraft() {
     ${isStart ? `
       <p class="muted">U jednatele už ve funkci ověřte, kdy vznikl nárok na zdanitelné plnění. U ostatních vztahů ověřte den nástupu. Kód činnosti zvolte podle souběžných vztahů v evidenci ČSSZ.</p>
       <div class="workbench-row">
+        ${contract.cz_isco_code ? '' : textField('czIsco', 'Kód zaměstnání CZ-ISCO', 'inputmode="numeric" maxlength="5"')}
         ${textField('nkpz', 'Postavení v zaměstnání (NKPZ)', 'inputmode="numeric" maxlength="4"')}
         ${flag('lead', 'Vedoucí zaměstnanec')}
         ${textField('education', 'Dosavadní vzdělání (kód KKOV)', 'maxlength="1"')}
@@ -206,9 +208,9 @@ function renderDraftReadiness() {
 function renderQueue() {
   const month = $('queue-month').value
   const employees = [...employeeById.values()]
-  const registrationDrafts = [...drafts.values()].map(({ contract_id, action, fields }) =>
-    ({ contract_id, action, endConfirmation: fields.endConfirmation }))
-  registrationTasks = csszTasksForMonth(month, contracts, registrationDrafts, { employees, includeCompleted: $('show-completed').checked })
+  registrationTasks = csszTasksForMonth(month, contracts, [...drafts.values()], {
+    employees, submissionStates, includeCompleted: $('show-completed').checked,
+  })
   renderCsszTasks($('registration-queue'), { month, tasks:registrationTasks, employees })
 }
 
@@ -446,6 +448,8 @@ regzecSend.onclick = async () => {
   try {
     const result = await regzecOutbox('send', { ...regzecReview, confirmed:true, requestId:crypto.randomUUID() })
     regzecStatus.textContent = `Podáno do ISDS. ID zprávy ${result.messageId}. Výsledek zpracování ověřte v protokolu ČSSZ.`
+    await loadSubmissionStates()
+    renderQueue()
   } catch (error) {
     regzecStatus.textContent = `${error.message} Před dalším pokusem ověřte stav ve složce Odeslané.`
   } finally { regzecClose.disabled = false }
@@ -513,6 +517,15 @@ $('assign').onclick = async () => {
   } finally { $('assign').disabled = false }
 }
 
+async function loadSubmissionStates() {
+  const { data, error } = await supabase.rpc('payroll_regzec_status')
+  if (error) {
+    $('regzec-batch-status').textContent = 'Stavy předchozích podání se nepodařilo načíst. Před odesláním je ověří server.'
+    return
+  }
+  submissionStates = data || []
+}
+
 async function init() {
   if (!unwrap(await supabase.rpc('has_payroll_card_access'))) throw new Error('K registracím potřebujete přístup ke mzdovým kartám.')
   void initializePayrollIsds($('isds'))
@@ -523,6 +536,7 @@ async function init() {
     pages(() => supabase.from('payroll_employment_contracts').select(
       'id,employee_id,valid_from,valid_to,status,record_state,current_version,version_group_id,signed_on,employment_kind,job_title,contract_term,workplace,cz_isco_code,small_scale_employment,jmhz_employment_id').in('employment_kind', Object.keys(registrationKind)).order('id')),
     pages(() => supabase.from('payroll_cssz_registration_drafts').select('contract_id,action,fields,updated_at').order('contract_id').order('action')),
+    loadSubmissionStates(),
   ])
   contracts = relations
   for (const employee of people) employeeById.set(employee.id, employee)
