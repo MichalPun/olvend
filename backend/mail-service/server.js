@@ -10,6 +10,9 @@ import { createPayrollGateway, readGatewayConfig } from './isds-payroll.mjs'
 import { createInboxClient, createInboxFlow, readInboxSettings } from './isds-inbox.mjs'
 import { createOutboxFlow, outboxFileExtensions } from './isds-outbox.mjs'
 import { createRegzecOutbox } from './isds-regzec.mjs'
+import { createRegzecAutomation } from './isds-regzec-automation.mjs'
+import { createRegzecAutomationStore } from './isds-regzec-automation-store.mjs'
+import { createRegzecProtocolMatcher } from './isds-regzec-protocol.mjs'
 import { parseBapaOrderEmail } from './bapa-order-parser.mjs'
 
 const PORT = Number(process.env.PORT || 10000)
@@ -538,10 +541,7 @@ const outboxStore = {
   },
 }
 const isdsOutbox = createOutboxFlow({ client: isdsClient, enabled: outboxEnabled, store: outboxStore })
-const isdsRegzec = createRegzecOutbox({
-  outbox: createOutboxFlow({ client: isdsClient, enabled: directRegzecEnabled, store: outboxStore }),
-  sendingEnabled: directRegzecEnabled,
-  store: {
+const regzecStore = {
     async loadFiling(contractId, action) {
       const [relation, draft] = await Promise.all([
         admin.from('payroll_employment_contracts')
@@ -562,16 +562,59 @@ const isdsRegzec = createRegzecOutbox({
         .eq('filing_key', filingKey).in('state', ['sending','sent'])
         .or('cssz_result.is.null,cssz_result.eq.accepted').maybeSingle())
     },
+}
+const isdsRegzec = createRegzecOutbox({
+  outbox: createOutboxFlow({ client: isdsClient, enabled: directRegzecEnabled, store: outboxStore }),
+  sendingEnabled: directRegzecEnabled,
+  store: regzecStore,
+})
+const regzecAutomationSetting = process.env.OLVEND_ISDS_REGZEC_AUTOMATION
+const regzecAutomationMode = regzecAutomationSetting === 'live' && directRegzecEnabled ? 'live' :
+  regzecAutomationSetting === 'off' ? 'off' : 'preview'
+const regzecAutomationStore = createRegzecAutomationStore(admin, isdsValue)
+const runRegzecAutomation = createRegzecAutomation({
+  store: regzecAutomationStore, mode: regzecAutomationMode,
+  async submit(source, result, day, requestId) {
+    const sender = createRegzecOutbox({
+      store: regzecStore, sendingEnabled: true,
+      outbox: createOutboxFlow({ client: isdsClient, enabled: directRegzecEnabled, store: {
+        ...outboxStore,
+        reserve: intent => regzecAutomationStore.reserve(source, day, result.effective, intent),
+      } }),
+    })
+    return sender({ employee: source.job.verified_by, action: 'regzec-send', input: {
+      contractId: source.job.contract_id, action: source.job.action,
+      fileName: result.name, xml: result.xml, requestId, confirmed: true,
+    } })
   },
 })
+const matchRegzecProtocols = createRegzecProtocolMatcher({ store: regzecAutomationStore, client: isdsClient })
+
+function triggerRegzecAutomation() {
+  void runRegzecAutomation().catch(() => console.warn('Kontrolu automatických podání REGZEC se nepodařilo dokončit.'))
+}
 
 async function routeDatabox(req, res, employee, action, outgoing) {
   if (req.headers.origin !== ALLOWED_ORIGIN || employee.active !== true || employee.role?.toLowerCase() !== 'admin') {
     return send(req, res, 403, { error: 'Datové zprávy jsou dostupné správcům OLVENDU.' })
   }
   const input = (await body(req)) || {}
+  if (outgoing && action === 'regzec-automation') {
+    if (input.operation === 'verify' && regzecAutomationMode !== 'off') {
+      await regzecAutomationStore.verify(input, employee.id, regzecAutomationMode)
+      triggerRegzecAutomation()
+    } else if (input.operation === 'cancel') {
+      await regzecAutomationStore.cancel(input)
+    } else if (input.operation !== 'status') {
+      return send(req, res, 400, { error: 'Automatické podání teď není dostupné.' })
+    }
+    return send(req, res, 200, { mode: regzecAutomationMode, jobs: await regzecAutomationStore.list() })
+  }
   const handler = !outgoing ? isdsInbox : action.startsWith('regzec-') ? isdsRegzec : isdsOutbox
   const result = await handler({ employee: employee.id, action, input })
+  if (!outgoing && action === 'list' && result.messages?.length) {
+    void matchRegzecProtocols(result.messages).catch(() => console.warn('Protokoly REGZEC se nepodařilo přiřadit.'))
+  }
   if (action === 'availability') {
     result.outboxEnabled = Boolean(isdsClient) && outboxEnabled
     result.outboxFileExtensions = outboxFileExtensions
@@ -620,7 +663,7 @@ async function route(req, res) {
   const employee = await currentEmployee(req)
   const inbox = /^\/isds\/inbox\/(availability|list|sent|attachments|original|receipt)$/.exec(url.pathname)
   if (req.method === 'POST' && inbox) return routeDatabox(req, res, employee, inbox[1], false)
-  const outbox = /^\/isds\/outbox\/(recipient|send|regzec-preview|regzec-send)$/.exec(url.pathname)
+  const outbox = /^\/isds\/outbox\/(recipient|send|regzec-preview|regzec-send|regzec-automation)$/.exec(url.pathname)
   if (req.method === 'POST' && outbox) return routeDatabox(req, res, employee, outbox[1], true)
   const gateway = /^\/payroll\/isds\/(status|history|begin|resume|mobile-begin|mobile-status|mobile-send|mobile-check-begin|mobile-check-status)$/.exec(url.pathname)
   if (req.method === 'POST' && gateway) return routePayrollGateway(req, res, employee, gateway[1])
@@ -795,4 +838,8 @@ http.createServer((req, res) => route(req, res).catch(error => {
   setTimeout(() => triggerFinanceProcessing(), 30000).unref()
   setInterval(() => triggerFinanceSync('timer'), FINANCE_SYNC_INTERVAL_MS).unref()
   setInterval(() => triggerFinanceProcessing(), FINANCE_PROCESS_INTERVAL_MS).unref()
+  if (regzecAutomationMode !== 'off') {
+    setTimeout(triggerRegzecAutomation, 15000).unref()
+    setInterval(triggerRegzecAutomation, 120000).unref()
+  }
 })

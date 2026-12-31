@@ -1,4 +1,5 @@
 const packageBase = new URL('./assets/payroll/jmhz-2027/', import.meta.url)
+export const registrationSchemaBase = new URL('./backend/mail-service/regzec-schemas/', import.meta.url)
 const sharedMonthlySchemas = [
   'PVPOJ.xsd', 'baseTypes2.xsd', 'form.xsd', 'formBezPriznaku.xsd', 'formCinnostKS.xsd',
   'formCommonTypes.xsd', 'formJinyPrijem.xsd', 'formMezinarodniPronajemSily.xsd',
@@ -58,8 +59,9 @@ function monthlyMetadata(doc) {
 async function loadFilingSchema(kind) {
   if (!schemaLoads.has(kind)) {
     const { main, dependencies } = filingSchemas[kind]
+    const base = filingSchemas[kind].root === 'REGZEC' ? registrationSchemaBase : packageBase
     const loaded = Promise.all([main, ...dependencies].map(async (fileName) => {
-      const response = await fetch(new URL(`${kind}/${fileName}`, packageBase))
+      const response = await fetch(new URL(`${kind}/${fileName}`, base))
       if (!response.ok) throw new Error(`Schéma ${fileName} se nepodařilo načíst.`)
       return { fileName, contents: await response.text() }
     }))

@@ -1,8 +1,8 @@
 import { supabase } from './supabase.js'
 import { regzecOutbox, initializePayrollIsds } from './payroll-isds.mjs?v=regzec-direct-outbox'
-import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=payroll-registration'
+import { validateFilingXml } from './payroll-jmhz-2027.mjs?v=regzec-automation'
 import { csszTasksForMonth, endConfirmation, endConfirmationLabel, renderCsszTasks } from './payroll-registration-queue.mjs?v=regzec27-logical-check'
-import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs?v=regzec27-logical-check'
+import { estimateNkpz, officialMatch, readCsszExport, registrationKind, registrationXml } from './payroll-cssz-registration.mjs?v=regzec-automation'
 
 const $ = id => document.getElementById(id)
 const cleanId = value => String(value || '').replace(/[\s/]/g, '')
@@ -19,6 +19,7 @@ const drafts = new Map()
 const profileByEmployee = new Map()
 const employeeById = new Map()
 let submissionStates = []
+let automationMode = 'off'
 const requested = new URLSearchParams(location.search)
 const requestedId = requested.get('contract')
 let contracts = []
@@ -99,6 +100,7 @@ function renderDraft() {
   const confirmation = canRecord && endConfirmation(contract, drafts.get(key(contract, 'end'))?.fields)
   const canPrepare = contract?.record_state === 'locked' && !confirmation
   $('draft').hidden = $('imports').hidden = !canPrepare
+  $('regzec-automation-verify').hidden = automationMode === 'off' || !canPrepare
   $('record-external-end').hidden = !canRecord || Boolean(confirmation)
   $('reopen-end').hidden = !confirmation
   $('end-status').textContent = confirmation ? endConfirmationLabel(confirmation) : ''
@@ -303,6 +305,69 @@ $('save').onclick = async () => {
   } catch (error) {
     if (revision === version) $('result').textContent = error.message
   } finally { $('save').disabled = false }
+}
+
+function renderAutomation({ mode, jobs }) {
+  automationMode = mode
+  $('regzec-automation').hidden = false
+  $('regzec-automation-verify').hidden = mode === 'off' || $('draft').hidden
+  $('regzec-automation-mode').textContent = {
+    off: 'Automatické podání je vypnuté.',
+    preview: 'Kontrola nanečisto. Ověřená podání se v tomto režimu neposílají.',
+    live: 'Ověřené podklady se odešlou automaticky po splnění podmínek.',
+  }[mode]
+  const taskList = document.createElement('ul')
+  for (const job of jobs) {
+    const item = document.createElement('li')
+    const relation = contracts.find(contract => contract.id === job.contract_id)
+    const title = relation && employeeById.has(relation.employee_id) ? label(relation, { includeStart: false }) : 'Úvazek'
+    item.textContent = title + ' · ' + (job.action === 'start' ? 'Přihláška' : 'Odhláška') + ' · ' + (job.note || 'Ke kontrole')
+    if (['queued','waiting','ready'].includes(job.state)) {
+      const cancel = document.createElement('button')
+      cancel.type = 'button'
+      cancel.className = 'switch'
+      cancel.textContent = 'Pozastavit'
+      cancel.onclick = async () => {
+        cancel.disabled = true
+        try { renderAutomation(await regzecOutbox('automation', { operation:'cancel', contractId:job.contract_id, filingAction:job.action })) }
+        catch (error) { $('regzec-automation-mode').textContent = error.message }
+        finally { cancel.disabled = false }
+      }
+      item.append(' ', cancel)
+    }
+    taskList.append(item)
+  }
+  $('regzec-automation-jobs').replaceChildren(taskList)
+}
+
+async function loadAutomation(showError = false) {
+  try { renderAutomation(await regzecOutbox('automation', { operation:'status' })) }
+  catch (error) {
+    if (showError) $('regzec-automation-mode').textContent = error.message
+  }
+}
+
+$('regzec-automation-refresh').onclick = () => loadAutomation(true)
+$('regzec-automation-verify').onclick = async () => {
+  const context = activeContext()
+  const { reviewed, ...fields } = context.input
+  if (reviewed !== 'yes') {
+    $('result').textContent = 'Před zařazením potvrďte údaje o nástupu nebo skončení.'
+    return
+  }
+  const control = $('regzec-automation-verify')
+  const version = revision
+  control.disabled = true
+  try {
+    await storeDraft(context.contract, context.action, fields)
+    const saved = drafts.get(key(context.contract, context.action))
+    const result = await regzecOutbox('automation', { operation:'verify', contractId:context.contract.id,
+      filingAction:context.action, updatedAt:saved.updated_at, confirmed:true })
+    renderAutomation(result)
+    if (version === revision) $('result').textContent = 'Ověřené podklady jsou ve frontě.'
+  } catch (error) {
+    if (version === revision) $('result').textContent = error.message
+  } finally { control.disabled = false }
 }
 
 $('draft').onsubmit = async event => {
@@ -554,5 +619,6 @@ async function init() {
   renderOptions()
   if (requestedId) $('contract').value = requestedId
   syncSelection()
+  void loadAutomation()
 }
 init().catch(error => { $('status').textContent = error.message || 'Registrace se nepodařilo načíst.' })
