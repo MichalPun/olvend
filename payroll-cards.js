@@ -67,8 +67,12 @@ function mobileSubmissionsFor(id) { return state.mobileSubmissions.filter((row) 
 function overviewTasks(employee, contracts) {
   const { id } = employee
   const tax = taxCardStatus(taxFor(id))
+  const profile = profileFor(id)
+  const personalFields = [['birth_date', 'datum narození'], ['national_id', 'rodné číslo / identifikátor'], ['personal_number', 'osobní číslo']]
+  const missingPersonal = personalFields.filter(([field]) => !profile[field]).map(([, label]) => label)
   const tasks = issuesFor(id).filter(issue => issue.rule_code !== 'TAX_DECLARATION').map(issue => ({
-    label: issue.message, state: 'attention', tab: issue.contract_id || issue.rule_code === 'NO_CONTRACT' ? 'contracts' :
+    label: issue.rule_code === 'PERSONAL_DATA' && missingPersonal.length ? `Doplnit ${missingPersonal.join(', ')}` : issue.message,
+    state: 'attention', tab: issue.contract_id || issue.rule_code === 'NO_CONTRACT' ? 'contracts' :
       issue.rule_code === 'TAX_DECLARATION_CONFLICT' ? 'tax' : 'person',
   }))
   if (employee.active === true && !contracts.length && !issuesFor(id).some(issue => issue.rule_code === 'NO_CONTRACT')) {
@@ -84,7 +88,8 @@ function overviewTasks(employee, contracts) {
   const openDocuments = documentsFor(id).filter(document => document.document_type !== 'tax_declaration' &&
     ['prepared', 'sent_for_signature'].includes(document.lifecycle_state))
   for (const document of openDocuments) {
-    const type = documentLabel[document.document_type] || document.title || 'Dokument'
+    const type = document.template_code === informationTemplate ? 'Písemná informace k úvazku' :
+      (document.document_type === 'other' ? document.title : documentLabel[document.document_type]) || 'Dokument'
     const waiting = document.lifecycle_state === 'sent_for_signature'
     tasks.push({ label: `${type} · ${waiting ? 'Čeká na podpis' : 'Předat k podpisu'}`,
       tab: 'documents', state: waiting ? 'waiting' : 'attention' })
@@ -93,9 +98,10 @@ function overviewTasks(employee, contracts) {
     if (task.contract.record_state !== 'locked' && task.action === 'start') continue
     const position = task.contract.job_title ? ` · ${task.contract.job_title}` : ''
     tasks.push({ label: `${task.label} ČSSZ${position}${task.date ? ` · ${dateLabel(task.date)}` : ''}`,
-      note: task.note, state: task.state, href: registrationTaskUrl(task, task.month) })
+      note: task.note, state: task.state, date: task.date, href: registrationTaskUrl(task, task.month) })
   }
-  return tasks.sort((a, b) => Number(a.state === 'waiting') - Number(b.state === 'waiting'))
+  return tasks.sort((a, b) => Number(a.state === 'waiting') - Number(b.state === 'waiting') ||
+    (a.date || '9999').localeCompare(b.date || '9999'))
 }
 
 async function load() {
@@ -190,6 +196,7 @@ function renderOverview() {
     (cardFilter === 'all' || cardFilter === status) && rowMatches(employee, contracts))
   const priority = { attention: 0, waiting: 1, ready: 2 }
   visible.sort((a, b) => priority[a.status] - priority[b.status] ||
+    (a.tasks[0]?.date || '9999').localeCompare(b.tasks[0]?.date || '9999') ||
     employeeSortName(a.employee).localeCompare(employeeSortName(b.employee), 'cs'))
   el.personCount.textContent = people.length
   el.incompleteCount.textContent = counts.attention
