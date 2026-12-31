@@ -24,6 +24,7 @@
     .actions { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; align-items:center; }
     .btn { border:none; background:var(--accent); color:#fff; min-height:36px; padding:8px 12px; border-radius:8px; cursor:pointer; font-size:13px; font-weight:800; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
     .btn:hover { background:var(--accent-hover); }
+    .btn[hidden] { display:none; }
     .btn.secondary { background:rgba(255,255,255,0.06); border:1px solid var(--border); }
     .btn.secondary:hover { background:rgba(255,255,255,0.12); }
     .btn.small { min-height:30px; padding:6px 9px; font-size:12px; }
@@ -312,14 +313,32 @@
 
         <section class="summary-grid" id="summaryGrid"></section>
 
-        <section class="panel">
+        <section class="panel" id="prubezne-cerpani">
           <div class="panel-header">
             <div>
               <h2>Průběžné čerpání vs plán</h2>
               <p>Kolik by mělo být k dnešku vyděláno nebo vyčerpáno podle času v měsíci a kde jsme skutečně.</p>
             </div>
+            <button type="button" class="btn" id="budgetPdfBtn" hidden>Stáhnout rozpočet v PDF</button>
           </div>
           <div class="panel-body">
+            <div class="pace-card" style="margin-bottom:16px">
+              <div class="pace-top">
+                <div>
+                  <div class="pace-label">Tržby z automatů bez DPH</div>
+                  <p class="pace-value" id="vendingPaceActual">—</p>
+                </div>
+                <label for="vendingPaceDate">Stav k datu
+                  <input id="vendingPaceDate" type="date">
+                </label>
+              </div>
+              <div class="pace-details">
+                <div class="pace-detail"><strong id="vendingPacePlan">—</strong><span>Plán k datu</span></div>
+                <div class="pace-detail"><strong id="vendingPaceDelta">—</strong><span>Rozdíl oproti plánu</span></div>
+                <div class="pace-detail"><strong id="vendingPacePercent">—</strong><span>Splněno k datu</span></div>
+              </div>
+              <div class="pace-note" id="vendingPaceNote" aria-live="polite"></div>
+            </div>
             <div class="pace-grid" id="paceGrid"></div>
           </div>
         </section>
@@ -556,6 +575,15 @@
     const statusLine = document.getElementById('statusLine')
     const monthInput = document.getElementById('monthInput')
     const scenarioTitleInput = document.getElementById('scenarioTitleInput')
+    const vendingPaceDate = document.getElementById('vendingPaceDate')
+    const vendingPaceActual = document.getElementById('vendingPaceActual')
+    const vendingPacePlan = document.getElementById('vendingPacePlan')
+    const vendingPaceDelta = document.getElementById('vendingPaceDelta')
+    const vendingPacePercent = document.getElementById('vendingPacePercent')
+    const vendingPaceNote = document.getElementById('vendingPaceNote')
+    const budgetPdfBtn = document.getElementById('budgetPdfBtn')
+    const budgetDocumentStorage = supabase.storage.from('budget-private')
+    let vendingPaceRequest = 0
     const scenarioStatusInput = document.getElementById('scenarioStatusInput')
     const forecastMethodInput = document.getElementById('forecastMethodInput')
     const resetPlanBtn = document.getElementById('resetPlanBtn')
@@ -1418,6 +1446,86 @@
       return 'good'
     }
 
+    function configureVendingPaceDate(bounds) {
+      const lastDay = new Date(bounds.end)
+      lastDay.setDate(0)
+      const today = dateKey(new Date())
+      vendingPaceDate.min = bounds.startDate
+      vendingPaceDate.max = dateKey(lastDay)
+      if (vendingPaceDate.value >= vendingPaceDate.min && vendingPaceDate.value <= vendingPaceDate.max) return
+      vendingPaceDate.value = today < bounds.startDate ? bounds.startDate : today > vendingPaceDate.max ? vendingPaceDate.max : today
+    }
+
+    async function renderVendingPace() {
+      const request = ++vendingPaceRequest
+      const bounds = monthBounds(monthInput.value || monthKey())
+      configureVendingPaceDate(bounds)
+      const selectedDate = vendingPaceDate.value
+      const now = new Date()
+      const selectedEnd = new Date(`${selectedDate}T00:00:00`)
+      const elapsed = selectedEnd.getDate()
+      selectedEnd.setDate(elapsed + 1)
+      const vendingKeys = ['3_1_trzba_potravinove_automaty', '3_2_trzba_kavove_automaty']
+      const monthlyTarget = sumRows(state.lines.filter(line => vendingKeys.includes(line.category_key)), line => line.target_amount)
+      const plan = monthlyTarget * elapsed / bounds.daysInMonth
+      vendingPacePlan.textContent = money(plan)
+      vendingPaceActual.textContent = '—'
+      vendingPaceDelta.textContent = '—'
+      vendingPacePercent.textContent = '—'
+      if (selectedDate > dateKey(now)) {
+        vendingPaceNote.textContent = 'Skutečné tržby se zobrazí po načtení prodejů za vybraný den.'
+        return
+      }
+
+      vendingPaceNote.textContent = 'Načítám tržby z telemetrie.'
+      const start = bounds.startIso
+      const end = new Date(Math.min(selectedEnd.getTime(), now.getTime())).toISOString()
+      const snapshot = await safeQuery(() => supabase.rpc('get_dashboard_telemetry_profit_v49', {
+        p_period_start: start,
+        p_period_end: end,
+        p_compare_start: start,
+        p_compare_end: start,
+        p_compare_date_keys: [],
+        p_compare_elapsed_ms: null
+      }), null)
+      if (request !== vendingPaceRequest) return
+      if (!snapshot?.period) {
+        vendingPaceNote.textContent = 'Telemetrii se nepodařilo načíst. Zkuste obnovit stránku.'
+        return
+      }
+      const actual = toNumber(snapshot.period.revenue_net)
+      const delta = actual - plan
+      vendingPaceActual.textContent = money(actual)
+      vendingPaceDelta.textContent = `${delta > 0 ? '+' : ''}${money(delta)}`
+      vendingPacePercent.textContent = plan > 0 ? percent(actual / plan * 100) : '—'
+      const coverage = selectedDate === dateKey(now) ? 'Dnešní tržby jsou průběžné.' : 'Skutečnost vychází z evidované telemetrie.'
+      vendingPaceNote.textContent = `${elapsed} z ${bounds.daysInMonth} dní měsíce. Měsíční plán ${money(monthlyTarget)}. ${coverage}`
+    }
+
+    async function loadBudgetPdf() {
+      budgetPdfBtn.hidden = true
+      const scenarioId = state.scenario.id
+      if (!scenarioId) return
+      const documents = await safeQuery(() => budgetDocumentStorage.list(String(scenarioId), { search:'rozpocet.pdf', limit:10 }), [])
+      if (scenarioId !== state.scenario.id) return
+      budgetPdfBtn.hidden = !documents.some(document => document.name === 'rozpocet.pdf')
+    }
+
+    budgetPdfBtn.addEventListener('click', async () => {
+      const scenarioId = state.scenario.id
+      if (!scenarioId) return
+      const period = state.scenario.month_date.slice(0, 7)
+      const { data, error } = await budgetDocumentStorage.createSignedUrl(`${scenarioId}/rozpocet.pdf`, 120, {
+        download: `OLMIKA-rozpocet-${period}.pdf`
+      })
+      if (error || !data?.signedUrl) {
+        setStatus('PDF se nepodařilo otevřít.', 'error')
+        return
+      }
+      window.location.assign(data.signedUrl)
+    })
+    vendingPaceDate.addEventListener('change', renderVendingPace)
+
     function renderPace(lines) {
       const data = totals(lines)
       const bounds = monthBounds(monthInput.value || monthKey())
@@ -1884,6 +1992,7 @@
       forecastMethodInput.value = state.scenario.forecast_method || 'run_rate'
       const lines = decorateLines()
       renderSummary(lines)
+      renderVendingPace()
       renderPace(lines)
       renderDevelopment(lines)
       renderForecast(lines)
@@ -1896,6 +2005,7 @@
       const key = monthInput.value || monthKey()
       setStatus('Načítám rozpočet a napojená data...')
       await loadScenario(key)
+      loadBudgetPdf()
       state.actuals = await loadActualsForMonth(key)
       state.expenseEntries = await loadExpenseEntriesForMonth(key)
       await loadHistory(key)
@@ -2090,8 +2200,9 @@
       window.OlvendSidebar.setActive('budget')
     }
 
-    monthInput.value = monthKey(new Date())
-    annualYearInput.value = String(new Date().getFullYear())
+    const requestedMonth = new URLSearchParams(location.search).get('month')
+    monthInput.value = /^20\d{2}-(0[1-9]|1[0-2])$/.test(requestedMonth || '') ? requestedMonth : monthKey(new Date())
+    annualYearInput.value = monthInput.value.slice(0, 4)
     expenseDateInput.value = monthBounds(monthInput.value).startDate
     loadAnnualBudget(annualYearInput.value)
     loadMarginAssumptions(annualYearInput.value)
