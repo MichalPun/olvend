@@ -84,6 +84,7 @@ export function registrationXml({ action, employee, contract, profile, input, to
   const start = action === 'start'
   const actualDate = start ? input.eventDate : contract.valid_to
   const kind = contract.employment_kind
+  const occupationCode = contract.cz_isco_code || input.czIsco
   const bno = nationalId(profile.national_id)
   const missing = []
   const check = (condition, label) => { if (!condition) missing.push(label) }
@@ -112,7 +113,7 @@ export function registrationXml({ action, employee, contract, profile, input, to
     check(addressFields, 'zkontrolujte trvalou adresu včetně čísla popisného a PSČ')
     check(/^\d{3}$/.test(profile.health_insurer_code || ''), 'doplňte kód zdravotní pojišťovny')
     check(employee.name && employee.surname, 'doplňte jméno a příjmení')
-    check(contract.job_title && /^\d{5}$/.test(contract.cz_isco_code || ''), 'doplňte pozici a kód CZ-ISCO')
+    check(contract.job_title && /^\d{5}$/.test(occupationCode || ''), 'doplňte pozici a kód CZ-ISCO')
     check(/^\d{4}$/.test(input.nkpz), 'doplňte kód postavení v zaměstnání (NKPZ)')
     check(/^[1-4]$/.test(input.workmode) && flag.test(input.continuous), 'doplňte pracovní režim a nepřetržitý provoz')
     check(flag.test(input.lead), 'potvrďte, zda jde o vedoucího zaměstnance')
@@ -151,7 +152,7 @@ export function registrationXml({ action, employee, contract, profile, input, to
     ]), company, element('job', { fro: actualDate, contractfro: contract.valid_from, rel: input.activity, relDetail: 1,
       sme: kind !== 'dpp' && contract.small_scale_employment ? 'A' : 'N', relat: input.nkpz,
       workmode: input.workmode, cont: input.continuous, contractplace: input.workplace, cit: input.municipality, municode: input.municipalityCode }, [
-      element('prof', { clas: contract.cz_isco_code }),
+      element('prof', { clas: occupationCode }),
       element('position', { name: contract.job_title, lead: input.lead }),
     ]), element('pens', { early: 'N' }), element('insh', { cnr: profile.health_insurer_code }))
     if (input.education) children.push(element('fact', { highedu: input.education }))

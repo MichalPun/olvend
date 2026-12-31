@@ -1,9 +1,10 @@
 import { supabase } from './supabase.js'
+import { csszTasksForMonth, registrationTaskUrl } from './payroll-registration-queue.mjs?v=cssz-outbox-status'
 
 const $ = (id) => document.getElementById(id)
 const el = {
-  body: $('cardsBody'), search: $('searchInput'), activity: $('activityFilter'), filter: $('statusFilter'), year: $('yearInput'), refresh: $('refreshBtn'), saveState: $('saveState'),
-  personCount: $('personCount'), contractCount: $('contractCount'), lockedCount: $('lockedCount'), incompleteCount: $('incompleteCount'), signatureCount: $('signatureCount'), issueCount: $('issueCount'), rowSummary: $('rowSummary'), filterSummary: $('filterSummary'),
+  body: $('cardsBody'), search: $('searchInput'), activity: $('activityFilter'), year: $('yearInput'), refresh: $('refreshBtn'), saveState: $('saveState'),
+  personCount: $('personCount'), incompleteCount: $('incompleteCount'), waitingCount: $('waitingCount'), readyCount: $('readyCount'), issueCount: $('issueCount'), rowSummary: $('rowSummary'),
   profileDialog: $('profileDialog'), directoryEmployeeLink: $('directoryEmployeeLink'), profileForm: $('profileForm'), profileEmployeeId: $('profileEmployeeId'), profileTitle: $('profileTitle'), profileSubtitle: $('profileSubtitle'), saveProfile: $('saveProfileBtn'), closeProfile: $('closeProfileBtn'),
   contractList: $('contractList'), addContract: $('addContractBtn'), contractDialog: $('contractDialog'), contractForm: $('contractForm'), contractDialogTitle: $('contractDialogTitle'), saveContract: $('saveContractBtn'), closeContract: $('closeContractBtn'), cancelContract: $('cancelContractBtn'),
   taxPanel: $('taxDeclarationPanel'), childList: $('childList'), prepareTax: $('prepareTaxBtn'), addChild: $('addChildBtn'), taxDialog: $('taxDialog'), taxForm: $('taxForm'), saveTax: $('saveTaxBtn'), closeTax: $('closeTaxBtn'), cancelTax: $('cancelTaxBtn'),
@@ -17,6 +18,8 @@ const cardLink = new URLSearchParams(location.search)
 let linkedEmployeeId = cardLink.get('employee')
 
 const state = { employees: [], profiles: [], contracts: [], taxes: [], children: [], documents: [], signingRequests: [], audits: [], issues: [], rules: [], mobileSubmissions: [], taxChoices: [], activeEmployeeId: null }
+let cardFilter = 'all'
+let registrationTasks = []
 const esc = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const emptyToNull = (value) => String(value ?? '').trim() || null
 const numberOrNull = (value) => value === '' || value == null ? null : Number(value)
@@ -61,7 +64,39 @@ function isRelevantCardIssue(issue) {
 
 function issuesFor(id) { return state.issues.filter((row) => String(row.employee_id) === String(id)) }
 function mobileSubmissionsFor(id) { return state.mobileSubmissions.filter((row) => String(row.employee_id) === String(id)).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))) }
-function cardStatus(id) { const issues = issuesFor(id); const contracts = contractsFor(id); return !contracts.length || issues.some((x) => x.severity === 'error') ? 'error' : issues.length || contracts.some((x) => x.record_state === 'draft') ? 'warning' : 'ready' }
+function overviewTasks(employee, contracts) {
+  const { id } = employee
+  const tax = taxCardStatus(taxFor(id))
+  const tasks = issuesFor(id).filter(issue => issue.rule_code !== 'TAX_DECLARATION').map(issue => ({
+    label: issue.message, state: 'attention', tab: issue.contract_id || issue.rule_code === 'NO_CONTRACT' ? 'contracts' :
+      issue.rule_code === 'TAX_DECLARATION_CONFLICT' ? 'tax' : 'person',
+  }))
+  if (employee.active === true && !contracts.length && !issuesFor(id).some(issue => issue.rule_code === 'NO_CONTRACT')) {
+    tasks.push({ label: 'Chybí pracovní vztah', state: 'attention', tab: 'contracts' })
+  }
+  if (mobileSubmissionsFor(id).some(submission => submission.status === 'submitted')) {
+    tasks.push({ label: 'Zkontrolovat změny z mobilu', state: 'attention', tab: 'mobile' })
+  }
+  if ((employee.active === true || tax.label !== 'Není připraveno') && !tax.done) {
+    tasks.push({ label: `Daňové prohlášení · ${tax.label}`, tab: 'tax',
+      state: ['Čeká na odeslání z mobilu', 'Čeká na podpis'].includes(tax.label) ? 'waiting' : 'attention' })
+  }
+  const openDocuments = documentsFor(id).filter(document => document.document_type !== 'tax_declaration' &&
+    ['prepared', 'sent_for_signature'].includes(document.lifecycle_state))
+  for (const document of openDocuments) {
+    const type = documentLabel[document.document_type] || document.title || 'Dokument'
+    const waiting = document.lifecycle_state === 'sent_for_signature'
+    tasks.push({ label: `${type} · ${waiting ? 'Čeká na podpis' : 'Předat k podpisu'}`,
+      tab: 'documents', state: waiting ? 'waiting' : 'attention' })
+  }
+  for (const task of registrationTasks.filter(task => String(task.contract.employee_id) === String(id))) {
+    if (task.contract.record_state !== 'locked' && task.action === 'start') continue
+    const position = task.contract.job_title ? ` · ${task.contract.job_title}` : ''
+    tasks.push({ label: `${task.label} ČSSZ${position}${task.date ? ` · ${dateLabel(task.date)}` : ''}`,
+      note: task.note, state: task.state, href: registrationTaskUrl(task, task.month) })
+  }
+  return tasks.sort((a, b) => Number(a.state === 'waiting') - Number(b.state === 'waiting'))
+}
 
 async function load() {
   setState('Načítám mzdové karty…')
@@ -80,11 +115,18 @@ async function load() {
       supabase.rpc('payroll_card_compliance_issues', { p_year: year }),
       supabase.from('payroll_legislation_rules').select('*').eq('active', true).lte('valid_from', `${year}-12-31`).or(`valid_to.is.null,valid_to.gte.${year}-01-01`).order('valid_from', { ascending: false }),
       supabase.rpc('payroll_list_employee_profile_submissions'),
-      supabase.from('payroll_tax_self_service').select('*')
+      supabase.from('payroll_tax_self_service').select('*'),
+      supabase.from('payroll_cssz_registration_drafts').select('contract_id,action,fields'),
+      supabase.rpc('payroll_regzec_status'),
     ])
-    for (const result of results) if (result.error) throw result.error
-    ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.signingRequests, state.audits, state.issues, state.rules, state.mobileSubmissions, state.taxChoices] = results.map((result) => result.data || [])
+    const cardResults = results.slice(0, -2)
+    const [csszDraftResult, csszStatusResult] = results.slice(-2)
+    for (const result of cardResults) if (result.error) throw result.error
+    ;[state.employees, state.profiles, state.contracts, state.taxes, state.children, state.documents, state.signingRequests,
+      state.audits, state.issues, state.rules, state.mobileSubmissions, state.taxChoices] = cardResults.map(({ data }) => data || [])
     state.issues = state.issues.filter(isRelevantCardIssue)
+    const csszUnavailable = Boolean(csszDraftResult.error || csszStatusResult.error)
+    registrationTasks = csszUnavailable ? [] : currentRegistrationTasks(csszDraftResult.data, csszStatusResult.data)
     const requestedId = linkedEmployeeId
     linkedEmployeeId = null
     const linkedEmployee = requestedId ? employeeFor(requestedId) : null
@@ -94,31 +136,40 @@ async function load() {
     if (linkedEmployee) {
       const onboarding = cardLink.get('onboarding') === '1' && linkedEmployee.active === true
       const review = cardLink.get('review')
-      const firstTab = onboarding ? 'contracts' : ['mobile', 'documents'].includes(review) ? review : 'person'
+      const firstTab = onboarding ? 'contracts' : ['mobile', 'documents', 'contracts'].includes(review) ? review : 'person'
       openProfile(linkedEmployee.id, firstTab)
       if (onboarding && isFirstContract(linkedEmployee.id)) openContractEditor()
     } else if (state.activeEmployeeId) renderActiveCard()
     if (requestedId && !linkedEmployee) setState('Tento zaměstnanec není v dostupné evidenci.', 'warning')
+    else if (csszUnavailable) setState('Stavy registrací ČSSZ se nepodařilo načíst.', 'warning')
     else setState(`Načteno pro rok ${year}.`, 'success')
   } catch (error) {
     console.error(error)
     const missing = error?.code === 'PGRST205' || String(error?.message || '').includes('payroll_tax_declaration_versions')
     setState(missing ? 'Nová databázová část úplné mzdové karty ještě není nasazená.' : `Načtení selhalo: ${error.message}`, 'error')
-    el.body.innerHTML = `<tr><td colspan="11" class="empty">${esc(error.message)}</td></tr>`
+    el.body.innerHTML = `<tr><td colspan="4" class="empty">Mzdové karty se nepodařilo načíst.</td></tr>`
   } finally { el.refresh.disabled = false }
 }
 
-function rowMatches(employee) {
+function currentRegistrationTasks(drafts = [], submissionStates = []) {
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Prague', dateStyle: 'short' }).format(new Date())
+  const [year, month] = today.split('-').map(Number)
+  const next = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7)
+  const periods = [today.slice(0, 7), next]
+  const options = { employees: state.employees, submissionStates }
+  const tasks = periods.flatMap(period => csszTasksForMonth(period, state.contracts, drafts, options)
+    .map(task => [`${task.contract.id}:${task.action}`, { ...task, month: period }]))
+  return [...new Map(tasks).values()]
+}
+
+function rowMatches(employee, contracts) {
   const query = normalizeSearch(el.search.value)
-  const status = cardStatus(employee.id)
-  if (el.filter.value === 'ready' && status !== 'ready') return false
-  if (el.filter.value === 'incomplete' && status === 'ready') return false
   if (!query) return true
   const profile = profileFor(employee.id)
   return normalizeSearch([
     fullName(employee), `${employee.surname ?? ''} ${employee.name ?? ''}`, employee.position,
     `${employee.name ?? ''} ${profile.birth_surname ?? ''}`, profile.personal_number,
-    ...contractsFor(employee.id).flatMap((c) => [c.job_title, c.contract_code, c.employment_kind])
+    ...contracts.flatMap((c) => [c.job_title, c.contract_code, c.employment_kind])
   ].filter(Boolean).join(' ')).includes(query)
 }
 
@@ -127,36 +178,52 @@ function renderOverview() {
     if (el.activity.value === 'all') return true
     return (employee.active === true) === (el.activity.value === 'active')
   })
-  const employeeIds = new Set(people.map(({ id }) => String(id)))
-  const employees = people.filter(rowMatches).sort((a, b) => employeeSortName(a).localeCompare(employeeSortName(b), 'cs'))
-  const currentContracts = state.contracts.filter((c) => employeeIds.has(String(c.employee_id)) && c.record_state !== 'superseded')
+  const counts = { attention: 0, waiting: 0, ready: 0 }
+  const rows = people.map(employee => {
+    const contracts = contractsFor(employee.id).filter(contract => contract.current_version)
+    const tasks = overviewTasks(employee, contracts)
+    const status = tasks[0]?.state || 'ready'
+    counts[status]++
+    return { employee, contracts, tasks, status }
+  })
+  const visible = rows.filter(({ employee, contracts, status }) =>
+    (cardFilter === 'all' || cardFilter === status) && rowMatches(employee, contracts))
+  const priority = { attention: 0, waiting: 1, ready: 2 }
+  visible.sort((a, b) => priority[a.status] - priority[b.status] ||
+    employeeSortName(a.employee).localeCompare(employeeSortName(b.employee), 'cs'))
   el.personCount.textContent = people.length
-  el.contractCount.textContent = currentContracts.length
-  el.lockedCount.textContent = currentContracts.filter((c) => c.record_state === 'locked').length
-  el.incompleteCount.textContent = people.filter((e) => cardStatus(e.id) !== 'ready').length
-  el.signatureCount.textContent = state.documents.filter((d) => employeeIds.has(String(d.employee_id)) && ['prepared', 'sent_for_signature'].includes(d.lifecycle_state)).length
-  el.issueCount.textContent = state.issues.length
-  el.rowSummary.textContent = `${employees.length} z ${people.length} osob`
-  el.filterSummary.textContent = el.filter.value === 'all' ? '' : el.filter.options[el.filter.selectedIndex].textContent
-  el.body.innerHTML = employees.map((employee, index) => overviewRow(employee, index)).join('') || '<tr><td colspan="11" class="empty">Filtru neodpovídá žádná karta.</td></tr>'
-  document.querySelectorAll('[data-open-card]').forEach((button) => button.addEventListener('click', () => openProfile(button.dataset.openCard)))
+  el.incompleteCount.textContent = counts.attention
+  el.waitingCount.textContent = counts.waiting
+  el.readyCount.textContent = counts.ready
+  el.issueCount.textContent = state.issues.length || ''
+  el.rowSummary.textContent = `${visible.length} z ${people.length} osob`
+  el.body.innerHTML = visible.map(overviewRow).join('') || '<tr><td colspan="4" class="empty">Filtru neodpovídá žádná karta.</td></tr>'
 }
 
-function overviewRow(employee, index) {
+function overviewRow({ employee, contracts, tasks, status }) {
+  const id = esc(employee.id)
+  const name = esc(fullName(employee))
   const profile = profileFor(employee.id)
-  const contracts = contractsFor(employee.id)
-  const tax = taxFor(employee.id)
-  const documents = documentsFor(employee.id)
-  const status = cardStatus(employee.id)
-  const primary = contracts.find((c) => c.primary_contract) || contracts[0]
-  const contractsHtml = contracts.length ? contracts.map((c) => `<span class="badge ${c.record_state}">${c.record_state === 'locked' ? '<span class="lock-icon">🔒</span>' : ''}${esc(kindLabel[c.employment_kind] || c.employment_kind)} · ${esc(c.job_title || 'bez pozice')}</span>`).join(' ') : '<span class="required-note">Chybí pracovní vztah</span>'
-  const choices = choicesForTax(tax)
-  const taxStatus = taxCardStatus(tax, choices)
-  const taxVersion = tax && (tax.status !== 'draft' || !choices) ? ` · v${tax.version_no}` : ''
-  const taxHtml = tax
-    ? `<span class="badge ${taxStatus.done ? 'signed' : 'waiting'}">${esc(taxStatus.label)}${taxVersion}</span>`
-    : `<span class="required-note">${esc(taxStatus.label)}</span>`
-  return `<tr class="row-${status}"><td><span class="row-number">${index + 1}</span></td><td><span class="status-dot ${status}">${status === 'ready' ? '✓' : status === 'warning' ? '!' : '×'}</span></td><td><button class="employee-open" data-open-card="${employee.id}">${esc(fullName(employee))}<small>${employee.active !== true ? 'Neaktivní · ' : ''}${esc(employee.email || employee.phone || 'bez kontaktu')}</small></button></td><td class="overview-cell"><strong>${esc(profile.personal_number || 'chybí')}</strong></td><td class="overview-cell">${contractsHtml}</td><td class="overview-cell"><strong>${primary ? dateLabel(primary.valid_from) : '—'}</strong><small>${primary?.valid_to ? `do ${dateLabel(primary.valid_to)}` : 'bez konce'}</small></td><td class="overview-cell"><strong>${primary ? money(primary.base_amount) : '—'}</strong><small>${primary ? payLabel[primary.pay_type] : ''}</small></td><td class="overview-cell"><strong>${esc(profile.health_insurer_code || 'chybí')}</strong><small>${profile.health_insurance_minimum_exemption ? 'výjimka z minima' : ''}</small></td><td>${taxHtml}</td><td class="overview-cell"><strong>${documents.length}</strong><small>${documents.filter((d) => d.lifecycle_state === 'signed').length} podepsaných</small></td><td><button class="btn small" data-open-card="${employee.id}" type="button">Otevřít kartu</button></td></tr>`
+  const identifier = [profile.personal_number && `Os. č. ${profile.personal_number}`, employee.active !== true && 'Neaktivní']
+    .filter(Boolean).join(' · ')
+  const shownContracts = contracts.filter(contract => contract.status !== 'ended')
+  const contractList = (shownContracts.length ? shownContracts : contracts).map(contract =>
+    `<li><span>${esc(kindLabel[contract.employment_kind] || contract.employment_kind)}</span>${esc(contract.job_title || 'Pozice neuvedena')}</li>`)
+  const statusLabel = { attention: 'K řešení', waiting: 'Čeká se', ready: 'Bez otevřených kroků' }
+  const items = tasks.map(task => {
+    const label = esc(task.label)
+    const action = task.href ? `<a href="${esc(task.href)}">${label}</a>` :
+      `<button type="button" data-open-card="${id}" data-card-tab="${task.tab}">${label}</button>`
+    return `<li>${action}${task.note ? `<small>${esc(task.note)}</small>` : ''}</li>`
+  })
+  return `<tr>
+    <td class="overview-person"><button type="button" data-open-card="${id}">${name}</button>${identifier ? `<small>${esc(identifier)}</small>` : ''}</td>
+    <td class="overview-relations">${contractList.length ? `<ul>${contractList.join('')}</ul>` : '<span class="overview-muted">—</span>'}</td>
+    <td class="overview-steps"><strong class="overview-status ${status}">${statusLabel[status]}</strong>
+      ${items.length ? `<ul>${items.slice(0, 2).join('')}</ul>` : ''}
+      ${items.length > 2 ? `<details><summary>Další kroky (${items.length - 2})</summary><ul>${items.slice(2).join('')}</ul></details>` : ''}</td>
+    <td class="overview-open"><button type="button" class="btn small" data-open-card="${id}" aria-label="Otevřít kartu: ${name}">Otevřít</button></td>
+  </tr>`
 }
 
 function activateTab(name) {
@@ -900,7 +967,19 @@ function renderCompliance() {
 }
 
 el.year.value = String(new Date().getFullYear() + (new Date().getMonth() === 11 ? 1 : 0))
-el.refresh.addEventListener('click', load); el.search.addEventListener('input', renderOverview); el.filter.addEventListener('change', renderOverview); el.activity.addEventListener('change', renderOverview); el.year.addEventListener('change', load)
+el.refresh.addEventListener('click', load); el.search.addEventListener('input', renderOverview); el.activity.addEventListener('change', renderOverview); el.year.addEventListener('change', load)
+const cardFilterButtons = document.querySelectorAll('[data-card-filter]')
+for (const button of cardFilterButtons) {
+  button.addEventListener('click', () => {
+    cardFilter = button.dataset.cardFilter
+    for (const filter of cardFilterButtons) filter.setAttribute('aria-pressed', String(filter === button))
+    renderOverview()
+  })
+}
+el.body.addEventListener('click', event => {
+  const action = event.target.closest('[data-open-card]')
+  if (action) openProfile(action.dataset.openCard, action.dataset.cardTab || 'person')
+})
 el.closeProfile.addEventListener('click', () => el.profileDialog.close()); el.saveProfile.addEventListener('click', saveProfileForm); document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => activateTab(b.dataset.tab)))
 el.contractForm.elements.employment_kind.addEventListener('change', updateContractDraftFields)
 el.contractForm.elements.signed_on.addEventListener('change', updateContractDraftFields)

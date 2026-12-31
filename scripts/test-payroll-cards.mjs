@@ -60,7 +60,9 @@ for (const field of ['birth_date', 'national_id', 'tax_residency_code', 'health_
   assert.match(html, new RegExp(`name="${field}"`))
 }
 assert.doesNotMatch(html, /data-contract=/)
-assert.match(html, /Přehled je pouze pro čtení/)
+assert.match(html, /data-card-filter="attention"/)
+assert.match(html, /data-card-filter="waiting"/)
+assert.doesNotMatch(html.split('id="profileDialog"')[0], /<(?:input|select)\b[^>]*\bname="(?:base_amount|national_id|valid_from)"/)
 assert.match(html, /Připravit Prohlášení 25 5457/)
 assert.match(html, /Vytvořit dokument/)
 
