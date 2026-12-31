@@ -41,6 +41,7 @@ function inspectRegistration(input, saved, today) {
   const company = oneElement(row, 'comp', namespace)
   const job = oneElement(row, 'job', namespace)
   const person = oneElement(row, 'client', namespace)
+  if (starts && oneElement(row, 'pens', namespace).getAttribute('reducedAge') !== 'N') throw invalidXml()
   const personMatches = starts
     ? /^\d{9,10}$/.test(cleanId(profile?.national_id)) && person.getAttribute('bno') === cleanId(profile.national_id)
     : /^\d{10}$/.test(profile?.cssz_oic || '') && person.getAttribute('ikmpsv') === profile.cssz_oic &&

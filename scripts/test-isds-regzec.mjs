@@ -58,6 +58,7 @@ assert.equal((await call(dry, 'regzec-preview', { ...input, action:'end', xml:en
 await assert.rejects(call(dry, 'regzec-send', { ...input, confirmed:true }), { status:403 })
 await assert.rejects(call(dry, 'regzec-preview', { ...input, xml:filing.xml.replace('7721234567','7721111111') }), { status:400 })
 await assert.rejects(call(dry, 'regzec-preview', { ...input, xml:filing.xml.replace('8501211234','8501211235') }), { status:400 })
+await assert.rejects(call(dry, 'regzec-preview', { ...input, xml:filing.xml.replace(' reducedAge="N"','') }), { status:400 })
 assert.equal(records.size, 0)
 
 let transmissions = 0

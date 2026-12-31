@@ -154,7 +154,7 @@ export function registrationXml({ action, employee, contract, profile, input, to
       workmode: input.workmode, cont: input.continuous, contractplace: input.workplace, cit: input.municipality, municode: input.municipalityCode }, [
       element('prof', { clas: occupationCode }),
       element('position', { name: contract.job_title, lead: input.lead }),
-    ]), element('pens', { early: 'N' }), element('insh', { cnr: profile.health_insurer_code }))
+    ]), element('pens', { early: 'N', reducedAge: 'N' }), element('insh', { cnr: profile.health_insurer_code }))
     if (input.education) children.push(element('fact', { highedu: input.education }))
     children.push(element('forinreg', { juris: 'N' }))
   } else {

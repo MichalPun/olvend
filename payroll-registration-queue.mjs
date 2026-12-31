@@ -24,6 +24,12 @@ export function endConfirmationLabel(confirmation) {
 }
 
 function submissionTask(submission) {
+  if (submission?.state === 'cssz_rejected') return {
+    state: 'attention', canRetry: true, note: 'ČSSZ podání zamítla. Zkontrolujte opravené podklady a podejte znovu.',
+  }
+  if (submission?.state === 'cssz_accepted') return {
+    state: 'waiting', note: 'ČSSZ podání přijala. Záznam čeká na doplnění výsledku do mzdové karty.',
+  }
   if (submission?.state === 'sent') return {
     state: 'waiting', note: `Podáno do ISDS · ${submission.message_id}. Čeká na výsledek ČSSZ.`,
   }
@@ -67,7 +73,7 @@ export function csszTasksForMonth(month, contracts, drafts = [], { employees = [
       if (!confirmation) {
         const submission = submissionTask(submissions.get(contract.id + ':end'))
         tasks.push({ contract, date: end, action: 'end', label: submission?.state === 'waiting' ? 'Odhláška' : endLabel,
-          state: 'attention', saved: Boolean(draft) && !submission,
+          state: 'attention', saved: Boolean(draft) && (!submission || submission.canRetry === true),
           note: contract.jmhz_employment_id ? 'Ověřte, zda už je skončení evidováno u ČSSZ.' : 'Ověřte, zda už je odhlášeno. Pro nové podání je potřeba ID zaměstnání.',
           ...submission })
       }
@@ -83,7 +89,7 @@ export function csszTasksForMonth(month, contracts, drafts = [], { employees = [
     const note = contract.record_state !== 'locked' ? 'Úvazek čeká na uzamčení na mzdové kartě.'
       : newStart ? 'Doplňte a ověřte podklady k přihlášce.' : 'U tohoto vztahu chybí ID zaměstnání nebo doložený začátek.'
     const submission = submissionTask(submissions.get(contract.id + ':start'))
-    tasks.push({ contract, date: start, action: 'start', label, note, state: 'attention', saved: savedStart && !submission, ...submission })
+    tasks.push({ contract, date: start, action: 'start', label, note, state: 'attention', saved: savedStart && (!submission || submission.canRetry === true), ...submission })
   }
   return tasks.sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.action.localeCompare(b.action))
 }
