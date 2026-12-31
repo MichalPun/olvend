@@ -87,6 +87,7 @@
     .money-export-controls input,
     .money-export-controls select { min-height:30px; padding:6px 8px; font-size:12px; }
     .money-export-controls .btn { min-height:30px; padding:6px 9px; font-size:12px; }
+    .money-export-actions { display:flex; flex-wrap:wrap; gap:6px; }
     .money-export-hint { grid-column:1 / -1; color:var(--soft); font-size:11px; line-height:1.2; }
     .modal-backdrop { position:fixed; inset:0; background:rgba(0,0,0,0.72); display:none; align-items:center; justify-content:center; padding:20px; z-index:1200; overflow:auto; }
     .modal-backdrop.show { display:flex; }
@@ -238,7 +239,10 @@
               </select>
               <input id="moneyExportFrom" type="date" aria-label="Money S3 od" />
               <input id="moneyExportTo" type="date" aria-label="Money S3 do" />
-              <button class="btn secondary" id="exportMoneyPeriodBtn" type="button">Export Money S3</button>
+              <div class="money-export-actions">
+                <button class="btn secondary" id="exportMoneyPeriodBtn" type="button">Export faktur</button>
+                <button class="btn secondary" id="exportMoneyReceiptsBtn" type="button">Export účtenek</button>
+              </div>
               <div class="money-export-hint" id="moneyExportHint">Money export se vybírá podle DUZP. Kontrola podle vystavení je ve filtru tabulky.</div>
             </div>
             <div class="table-wrap">
@@ -644,6 +648,7 @@
     const moneyExportFrom = document.getElementById('moneyExportFrom')
     const moneyExportTo = document.getElementById('moneyExportTo')
     const moneyExportHint = document.getElementById('moneyExportHint')
+    const exportMoneyReceiptsBtn = document.getElementById('exportMoneyReceiptsBtn')
     const exportMoneyPeriodBtn = document.getElementById('exportMoneyPeriodBtn')
     const openPartnerBillingBtn = document.getElementById('openPartnerBillingBtn')
     const openInvoiceBtn = document.getElementById('openInvoiceBtn')
@@ -969,10 +974,6 @@
       const currency = meta.currency || 'CZK'
       const rate = currency === 'CZK' ? 1 : Number(meta.exchangeRate || 0)
       return { currency, rate, isForeign: currency !== 'CZK' }
-    }
-    function moneyS3CurrencyXml(row) {
-      const { currency, rate, isForeign } = moneyS3CurrencyInfo(row)
-      return `<Typ>${moneyS3Escape(currency)}</Typ>${isForeign ? `<Kurz>${moneyS3Number(rate)}</Kurz><Mnozstvi>1</Mnozstvi>` : ''}<ValutyProp>${isForeign ? '1' : '0'}</ValutyProp>`
     }
     function moneyS3MissingExchangeRows(rows = []) {
       return rows.filter((row) => {
@@ -4736,34 +4737,121 @@
       setStatus(`Doklad ${documentNumber(row)} byl odeslán na ${to}.`, 'success')
       await loadPage()
     }
+    function moneyS3VatXml(summary, multiplier = 1) {
+      return `<SouhrnDPH><Zaklad0>${moneyS3Number(summary.base0 * multiplier)}</Zaklad0>
+        <Zaklad5>${moneyS3Number(summary.baseReduced * multiplier)}</Zaklad5>
+        <Zaklad22>${moneyS3Number(summary.baseStandard * multiplier)}</Zaklad22>
+        <DPH5>${moneyS3Number(summary.vatReduced * multiplier)}</DPH5>
+        <DPH22>${moneyS3Number(summary.vatStandard * multiplier)}</DPH22></SouhrnDPH>`
+    }
+    function moneyS3CurrencyXml({ currency, rate, isForeign }, vatSummary, total, multiplier = 1) {
+      if (!isForeign) return ''
+      return `<Valuty><Mena><Kod>${moneyS3Escape(currency)}</Kod><Mnozstvi>1</Mnozstvi><Kurs>${rate.toFixed(4)}</Kurs></Mena>
+        ${moneyS3VatXml(vatSummary, multiplier)}<Celkem>${moneyS3Number(total)}</Celkem></Valuty>`
+    }
+    function moneyS3IsReceipt(row) {
+      return row.document_type === 'cash_receipt'
+    }
+    function moneyS3AccountingDate(row) {
+      const issuedDate = String(row.issued_at || '').slice(0, 10)
+      return row.document_type === 'advance_invoice' ? issuedDate : extractMeta(row).taxableSupplyDate || issuedDate
+    }
     function moneyS3InvoiceXml(row) {
       const meta = extractMeta(row)
       const customer = documentCustomer(row)
       const amounts = rowAmounts(row)
       const vatMode = currentVatMode(row)
       const date = String(row.issued_at || '').slice(0, 10)
-      const due = meta.dueDate || ''
-      const taxableDate = meta.taxableSupplyDate || date
-      const accountingDate = taxableDate
-      const vatSummary = moneyS3VatSummary(amounts.vatRows || [], amounts.rounding, vatMode)
+      const accountingDate = moneyS3AccountingDate(row)
+      const isAdvance = row.document_type === 'advance_invoice'
+      const isCredit = row.document_type === 'credit_note'
+      const multiplier = isCredit && amounts.total > 0 ? -1 : 1
+      const total = amounts.total * multiplier
+      const payable = row.status === 'paid' ? 0 : (isCredit ? Math.abs(total) : total)
+      const vatSummary = moneyS3VatSummary(amounts.vatRows, amounts.rounding, vatMode)
+      const currencyInfo = moneyS3CurrencyInfo(row)
+      const { rate, isForeign } = currencyInfo
+      const number = moneyS3DocumentNumber(row)
       const series = moneyS3Series(row)
       // Money's optional registry code is limited to five characters.
       const seriesXml = series.length <= 5 ? `<Rada>${moneyS3Escape(series)}</Rada>` : ''
       const serial = moneyS3SeriesNumber(row)
       const serialXml = serial ? `<CisRada>${moneyS3Escape(serial)}</CisRada>` : ''
-      const dueXml = due ? `<Splatno>${moneyS3Escape(due)}</Splatno>` : ''
+      const dueXml = meta.dueDate ? `<Splatno>${moneyS3Escape(meta.dueDate)}</Splatno>` : ''
+      const creditReason = isCredit ? cleanNote(row.note) : ''
       const noteParts = [
         meta.customerOrderNumber ? `Objednavka ${meta.customerOrderNumber}` : '',
         vatMode !== 'domestic' ? vatModeMeta(vatMode).invoiceText : ''
       ].filter(Boolean)
-      return `<FaktVyd><Doklad>${moneyS3Escape(moneyS3DocumentNumber(row))}</Doklad><GUID>${moneyS3Guid(moneyS3DocumentNumber(row))}</GUID>${seriesXml}${serialXml}<Popis>${moneyS3Escape(noteParts.join(' | ') || documentTypeMeta(row.document_type).label)}</Popis><Vystaveno>${moneyS3Escape(date)}</Vystaveno><DatUcPr>${moneyS3Escape(accountingDate)}</DatUcPr><PlnenoDPH>${moneyS3Escape(taxableDate)}</PlnenoDPH>${dueXml}<DatSkPoh>${moneyS3Escape(date)}</DatSkPoh><KodDPH>19Ř01,02</KodDPH><ZjednD>0</ZjednD><VarSymbol>${moneyS3Escape(meta.variableSymbol || variableSymbolFromSeries(moneyS3DocumentNumber(row)))}</VarSymbol><Ucet>BÚRB</Ucet><Druh>N</Druh><Dobropis>0</Dobropis><Uhrada>převodem</Uhrada><PredKontac>FV001</PredKontac><ZpVypDPH>1</ZpVypDPH><SazbaDPH1>12</SazbaDPH1><SazbaDPH2>21</SazbaDPH2><Proplatit>${moneyS3Number(row.status === 'paid' ? 0 : amounts.total)}</Proplatit><Vyuctovano>0</Vyuctovano><SouhrnDPH><Zaklad0>${moneyS3Number(vatSummary.base0)}</Zaklad0><Zaklad5>${moneyS3Number(vatSummary.baseReduced)}</Zaklad5><Zaklad22>${moneyS3Number(vatSummary.baseStandard)}</Zaklad22><DPH5>${moneyS3Number(vatSummary.vatReduced)}</DPH5><DPH22>${moneyS3Number(vatSummary.vatStandard)}</DPH22></SouhrnDPH><Celkem>${moneyS3Number(amounts.total)}</Celkem>${moneyS3CurrencyXml(row)}<Vystavil>Michal Punčochář</Vystavil><PriUhrZbyv>0</PriUhrZbyv><SumZaloha>0</SumZaloha><SumZalohaC>0</SumZalohaC><DodOdb>${moneyS3CustomerXml(customer, row)}</DodOdb><KonecPrij>${moneyS3CustomerXml(customer, row)}</KonecPrij><DopravTuz>0</DopravTuz><DopravZahr>0</DopravZahr><Sleva>0</Sleva><MojeFirma>${moneyS3CompanyXml()}</MojeFirma></FaktVyd>`
+      const description = noteParts.join(' | ') || documentTypeMeta(row.document_type).label
+      const accountingXml = isAdvance
+        ? '<ZpusobUctovani>1</ZpusobUctovani>'
+        : `<PlnenoDPH>${moneyS3Escape(accountingDate)}</PlnenoDPH><DatSkPoh>${moneyS3Escape(date)}</DatSkPoh><KodDPH>19Ř01,02</KodDPH><PredKontac>FV001</PredKontac>`
+      return `<FaktVyd>
+        <Doklad>${moneyS3Escape(number)}</Doklad><GUID>${moneyS3Guid(number)}</GUID>${seriesXml}${serialXml}
+        <Popis>${moneyS3Escape(description.slice(0, 50))}</Popis>
+        ${creditReason ? `<Poznamka>${moneyS3Escape(creditReason)}</Poznamka>` : ''}
+        <Vystaveno>${moneyS3Escape(date)}</Vystaveno><DatUcPr>${moneyS3Escape(accountingDate)}</DatUcPr>${dueXml}${accountingXml}
+        <ZjednD>0</ZjednD><VarSymbol>${moneyS3Escape(meta.variableSymbol || variableSymbolFromSeries(number))}</VarSymbol>
+        <Ucet>BÚRB</Ucet><Druh>${isAdvance ? 'L' : 'N'}</Druh><Dobropis>${isCredit ? '1' : '0'}</Dobropis><Uhrada>převodem</Uhrada>
+        <ZpVypDPH>1</ZpVypDPH><SazbaDPH1>12</SazbaDPH1><SazbaDPH2>21</SazbaDPH2>
+        <Proplatit>${moneyS3Number(payable * rate)}</Proplatit><Vyuctovano>0</Vyuctovano>
+        ${moneyS3VatXml(vatSummary, multiplier * rate)}<Celkem>${moneyS3Number(total * rate)}</Celkem>
+        ${moneyS3CurrencyXml(currencyInfo, vatSummary, total, multiplier)}
+        ${isForeign ? `<ValutyProp>${moneyS3Number(payable)}</ValutyProp>` : ''}
+        <Vystavil>Michal Punčochář</Vystavil><PriUhrZbyv>0</PriUhrZbyv><SumZaloha>0</SumZaloha><SumZalohaC>0</SumZalohaC>
+        <DodOdb>${moneyS3CustomerXml(customer, row)}</DodOdb><KonecPrij>${moneyS3CustomerXml(customer, row)}</KonecPrij>
+        <DopravTuz>0</DopravTuz><DopravZahr>0</DopravZahr><Sleva>0</Sleva><MojeFirma>${moneyS3CompanyXml()}</MojeFirma>
+      </FaktVyd>`
+    }
+    function moneyS3ReceiptXml(row) {
+      const meta = extractMeta(row)
+      const vatMode = currentVatMode(row)
+      const amounts = rowAmounts(row)
+      const vatRows = amounts.vatRows.map((item) => ({ ...item, rate: taxVatRate(item.rate, vatMode) }))
+      const vatSummary = moneyS3VatSummary(vatRows, amounts.rounding, vatMode)
+      const currencyInfo = moneyS3CurrencyInfo(row)
+      const { rate, isForeign } = currencyInfo
+      const issuedDate = String(row.issued_at || '').slice(0, 10)
+      const accountingDate = moneyS3AccountingDate(row)
+      const number = moneyS3DocumentNumber(row)
+      const series = moneyS3Series(row)
+      const seriesXml = series.length <= 5 ? `<DRada>${moneyS3Escape(series)}</DRada>` : ''
+      const foreignXml = moneyS3CurrencyXml(currencyInfo, vatSummary, amounts.total)
+      const itemsXml = invoiceItems(row).map((item) => `<Polozka>
+        <Nazev>${moneyS3Escape(String(item.productName || 'Položka').slice(0, 50))}</Nazev>
+        <PocetMJ>${Number(item.quantity || 0).toFixed(3)}</PocetMJ>
+        <Cena>${(item.unitPrice * rate).toFixed(4)}</Cena>
+        ${isForeign ? `<Valuty>${item.unitPrice.toFixed(4)}</Valuty>` : ''}
+        <DPH>${moneyS3Number(taxVatRate(item.vatRate, vatMode))}</DPH><CenaTyp>0</CenaTyp>
+      </Polozka>`).join('')
+      return `<Prodejka>
+        <CisloDokla>${moneyS3Escape(number)}</CisloDokla><Datum>${moneyS3Escape(accountingDate)}</Datum>
+        ${moneyS3VatXml(vatSummary, rate)}<Celkem>${moneyS3Number(amounts.total * rate)}</Celkem>${seriesXml}
+        <Nadpis>Účtenka</Nadpis><DatSkPoh>${moneyS3Escape(issuedDate)}</DatSkPoh>
+        <ZpVypDPH>1</ZpVypDPH><SazbaDPH1>12</SazbaDPH1><SazbaDPH2>21</SazbaDPH2>
+        <VarSymbol>${moneyS3Escape(meta.variableSymbol || variableSymbolFromSeries(number))}</VarSymbol>
+        <DodOdb>${moneyS3CustomerXml(documentCustomer(row), row)}</DodOdb>
+        ${foreignXml}${itemsXml}<MojeFirma>${moneyS3CompanyXml()}</MojeFirma>
+      </Prodejka>`
     }
     function moneyS3Xml(row) {
       return moneyS3BatchXml([row])
     }
     function moneyS3BatchXml(rows) {
+      const receipts = rows.length > 0 && moneyS3IsReceipt(rows[0])
+      if (rows.some((row) => moneyS3IsReceipt(row) !== receipts)) {
+        throw new Error('Faktury a účtenky mají v Money S3 samostatné XML přenosy.')
+      }
       const today = todayIso()
-      return sanitizeXmlText(`\ufeff<?xml version="1.0" encoding="UTF-8"?>\r\n<MoneyData ICAgendy="04579968" KodAgendy="" HospRokOd="${today.slice(0, 4)}-01-01" HospRokDo="${today.slice(0, 4)}-12-31" description="faktury vydané" ExpZkratka="_FV" ExpDate="${today}" JazykVerze="CZ" VyberZaznamu="0"><SeznamFaktVyd>${rows.map(moneyS3InvoiceXml).join('')}</SeznamFaktVyd><SeznamFaktVyd_DPP/></MoneyData>`)
+      const years = new Set(rows.map((row) => moneyS3AccountingDate(row).slice(0, 4)).filter(Boolean))
+      const year = years.size === 1 ? years.values().next().value : today.slice(0, 4)
+      const body = receipts
+        ? `<SeznamProdejka>${rows.map(moneyS3ReceiptXml).join('')}</SeznamProdejka>`
+        : `<SeznamFaktVyd>${rows.map(moneyS3InvoiceXml).join('')}</SeznamFaktVyd><SeznamFaktVyd_DPP/>`
+      const definition = receipts ? '_S' : '_FV'
+      const description = receipts ? 'prodejky' : 'faktury vydané'
+      return sanitizeXmlText(`\ufeff<?xml version="1.0" encoding="UTF-8"?>\r\n<MoneyData ICAgendy="04579968" KodAgendy="" HospRokOd="${year}-01-01" HospRokDo="${year}-12-31" description="${description}" ExpZkratka="${definition}" ExpDate="${today}" JazykVerze="CZ" VyberZaznamu="0">${body}</MoneyData>`)
     }
     async function markMoneyS3Exported(rows) {
       const ids = rows.map((row) => Number(row.id)).filter(Boolean)
@@ -4788,8 +4876,9 @@
         return
       }
       try {
+        const xml = moneyS3Xml(row)
         await markMoneyS3Exported([row])
-        downloadTextFile(`${documentNumber(row)}-money-s3.xml`, moneyS3Xml(row))
+        downloadTextFile(`${documentNumber(row)}-money-s3.xml`, xml)
         renderRows()
         setStatus(`Export Money S3 pro ${documentNumber(row)} byl připraven a označen jako exportovaný.`, 'success')
       } catch (error) {
@@ -4818,6 +4907,7 @@
       const to = moneyExportTo?.value || ''
       const rows = from && to && from <= to ? moneyPeriodRows(from, to) : []
       const total = sumRowsInCzk(rows)
+      const receipts = rows.filter(moneyS3IsReceipt).length
       const scopeLabel = moneyExportScope?.value === 'exported'
         ? 'jen exportované'
         : moneyExportScope?.value === 'all'
@@ -4829,7 +4919,7 @@
           ? 'DUZP tento měsíc'
           : 'Vlastní období'
       moneyExportHint.textContent = from && to
-        ? `${label}: ${from} až ${to} podle DUZP · ${scopeLabel} · ${rows.length} dokladů · ${total.missingRate ? 'chybí kurz' : formatMoney(total.amount, 'CZK')}`
+        ? `${label}: ${from} až ${to} podle DUZP · ${scopeLabel} · ${rows.length - receipts} faktur a dobropisů · ${receipts} účtenek · ${total.missingRate ? 'chybí kurz' : formatMoney(total.amount, 'CZK')}`
         : 'Export se vybírá podle DUZP.'
     }
     function ensureMoneyExportPeriod() {
@@ -4841,21 +4931,16 @@
         .filter((row) => String(row.status || '') !== 'cancelled')
         .filter((row) => scope === 'all' || (scope === 'exported' ? Boolean(row.money_s3_exported_at) : !row.money_s3_exported_at))
         .filter((row) => {
-          const meta = extractMeta(row)
-          const accountingDate = meta.taxableSupplyDate || String(row.issued_at || '').slice(0, 10)
+          const accountingDate = moneyS3AccountingDate(row)
           return accountingDate && accountingDate >= from && accountingDate <= to
         })
         .sort((a, b) => {
-          const metaA = extractMeta(a)
-          const metaB = extractMeta(b)
-          const dateA = metaA.taxableSupplyDate || String(a.issued_at || '').slice(0, 10)
-          const dateB = metaB.taxableSupplyDate || String(b.issued_at || '').slice(0, 10)
-          const dateSort = dateA.localeCompare(dateB)
+          const dateSort = moneyS3AccountingDate(a).localeCompare(moneyS3AccountingDate(b))
           if (dateSort) return dateSort
           return documentNumber(a).localeCompare(documentNumber(b), 'cs')
         })
     }
-    async function exportMoneyS3Period() {
+    async function exportMoneyS3Period(receipts) {
       ensureMoneyExportPeriod()
       const from = moneyExportFrom?.value || ''
       const to = moneyExportTo?.value || ''
@@ -4867,9 +4952,10 @@
         setStatus('Datum od nesmí být později než datum do.', 'error')
         return
       }
-      const rows = moneyPeriodRows(from, to)
+      const rows = moneyPeriodRows(from, to).filter((row) => moneyS3IsReceipt(row) === receipts)
       if (!rows.length) {
-        setStatus(`V období ${from} až ${to} není žádný aktivní vydaný doklad pro Money S3.`, 'error')
+        const label = receipts ? 'účtenky' : 'faktury ani dobropisy'
+        setStatus(`V období ${from} až ${to} nejsou k exportu žádné ${label}.`, 'error')
         return
       }
       const missingExchange = moneyS3MissingExchangeRows(rows)
@@ -4878,9 +4964,11 @@
         return
       }
       try {
+        const xml = moneyS3BatchXml(rows)
         await markMoneyS3Exported(rows)
         const scopeSuffix = moneyExportScope?.value === 'all' ? 'vsechny' : moneyExportScope?.value === 'exported' ? 'exportovane' : 'neexportovane'
-        downloadTextFile(`money-s3-vystavene-faktury-${from}_${to}-${scopeSuffix}.xml`, moneyS3BatchXml(rows))
+        const kind = receipts ? 'prodejky' : 'vystavene-faktury'
+        downloadTextFile(`money-s3-${kind}-${from}_${to}-${scopeSuffix}.xml`, xml)
         renderRows()
         setStatus(`Hromadný export Money S3 za období ${from} až ${to} obsahuje ${rows.length} dokladů a byl zaznamenán.`, 'success')
       } catch (error) {
@@ -5072,7 +5160,8 @@
       if (moneyExportPreset) moneyExportPreset.value = 'custom'
       updateMoneyExportHint()
     }))
-    exportMoneyPeriodBtn.addEventListener('click', exportMoneyS3Period)
+    exportMoneyPeriodBtn.addEventListener('click', () => exportMoneyS3Period(false))
+    exportMoneyReceiptsBtn.addEventListener('click', () => exportMoneyS3Period(true))
     openPartnerBillingBtn.addEventListener('click', openPartnerBillingModal)
     closePartnerBillingBtn.addEventListener('click', closePartnerBillingModal)
     cancelPartnerBillingBtn.addEventListener('click', closePartnerBillingModal)
