@@ -94,8 +94,9 @@ export function createInboxClient(settings, exchange = fetch) {
       }
     },
     async findRecipient(id) {
+      // ISDSSearch3 numbers the first page 0, even for an exact ID lookup.
       const result = await request('/DS/df', 'ISDSSearch3',
-        `<searchText>${id}</searchText><searchType>DBID</searchType><searchScope>ALL</searchScope><page>1</page><pageSize>10</pageSize><highlighting>false</highlighting>`,
+        `<searchText>${id}</searchText><searchType>DBID</searchType><searchScope>ALL</searchScope><page>0</page><pageSize>10</pageSize><highlighting>false</highlighting>`,
         1024 * 1024)
       const candidates = Array.from(child(result, 'dbResults')?.children || [])
         .filter(row => row.namespaceURI === namespace && row.localName === 'dbResult' && value(row, 'dbID') === id)
