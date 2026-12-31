@@ -33,6 +33,7 @@ const client = createInboxClient(settings, async (url, options) => {
   if (body.includes('<ISDSSearch3 ')) {
     assert.equal(url.pathname, '/DS/df')
     assert.match(body, /<searchText>office1<\/searchText><searchType>DBID/)
+    assert.match(body, /<page>0<\/page>/)
     return soap('ISDSSearch3', `<v:dbResults><v:dbResult><v:dbID>office1</v:dbID><v:dbName>Fiktivní úřad</v:dbName><v:dbSendOptions>${recipientOptions}</v:dbSendOptions></v:dbResult></v:dbResults>`)
   }
   if (body.includes('<CreateMessage ')) {
