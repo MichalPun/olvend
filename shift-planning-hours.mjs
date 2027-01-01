@@ -129,6 +129,41 @@ export function shiftContractsOn(contracts, employeeId, iso) {
   return [...byRelation.values()].filter(row => !row.valid_to || row.valid_to >= iso)
 }
 
+export function shiftPlanHppBalances(employee, relationships, versions, assignments) {
+  const hppContracts = relationships.filter(contract => contract.employment_kind === 'hpp')
+  if (!hppContracts.length) return []
+
+  const relationId = contract => contract.version_group_id || contract.id
+  const relationsByVersion = new Map(versions.map(contract => [contract.id, relationId(contract)]))
+  const days = assignments.map(entry => {
+    const eligible = shiftContractsOn(versions, employee.id, entry.day.iso)
+    const assignment = entry.assignment
+    const assignedRelation = assignment?.contract_id
+      ? relationsByVersion.get(assignment.contract_id)
+      : eligible.length === 1 ? relationId(eligible[0]) : null
+    const activeHpp = eligible.filter(contract => contract.employment_kind === 'hpp')
+    return { entry, assignment, assignedRelation, activeHpp }
+  })
+
+  return hppContracts.map(contract => {
+    const scope = shiftPlanScope(employee, [contract])
+    const relation = relationId(contract)
+    let vacationNeedsContract = false
+    const contractDays = days.map(({ entry, assignment, assignedRelation, activeHpp }) => {
+      const explicitVacation = assignment?.shift_type === 'vacation' && assignment.status !== 'cancelled'
+      const onlyHpp = activeHpp.length === 1 && relationId(activeHpp[0]) === relation
+      const ambiguousVacation = activeHpp.length > 1 && (entry.vacations.length || explicitVacation)
+        && !entry.day.isHoliday && !entry.day.isWeekend && onShiftPlanDate(scope, entry.day.iso)
+      vacationNeedsContract ||= Boolean(ambiguousVacation)
+
+      const workForContract = assignedRelation === relation && !leaveTypes.has(assignment?.shift_type)
+      const leaveForContract = assignment?.shift_type === 'holiday' || (explicitVacation && onlyHpp)
+      return { ...entry, assignment: workForContract || leaveForContract ? assignment : null, vacations: onlyHpp ? entry.vacations : [] }
+    })
+    return { contract, scope, vacationNeedsContract, ...shiftPlanBalance(scope, contractDays) }
+  })
+}
+
 export function assignableShiftContract(contracts, { employeeId, iso, shiftType, requestedId, preserveId }) {
   if (leaveTypes.has(shiftType)) return null
   const options = shiftContractsOn(contracts, employeeId, iso)
