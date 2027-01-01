@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { approvedVacationOn, assignableShiftContract, czechHolidays, shiftPlanBalance, shiftPlanHppBalances, shiftPlanScope } from '../shift-planning-hours.mjs'
+import { approvedVacationOn, assignableShiftContract, czechHolidays, effectiveShiftContractVersions, shiftPlanBalance, shiftPlanHppBalances, shiftPlanScope } from '../shift-planning-hours.mjs'
+
+import { contractsForPayrollMonth } from '../payroll-2027.mjs'
 
 const regularHpp = {
   employment_kind: 'hpp', work_pattern: 'regular', schedule_days_per_week: 5,
@@ -171,4 +173,20 @@ test('dvě HPP vedou vlastní fond a stejnou dovolenou si nepřipíšou oba', ()
   assert.deepEqual(balances.map(balance => balance.targetMinutes / 60), [168, 42])
   assert.deepEqual(balances.map(balance => balance.plannedMinutes / 60), [8, 8])
   assert(balances.every(balance => balance.vacationNeedsContract && balance.vacationMinutes === 0))
+})
+
+test('přehled a výběr směny vynechají stažený dodatek, původní historie je dál platná', () => {
+  const old = {
+    employee_id: 'a', id: 'old', version_group_id: 'group', version_no: 1,
+    employment_kind: 'dpp', valid_from: '2025-09-01', record_state: 'superseded', current_version: false,
+  }
+  const current = {
+    ...old, id: 'current', version_no: 2, valid_from: '2026-01-01', record_state: 'locked', current_version: true,
+  }
+  const withdrawn = { ...old, id: 'withdrawn', version_no: 3, valid_from: '2027-01-01' }
+  const versions = [old, current, withdrawn]
+  assert.deepEqual(contractsForPayrollMonth(effectiveShiftContractVersions(versions), '2027-01').map(row => row.id), ['current'])
+  assert.deepEqual(contractsForPayrollMonth(effectiveShiftContractVersions(versions), '2025-12').map(row => row.id), ['old'])
+  assert.equal(assignableShiftContract(versions, { employeeId: 'a', iso: '2027-01-04', shiftType: 'operator' }), 'current')
+  assert.equal(assignableShiftContract(versions, { employeeId: 'a', iso: '2025-12-01', shiftType: 'operator' }), 'old')
 })
