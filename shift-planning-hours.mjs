@@ -117,9 +117,19 @@ export function shiftPlanBalance(scope, assignments) {
   }
 }
 
+export function effectiveShiftContractVersions(contracts) {
+  const currentVersions = new Map(contracts.filter(row => row.current_version && row.record_state === 'locked')
+    .map(row => [row.version_group_id || row.id, Number(row.version_no)]))
+  // A withdrawn amendment can have a higher version number than the restored contract.
+  return contracts.filter(row => row.record_state !== 'superseded'
+    || !(Number(row.version_no) > (currentVersions.get(row.version_group_id || row.id) ?? Infinity)))
+}
+
 export function shiftContractsOn(contracts, employeeId, iso) {
-  const versions = contracts.filter(row => row.employee_id === employeeId && workKinds.has(row.employment_kind)
-    && ['locked', 'superseded'].includes(row.record_state) && row.valid_from && row.valid_from <= iso)
+  const employeeContracts = contracts.filter(row => row.employee_id === employeeId)
+  const versions = effectiveShiftContractVersions(employeeContracts)
+    .filter(row => workKinds.has(row.employment_kind)
+      && ['locked', 'superseded'].includes(row.record_state) && row.valid_from && row.valid_from <= iso)
     .sort((a, b) => b.valid_from.localeCompare(a.valid_from) || Number(b.version_no || 0) - Number(a.version_no || 0))
   const byRelation = new Map()
   for (const version of versions) {
