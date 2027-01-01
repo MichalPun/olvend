@@ -24,7 +24,21 @@ const normalizedDigits=value=>String(value||'').replace(/\D/g,'').replace(/^0+/,
 const accountKey=value=>{const parts=String(value||'').split('/');return `${normalizedDigits(parts[0].split('-').pop())}/${normalizedDigits(parts[1])}`}
 const bankTargets=row=>Array.isArray(row.matched_targets)?row.matched_targets:[]
 const reconciliationCandidates=row=>bankCandidates.filter(candidate=>Number(candidate.bank_transaction_id)===Number(row.id)).sort((a,b)=>Number(b.confidence)-Number(a.confidence)||Number(a.date_distance)-Number(b.date_distance))
-const targetRemaining=(row,kind)=>Math.max(0,Number(kind==='invoice'?row.operational_remaining_amount:row.bank_unconfirmed_amount||0))
+const closedLiabilityStatuses=new Set(['paid','overpaid','cancelled'])
+function liabilityRemaining(row){
+  if(closedLiabilityStatuses.has(row.payment_status))return 0
+  const remaining=row.bank_unconfirmed_amount??(Number(row.actual_remaining_amount||0)-Number(row.bank_confirmed_amount||0))
+  return Math.max(0,Number(remaining))
+}
+function liabilityAmounts(row){
+  const remaining=liabilityRemaining(row)
+  const ordered=Math.min(remaining,Math.max(0,Number(row.ordered_amount||0)))
+  const orderable=Math.min(Math.max(0,remaining-ordered),Math.max(0,Number(row.orderable_remaining_amount||0)))
+  return {remaining,ordered,orderable}
+}
+const targetRemaining=(row,kind)=>kind==='invoice'
+  ?Math.max(0,Number(row.operational_remaining_amount||0))
+  :liabilityRemaining(row)
 function candidateScore(row,kind,tx=activeBankRow){
   if(!tx)return 0
   let score=0
@@ -40,23 +54,25 @@ function candidateScore(row,kind,tx=activeBankRow){
 
 function setStatus(text,type='',meta='Money S3 + Raiffeisenbank'){$('statusText').textContent=text;$('statusMeta').textContent=meta;$('statusStrip').className=`status-strip ${type}`.trim()}
 function renderMetrics(){
-  const open=liabilities.reduce((s,r)=>s+Math.max(0,Number(r.actual_remaining_amount||0)),0)
-  const ordered=liabilities.reduce((s,r)=>s+Math.max(0,Number(r.ordered_amount||0)),0)
-  const orderable=liabilities.reduce((s,r)=>s+Math.max(0,Number(r.orderable_remaining_amount||0)),0)
-  const confirmed=liabilities.reduce((s,r)=>s+Math.max(0,Number(r.bank_confirmed_amount||0)),0)
-  $('metricOpen').textContent=money(open);$('metricOpenNote').textContent=`${integer(liabilities.filter(r=>Number(r.actual_remaining_amount)>.01).length)} otevřených závazků`
-  $('metricOrdered').textContent=money(ordered);$('metricOrderedNote').textContent=`${integer(liabilities.filter(r=>Number(r.ordered_amount)>.01).length)} dokladů čeká na banku`
-  $('metricOrderable').textContent=money(orderable);$('metricOrderableNote').textContent=`${integer(liabilities.filter(r=>Number(r.orderable_remaining_amount)>.01).length)} dokladů bez příkazu`
-  $('metricBank').textContent=money(confirmed);$('metricBankNote').textContent=`${integer(liabilities.filter(r=>Number(r.bank_confirmed_amount)>.01).length)} závazků s bankovním důkazem`
+  const amounts=liabilities.map(row=>({currency:row.currency,...liabilityAmounts(row)}))
+  $('metricOpen').textContent=currencySums(amounts.filter(row=>row.remaining>0),'remaining')
+  $('metricOpenNote').textContent=`${integer(amounts.filter(row=>row.remaining>.01).length)} otevřených závazků`
+  $('metricOrdered').textContent=currencySums(amounts.filter(row=>row.ordered>0),'ordered')
+  $('metricOrderedNote').textContent=`${integer(amounts.filter(row=>row.ordered>.01).length)} dokladů čeká na banku`
+  $('metricOrderable').textContent=currencySums(amounts.filter(row=>row.orderable>0),'orderable')
+  $('metricOrderableNote').textContent=`${integer(amounts.filter(row=>row.orderable>.01).length)} dokladů bez příkazu`
+  $('metricBank').textContent=currencySums(liabilities.filter(row=>Number(row.bank_confirmed_amount)>0),'bank_confirmed_amount')
+  $('metricBankNote').textContent=`${integer(liabilities.filter(row=>Number(row.bank_confirmed_amount)>.01).length)} závazků s bankovním důkazem`
 }
 function renderLiabilities(){
   const q=$('searchInput').value.trim().toLowerCase(),status=$('statusFilter').value,category=$('categoryFilter').value
   const rows=liabilities.filter(r=>(!q||`${r.internal_number} ${r.description} ${r.payee_name||''} ${r.bank_account||''} ${r.variable_symbol||''}`.toLowerCase().includes(q))&&(!status||r.payment_status===status)&&(!category||r.category===category))
   const sourceLabel=row=>({money_s3:'Money S3',recurring_commitment:'Pravidelný závazek',payment_instruction:'Podklad účetní',bank_transaction:'Z bankovního pohybu',card_settlement:'Karetní provize',manual:'Ruční závazek',api:'OLVEND'}[row.source_provider]||row.source_provider||'OLVEND')
-  $('liabilityBody').innerHTML=rows.length?rows.map(r=>`<tr><td><span class="cell-main">${escapeHtml(r.internal_number)}</span><span class="cell-sub">${escapeHtml(sourceLabel(r))}</span></td><td><span class="cell-main">${escapeHtml(r.payee_name||r.description)}</span><span class="cell-sub">${r.payee_name?escapeHtml(r.description):''}</span></td><td>${date(r.due_date)}</td><td>${escapeHtml(r.category)}</td><td class="money">${money(r.total_amount,r.currency)}</td><td class="money">${money(r.actual_remaining_amount,r.currency)}</td><td class="money">${money(r.ordered_amount,r.currency)}</td><td class="money">${money(r.orderable_remaining_amount,r.currency)}</td><td>${badge(paymentMap,r.payment_status)}</td><td>${badge(accountingMap,r.accounting_status)}</td></tr>`).join(''):'<tr><td colspan="10"><div class="empty">Pro zvolené filtry tu nejsou žádné závazky.</div></td></tr>'
+  const balances=rows.map(row=>({row,...liabilityAmounts(row)}))
+  $('liabilityBody').innerHTML=balances.length?balances.map(({row:r,remaining,ordered,orderable})=>`<tr><td><span class="cell-main">${escapeHtml(r.internal_number)}</span><span class="cell-sub">${escapeHtml(sourceLabel(r))}</span></td><td><span class="cell-main">${escapeHtml(r.payee_name||r.description)}</span><span class="cell-sub">${r.payee_name?escapeHtml(r.description):''}</span></td><td>${date(r.due_date)}</td><td>${escapeHtml(r.category)}</td><td class="money">${money(r.total_amount,r.currency)}</td><td class="money">${money(remaining,r.currency)}</td><td class="money">${money(ordered,r.currency)}</td><td class="money">${money(orderable,r.currency)}</td><td>${badge(paymentMap,r.payment_status)}</td><td>${badge(accountingMap,r.accounting_status)}</td></tr>`).join(''):'<tr><td colspan="10"><div class="empty">Pro zvolené filtry tu nejsou žádné závazky.</div></td></tr>'
   $('liabilityVisibleCount').textContent=integer(rows.length)
-  $('liabilityVisibleTotal').textContent=money(rows.reduce((sum,row)=>sum+Number(row.total_amount||0),0))
-  $('liabilityVisibleOpen').textContent=money(rows.reduce((sum,row)=>sum+Math.max(0,Number(row.actual_remaining_amount||0)),0))
+  $('liabilityVisibleTotal').textContent=currencySums(rows,'total_amount')
+  $('liabilityVisibleOpen').textContent=currencySums(balances.filter(item=>item.remaining>0).map(({row,remaining})=>({currency:row.currency,remaining})),'remaining')
 }
 
 function renderRecurring(){
