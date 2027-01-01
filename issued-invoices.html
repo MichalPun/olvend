@@ -766,7 +766,6 @@
     const BUSINESS_CONTACTS_TABLE = 'business_contacts'
     const PARTNER_BILLING_LOCAL_KEY = 'olvend.partnerBillingProfiles.v1'
     const JSPDF_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'
-    const QRCODE_URL = 'https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js'
     const PDF_FONT_REGULAR_URL = './assets/fonts/Aptos-Narrow.ttf'
     const PDF_FONT_BOLD_URL = './assets/fonts/Aptos-Narrow-Bold.ttf'
     const DEFAULT_SALES_SERIES = {
@@ -804,7 +803,6 @@
     let currentEmailRowId = null
     const recipeProductMarker = 'olvend_recipe_product_id'
     let jsPdfLoadPromise = null
-    let qrCodeLoadPromise = null
     let pdfFontLoadPromise = null
 
     function escapeHtml(value) {
@@ -1051,22 +1049,6 @@
       link.remove()
       URL.revokeObjectURL(url)
     }
-    function loadScriptOnce(url, testFn, errorMessage) {
-      if (testFn()) return Promise.resolve()
-      return new Promise((resolve, reject) => {
-        const existing = Array.from(document.scripts).find((script) => script.src === url)
-        if (existing) {
-          existing.addEventListener('load', () => resolve(), { once: true })
-          existing.addEventListener('error', () => reject(new Error(errorMessage)), { once: true })
-          return
-        }
-        const script = document.createElement('script')
-        script.src = url
-        script.onload = () => testFn() ? resolve() : reject(new Error(errorMessage))
-        script.onerror = () => reject(new Error(errorMessage))
-        document.head.appendChild(script)
-      })
-    }
     function arrayBufferToBase64(buffer) {
       let binary = ''
       const bytes = new Uint8Array(buffer)
@@ -1079,27 +1061,36 @@
     async function loadJsPdf() {
       if (window.jspdf?.jsPDF) return window.jspdf.jsPDF
       if (!jsPdfLoadPromise) {
-        jsPdfLoadPromise = loadScriptOnce(JSPDF_URL, () => Boolean(window.jspdf?.jsPDF), 'Nepodařilo se načíst knihovnu pro PDF.').then(() => window.jspdf.jsPDF)
+        jsPdfLoadPromise = new Promise((resolve, reject) => {
+          const script = document.createElement('script')
+          script.src = JSPDF_URL
+          const finish = (loaded) => {
+            clearTimeout(timeout)
+            script.onload = null
+            script.onerror = null
+            if (loaded && window.jspdf?.jsPDF) {
+              resolve(window.jspdf.jsPDF)
+            } else {
+              script.remove()
+              reject(new Error('Nepodařilo se načíst knihovnu pro PDF.'))
+            }
+          }
+          const timeout = setTimeout(() => finish(false), 12000)
+          script.onload = () => finish(true)
+          script.onerror = () => finish(false)
+          document.head.appendChild(script)
+        }).catch((error) => {
+          jsPdfLoadPromise = null
+          throw error
+        })
       }
       return jsPdfLoadPromise
-    }
-    async function loadQrCode() {
-      if (window.QRCode?.toDataURL) return window.QRCode
-      if (!qrCodeLoadPromise) {
-        qrCodeLoadPromise = loadScriptOnce(QRCODE_URL, () => Boolean(window.QRCode?.toDataURL), 'Nepodařilo se načíst knihovnu pro QR kód.')
-          .then(() => window.QRCode)
-          .catch((error) => {
-            qrCodeLoadPromise = null
-            throw error
-          })
-      }
-      return qrCodeLoadPromise
     }
     async function qrPaymentDataUrl(row) {
       const qrData = qrPaymentPayload(row)
       try {
-        const QRCode = await loadQrCode()
-        return await QRCode.toDataURL(qrData, { margin: 1, width: 320, errorCorrectionLevel: 'M' })
+        const { toDataURL } = await import('./vendor/qrcode/qrcode-1.5.3.browser.mjs')
+        return await toDataURL(qrData, { margin: 1, width: 320, errorCorrectionLevel: 'M' })
       } catch (error) {
         console.warn('QR library unavailable, trying remote QR image', error)
       }
@@ -4594,17 +4585,23 @@
       }
       return error.message || String(error)
     }
+    function setEmailSending(sending) {
+      sendEmailBtn.disabled = sending
+      closeEmailModalBtn.disabled = sending
+      cancelEmailBtn.disabled = sending
+    }
     function closeEmailModal() {
+      if (sendEmailBtn.disabled) return
       emailModalBackdrop.classList.remove('show')
       currentEmailRowId = null
       emailForm.reset()
       emailPartnerEvidenceOption.classList.remove('show')
       emailPartnerEvidenceCheckbox.checked = false
       emailPartnerEvidenceCheckbox.disabled = false
-      sendEmailBtn.disabled = false
       setEmailStatus('Vyber případné podklady k dokladu.')
     }
     function openEmailModal(row) {
+      if (sendEmailBtn.disabled) return
       const meta = extractMeta(row)
       const customer = documentCustomer(row)
       const partnerBilling = meta.partnerBilling || null
@@ -4734,8 +4731,8 @@
         .eq('id', row.id)
       if (updateError) throw new Error(`E-mail byl odeslán, ale nepodařilo se uložit stav: ${updateError.message}`)
       row.note = nextNote
+      renderRows()
       setStatus(`Doklad ${documentNumber(row)} byl odeslán na ${to}.`, 'success')
-      await loadPage()
     }
     function moneyS3VatXml(summary, multiplier = 1) {
       return `<SouhrnDPH><Zaklad0>${moneyS3Number(summary.base0 * multiplier)}</Zaklad0>
@@ -5371,28 +5368,28 @@
     })
     emailForm.addEventListener('submit', async (event) => {
       event.preventDefault()
+      if (sendEmailBtn.disabled) return
       const row = documents.find((item) => String(item.id) === String(currentEmailRowId))
       if (!row) {
         setEmailStatus('Doklad se nepodařilo najít. Obnov stránku a zkus to znovu.', 'error')
         return
       }
+      const to = emailToInput.value
+      const includePartnerEvidence = emailPartnerEvidenceCheckbox.checked
+      setEmailSending(true)
       try {
-        sendEmailBtn.disabled = true
         setEmailStatus('Načítám přílohy a připravuji e-mail...')
         const attachments = await readEmailAttachments()
-        await sendDocumentEmail(row, {
-          to: emailToInput.value,
-          attachments,
-          includePartnerEvidence: emailPartnerEvidenceCheckbox.checked
-        })
-        closeEmailModal()
+        await sendDocumentEmail(row, { to, attachments, includePartnerEvidence })
       } catch (error) {
         console.error(error)
         const message = String(error?.message || error)
         setEmailStatus(message.startsWith('E-mail byl odeslán') ? message : `E-mail se nepodařilo odeslat: ${message}`, 'error')
+        return
       } finally {
-        sendEmailBtn.disabled = false
+        setEmailSending(false)
       }
+      closeEmailModal()
     })
     fetchCustomerAresBtn.addEventListener('click', async () => {
       fetchCustomerAresBtn.disabled = true
