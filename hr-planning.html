@@ -1362,6 +1362,8 @@
   <script src="./pwa.js?v=20260627v17" defer></script>
   <script type="module">
     import { supabase } from './supabase.js'
+    import { contractsForPayrollMonth } from './payroll-2027.mjs'
+    import { approvedVacationOn, czechHolidays, onShiftPlanDate, shiftPlanBalance, shiftPlanScope } from './shift-planning-hours.mjs'
 
     const mobileNavShell = document.getElementById('mobileNavShell');
     const mobileNavToggle = document.getElementById('mobileNavToggle');
@@ -1415,6 +1417,9 @@
     let warehousesDirectory = [];
     let vehiclesDirectory = [];
     let planningAvailabilityRows = [];
+    let planningContracts = [];
+    let planningVacations = [];
+    let planningHoursAvailable = false;
     let planningCurrentPlan = null;
     let planningRows = [];
     let planningSelectedCell = null;
@@ -1478,20 +1483,25 @@
           id: String(employee.id),
           name: [employee.name, employee.surname].filter(Boolean).join(' ').trim() || employee.email || 'Zaměstnanec',
           role: employee.role || 'Neuvedeno',
-          contracted_weekly_hours: parseWeeklyHours(employee.contracted_weekly_hours)
+          contracted_weekly_hours: parseWeeklyHours(employee.contracted_weekly_hours),
+          employment_start_date: employee.employment_start_date,
+          employment_end_date: employee.employment_end_date
         }));
     }
 
     function getPlannerMonthMeta(monthValue) {
       const [year, month] = monthValue.split('-').map(Number);
       const totalDays = new Date(year, month, 0).getDate();
+      const holidays = czechHolidays(year);
       const days = [];
 
       for (let day = 1; day <= totalDays; day += 1) {
         const current = new Date(year, month - 1, day);
         const weekDayIndex = current.getDay();
+        const iso = `${monthValue}-${String(day).padStart(2, '0')}`;
         days.push({
-          iso: current.toLocaleDateString('en-CA'),
+          iso,
+          isHoliday: holidays.has(iso),
           dayNumber: day,
           dayName: current.toLocaleDateString('cs-CZ', { weekday: 'short' }),
           isWeekend: [0, 6].includes(weekDayIndex),
@@ -1520,18 +1530,6 @@
         if (day) week.push(day);
       }
       return week;
-    }
-
-    function getWorkingDayCount(days) {
-      return days.filter((day) => !day.isWeekend).length;
-    }
-
-    function getEmployeeMonthlyTargetMinutes(employee, days) {
-      const weeklyHours = parseWeeklyHours(employee?.contracted_weekly_hours);
-      if (!weeklyHours) return 0;
-      const workingDays = getWorkingDayCount(days);
-      const minutesPerWorkday = (weeklyHours * 60) / 5;
-      return Math.round(workingDays * minutesPerWorkday);
     }
 
     function getSelectionPayload() {
@@ -1693,25 +1691,46 @@
     function buildPlanningRows() {
       const monthValue = planningMonthFilter.value || getCurrentMonthValue();
       const { days } = getPlannerMonthMeta(monthValue);
+      const contracts = contractsForPayrollMonth(planningContracts, monthValue);
 
       return getFilteredPlanningEmployees().map((employee) => {
+        const relationships = contracts.filter((row) => row.employee_id === employee.id);
+        const vacations = planningVacations.filter((row) => row.employee_id === employee.id);
+        const hasRecordedContract = planningContracts.some((row) => row.employee_id === employee.id);
+        const scope = shiftPlanScope(employee, relationships, hasRecordedContract);
+        if (!planningHoursAvailable) {
+          scope.dailyMinutes = null;
+          scope.source = 'unavailable';
+        }
         const assignments = days.map((day) => ({
           day,
           assignment: findPlanningAssignment(employee.id, day.iso),
-          availability: findAvailabilityRow(employee.id, day.iso)
+          availability: findAvailabilityRow(employee.id, day.iso),
+          vacations: approvedVacationOn(vacations, day.iso)
         }));
-
-        const plannedMinutes = assignments.reduce((sum, item) => sum + Number(item.assignment?.planned_minutes || 0), 0);
-        const targetMinutes = getEmployeeMonthlyTargetMinutes(employee, days);
-
-        return {
-          ...employee,
-          assignments,
-          plannedMinutes,
-          targetMinutes,
-          diffMinutes: plannedMinutes - targetMinutes
-        };
+        return { ...employee, relationships, scope, assignments, ...shiftPlanBalance(scope, assignments) };
       });
+    }
+
+    function getPlanningScopeLabel(row) {
+      const labels = row.relationships.map((contract) =>
+        `${({ hpp: 'HPP', dpp: 'DPP', dpc: 'DPČ', executive: 'Výkon funkce' })[contract.employment_kind] || 'Úvazek'} · ${contract.job_title}`);
+      if (row.scope.weeklyHours !== null) labels.push(`${row.scope.weeklyHours} h týdně`);
+      if (row.scope.source === 'profile') labels.push('údaj z profilu zaměstnance');
+      return labels.join(' · ');
+    }
+
+    function getPlanningBalanceLabel(row) {
+      if (row.diffMinutes === null) {
+        if (row.scope.source === 'multiple') return 'Více úvazků · společný fond se nepočítá';
+        if (row.scope.source === 'change') return 'Změna rozvrhu v měsíci · fond ke kontrole';
+        if (row.scope.source === 'unavailable') return 'Úvazky nebo dovolenou se nepodařilo načíst';
+        return 'Bez pevného fondu po–pá';
+      }
+      if (!row.diffMinutes) return 'Plán pokrývá fond';
+      return row.diffMinutes < 0
+        ? `Zbývá naplánovat ${formatHours(-row.diffMinutes)}`
+        : `Nad fondem ${formatHours(row.diffMinutes)}`;
     }
 
     function populatePlanningFilters() {
@@ -1770,9 +1789,6 @@
     function renderPlanningSummary() {
       const rows = buildPlanningRows();
       const totalAssignments = rows.reduce((sum, row) => sum + row.assignments.filter((item) => item.assignment && item.assignment.status !== 'cancelled').length, 0);
-      const underCount = rows.filter((row) => row.diffMinutes < -120).length;
-      const overCount = rows.filter((row) => row.diffMinutes > 120).length;
-      const missingDays = rows.reduce((sum, row) => sum + row.assignments.filter((item) => !item.assignment && !item.day.isWeekend).length, 0);
       const availabilityConflictCount = rows.reduce((sum, row) => sum + row.assignments.filter((item) => item.availability?.availability_status === 'unavailable').length, 0);
       const routeReadyCount = planningRoutePlans.length;
       const routeShiftRows = planningRows.filter((item) => ['operator','technician_field','manager_field'].includes(item.shift_type));
@@ -1850,7 +1866,9 @@
       const assignment = findPlanningAssignment(planningSelectedCell.employeeId, planningSelectedCell.date);
       const availability = findAvailabilityRow(planningSelectedCell.employeeId, planningSelectedCell.date);
       const shiftMeta = getShiftTypeMeta(assignment?.shift_type || 'operator');
-      const diffHours = (row?.diffMinutes || 0) / 60;
+      const selectedDay = row.assignments.find(({ day }) => day.iso === planningSelectedCell.date);
+      const plannedAbsence = selectedDay?.day.isHoliday ? 'Svátek' :
+        selectedDay?.vacations.length && (!selectedDay.day.isWeekend || assignment) ? 'Schválená dovolená' : '';
       const availabilityLabel = availability?.availability_status === 'available'
         ? 'Dostupnost: může'
         : availability?.availability_status === 'unavailable'
@@ -1859,19 +1877,26 @@
 
       planningSelectedLabel.textContent = `${formatDate(planningSelectedCell.date)} · ${employee?.name || 'Zaměstnanec'}`;
       planningSelectedNote.textContent = assignment
-        ? `${shiftMeta.title} · ${getShiftDisplayTime(assignment)} · ${getAssignmentLocationNote(assignment)} · ${availabilityLabel}`
-        : `Zatím tu není uložená směna. ${availabilityLabel}.`;
+        ? [shiftMeta.title, getShiftDisplayTime(assignment), getAssignmentLocationNote(assignment), plannedAbsence, availabilityLabel].filter(Boolean).join(' · ')
+        : [plannedAbsence || 'Zatím tu není uložená směna.', availabilityLabel].join(' · ');
       planningSelectedEmployeeName.value = employee?.name || '';
       planningSelectedDate.value = formatDate(planningSelectedCell.date);
-      planningShiftType.value = assignment?.shift_type || 'operator';
+      planningShiftType.value = assignment?.shift_type || (selectedDay?.day.isHoliday ? 'holiday' : 'operator');
       planningStartTime.value = assignment?.planned_start ? String(assignment.planned_start).slice(0, 5) : '';
       planningEndTime.value = assignment?.planned_end ? String(assignment.planned_end).slice(0, 5) : '';
       planningLocationType.value = assignment?.location_type || '';
       planningWarehouseSelect.value = assignment?.warehouse_id ? String(assignment.warehouse_id) : '';
       planningVehicleSelect.value = assignment?.vehicle_id ? String(assignment.vehicle_id) : '';
       planningNoteInput.value = assignment?.note || '';
-      planningEmployeeTotals.textContent = `Naplánováno ${formatHours(row?.plannedMinutes || 0)}`;
-      planningEmployeeTotalsNote.textContent = `Úvazek ${employee?.contracted_weekly_hours || 0} h týdně · rozdíl ${diffHours.toFixed(1).replace('.', ',')} h proti cíli spočítanému z pracovních dnů v měsíci.`;
+      planningEmployeeTotals.textContent = `Práce ${formatHours(row.plannedMinutes)}`;
+      const coverage = row.targetMinutes === null ? [] : [
+        `Fond ${formatHours(row.targetMinutes)}`,
+        row.holidayMinutes ? `svátky ${formatHours(row.holidayMinutes)}` : '',
+        row.vacationMinutes ? `dovolená ${formatHours(row.vacationMinutes)}` : '',
+      ];
+      planningEmployeeTotalsNote.textContent = [
+        getPlanningScopeLabel(row), ...coverage, getPlanningBalanceLabel(row)
+      ].filter(Boolean).join(' · ');
       planningDeleteDayBtn.disabled = !assignment;
       planningCopyDayBtn.disabled = false;
       renderRouteLinkState(assignment);
@@ -1908,7 +1933,7 @@
           <th class="${day.startsWeek ? 'week-divider' : ''}">
             <div class="planner-day-head ${day.isWeekend ? 'weekend' : ''} ${day.startsWeek ? 'week-divider' : ''}">
               <span class="planner-day-name">${escapeHtml(day.dayName.replace('.', ''))}</span>
-              <span class="planner-day-date">${escapeHtml(String(day.dayNumber))}</span>
+              <span class="planner-day-date">${escapeHtml(String(day.dayNumber))}${day.isHoliday ? ' · Svátek' : ''}</span>
             </div>
           </th>
         `).join('')}
@@ -1941,13 +1966,7 @@
       }
 
       planningBody.innerHTML = rows.map((row) => {
-        const diffHours = row.diffMinutes / 60;
-        const balanceClass = Math.abs(diffHours) <= 2 ? 'good' : 'warn';
-        const balanceCopy = diffHours === 0
-          ? 'Přesně na cíli'
-          : diffHours > 0
-            ? `Nad plánem +${diffHours.toFixed(1).replace('.', ',')} h`
-            : `Pod plánem ${diffHours.toFixed(1).replace('.', ',')} h`;
+        const balanceClass = row.diffMinutes === null || Math.abs(row.diffMinutes) <= 120 ? 'good' : 'warn';
         const availabilitySummary = getAvailabilitySummary(row.assignments);
 
         return `
@@ -1955,9 +1974,9 @@
             <td class="sticky-col">
               <div class="planner-person">
                 <span class="planner-person-name">${escapeHtml(row.name)}</span>
-                <span class="planner-person-meta">${escapeHtml(row.role)} · ${escapeHtml(String(row.contracted_weekly_hours || 0))} h/týden<br />Naplánováno ${escapeHtml(formatHours(row.plannedMinutes))}</span>
-                <span class="planner-person-progress"><i style="width:${Math.min(100, row.targetMinutes ? Math.round(row.plannedMinutes / row.targetMinutes * 100) : 0)}%"></i></span>
-                <span class="planner-person-balance ${escapeHtml(balanceClass)}">${escapeHtml(balanceCopy)}</span>
+                <span class="planner-person-meta">${escapeHtml(getPlanningScopeLabel(row) || row.role)}<br />Práce ${escapeHtml(formatHours(row.plannedMinutes))}</span>
+                ${row.targetMinutes ? `<span class="planner-person-progress"><i style="width:${Math.min(100, Math.round(row.accountedMinutes / row.targetMinutes * 100))}%"></i></span>` : ''}
+                <span class="planner-person-balance ${escapeHtml(balanceClass)}">${escapeHtml(getPlanningBalanceLabel(row))}</span>
                 ${availabilitySummary ? `<span class="planner-person-availability ${escapeHtml(availabilitySummary.cls)}">${escapeHtml(availabilitySummary.label)}</span>` : ''}
                 <div class="planner-person-actions">
                   <button class="row-action-btn" type="button" data-row-action="apply-weekdays" data-employee-id="${escapeHtml(row.id)}">Pracovní dny</button>
@@ -1966,7 +1985,7 @@
                 </div>
               </div>
             </td>
-            ${row.assignments.filter(({ day }) => visibleDates.has(day.iso)).map(({ day, assignment, availability }) => {
+            ${row.assignments.filter(({ day }) => visibleDates.has(day.iso)).map(({ day, assignment, availability, vacations }) => {
               const selected = planningSelectedCell && planningSelectedCell.employeeId === row.id && planningSelectedCell.date === day.iso;
               const availabilityStatus = availability?.availability_status || 'unknown';
               const availabilityLabel = availabilityStatus === 'available'
@@ -1975,11 +1994,13 @@
                   ? 'Nemůže'
                   : 'Nezadáno';
               if (!assignment) {
+                const absenceLabel = day.isHoliday ? 'Svátek' :
+                  !day.isWeekend && vacations.length ? 'Dovolená' : '';
                 return `
                   <td class="${day.startsWeek ? 'week-divider' : ''}">
                     <div class="planner-cell ${day.isWeekend ? 'weekend' : ''} ${day.startsWeek ? 'week-divider' : ''}" data-plan-cell="true" data-employee-id="${escapeHtml(row.id)}" data-plan-date="${escapeHtml(day.iso)}" style="${selected ? 'outline:2px solid rgba(213,16,26,0.38); outline-offset:-2px;' : ''}">
-                      <div class="shift-card add ${day.isWeekend ? 'weekend' : ''} ${availabilityStatus === 'unavailable' ? 'availability-unavailable' : ''}">
-                        <strong>${day.isWeekend ? '+' : availabilityStatus === 'unavailable' ? '!' : '+'}</strong>
+                      <div class="shift-card ${absenceLabel ? (day.isHoliday ? 'day-off' : 'vacation') : 'add'} ${day.isWeekend ? 'weekend' : ''} ${availabilityStatus === 'unavailable' ? 'availability-unavailable' : ''}">
+                        <strong>${absenceLabel || (availabilityStatus === 'unavailable' ? '!' : '+')}</strong>
                       </div>
                     </div>
                   </td>
@@ -2136,6 +2157,18 @@
         if (planRowsError) throw planRowsError;
 
         planningRows = planRows ?? [];
+        const [contractsResult, vacationResult] = await Promise.all([
+          supabase.from('payroll_employment_contracts')
+            .select('id,employee_id,version_group_id,version_no,record_state,signed_on,valid_from,valid_to,employment_kind,job_title,work_pattern,weekly_hours,schedule_days_per_week,schedule_hours_per_week')
+            .in('record_state', ['locked', 'superseded'])
+            .in('employee_id', getPlanningEmployees().map((employee) => employee.id))
+            .or(`valid_from.is.null,valid_from.lte.${to}`),
+          supabase.from('hr_requests').select('employee_id,date_from,date_to,start_time,end_time')
+            .eq('request_type', 'vacation').eq('status', 'approved').lte('date_from', to).gte('date_to', from),
+        ]);
+        planningContracts = contractsResult.data ?? [];
+        planningVacations = vacationResult.data ?? [];
+        planningHoursAvailable = !contractsResult.error && !vacationResult.error;
         const { data: routeRows, error: routeRowsError } = await supabase
           .from('route_plans')
           .select('id,planning_date,planned_employee_id,vehicle_id,title,stop_count,execution_status')
@@ -2180,6 +2213,9 @@
         console.error(error);
         planningRows = [];
         planningAvailabilityRows = [];
+        planningContracts = [];
+        planningVacations = [];
+        planningHoursAvailable = false;
         planningRoutePlans = [];
         planningCurrentPlan = null;
         renderPlanningPlanner();
@@ -2276,13 +2312,18 @@
         throw new Error('Nejdřív vyber zaměstnance a den, podle kterého budeme vyplňovat.');
       }
       await ensureCurrentShiftPlan();
-      const monthValue = planningMonthFilter.value || getCurrentMonthValue();
-      const { days } = getPlannerMonthMeta(monthValue);
+      const row = buildPlanningRows().find((item) => item.id === employeeId);
+      if (!row || !planningHoursAvailable) {
+        throw new Error('Nejdřív načti úvazky a schválenou dovolenou.');
+      }
       const basePayload = getSelectionPayload();
 
-      const rows = days
-        .filter((day) => !day.isWeekend)
-        .map((day) => ({
+      const rows = row.assignments
+        .filter(({ day, assignment, vacations }) => !day.isWeekend && !day.isHoliday
+          && onShiftPlanDate(row.scope, day.iso)
+          && !['holiday', 'vacation'].includes(assignment?.status === 'cancelled' ? null : assignment?.shift_type)
+          && vacations.length === 0)
+        .map(({ day }) => ({
           shift_plan_id: planningCurrentPlan.id,
           employee_id: employeeId,
           plan_date: day.iso,
