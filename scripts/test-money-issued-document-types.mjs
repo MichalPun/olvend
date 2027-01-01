@@ -32,7 +32,7 @@ const scope = {
   extractMeta: row => ({
     currency: row.currency || 'CZK', exchangeRate: row.exchangeRate,
     dueDate: row.document_type === 'advance_invoice' ? '2027-01-12' : null,
-    taxableSupplyDate: row.document_type === 'advance_invoice' ? null : '2027-01-05'
+    taxableSupplyDate: row.document_type === 'advance_invoice' ? null : row.testTaxDate || '2027-01-05'
   }),
   documentCustomer: row => ({ name: row.customer_name }),
   customerBillingAddress: () => 'Zkušební 1, 123 45 Obec',
@@ -110,6 +110,27 @@ const beforeMissingRate = downloads.length
 await api.exportMoneyS3({ ...sample[3], currency: 'EUR' })
 assert.equal(downloads.length, beforeMissingRate)
 assert.equal(notices.at(-1).kind, 'error')
+
+const december = { ...sample[0], issued_at: '2027-01-01T10:00:00+01:00', testTaxDate: '2026-12-31' }
+const january = { ...sample[0], id: 8, number: 'FV270002', testTaxDate: '2027-01-04' }
+const decemberXml = api.moneyS3BatchXml([december])
+const januaryXml = api.moneyS3BatchXml([january])
+assert.match(decemberXml, /HospRokOd="2026-01-01"/)
+const decemberRecord = record(decemberXml, 'FaktVyd', 'Doklad', 'FV270001')
+assert.match(decemberRecord, /<Vystaveno>2027-01-01<\/Vystaveno><DatUcPr>2026-12-31<\/DatUcPr>/)
+assert.match(decemberRecord, /<PlnenoDPH>2026-12-31<\/PlnenoDPH>/)
+assert.doesNotMatch(decemberRecord, /<Rada>|<CisRada>/)
+assert.match(januaryXml, /HospRokOd="2027-01-01"/)
+assert.match(record(januaryXml, 'FaktVyd', 'Doklad', 'FV270002'), /<Rada>FVrr<\/Rada><CisRada>2<\/CisRada>/)
+
+scope.documents = [december, january]
+scope.moneyExportFrom.value = '2026-12-01'
+scope.moneyExportTo.value = '2027-01-31'
+const beforeTwoYears = { downloads: downloads.length, exports: exported.length }
+await api.exportMoneyS3Period(false)
+assert.deepEqual({ downloads: downloads.length, exports: exported.length }, beforeTwoYears)
+assert.equal(notices.at(-1).kind, 'error')
+assert.match(notices.at(-1).message, /v jednom účetním roce/)
 
 if (process.argv[3]) {
   writeFileSync(join(process.argv[3], invoices.name), invoices.xml)
