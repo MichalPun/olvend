@@ -81,7 +81,7 @@ async function automaticDraft(employeeId: string, month: string) {
   const to = month + '-' + new Date(Date.UTC(2027, Number(month.slice(5)), 0)).getUTCDate()
   const byDay = (table: string, date: string, select = '*') => db.from(table).select(select)
     .eq('employee_id', employeeId).gte(date, from).lte(date, to).order(date)
-  const [profile, rawContracts, statements, legacy, earlier, routes, snapshots, allocations, recurring, manualTime] =
+  const [profile, rawContracts, statements, legacy, earlier, routes, snapshots, allocations, recurring, manualTime, plannedShifts] =
     (await Promise.all([
       db.from('payroll_employee_profiles').select('tax_residency_code,data_verified_at,pension_recipient,health_insurer_code,health_insurance_minimum_exemption,health_insurance_exemption_reason,payment_method')
         .eq('employee_id', employeeId).maybeSingle(),
@@ -101,12 +101,14 @@ async function automaticDraft(employeeId: string, month: string) {
         .eq('employee_id', employeeId).eq('active', true).or(`valid_from.is.null,valid_from.lte.${to}`)
         .or(`valid_to.is.null,valid_to.gte.${from}`).order('id'),
       byDay('payroll_contract_time_entries', 'work_date', 'id').in('source_type', ['manual','import']).order('id'),
+      byDay('shift_plan_days', 'plan_date', 'contract_id,plan_date,shift_type,shift_plans!inner(status)')
+        .not('contract_id', 'is', null).eq('status', 'published').eq('shift_plans.status', 'published').order('id'),
     ])).map(dataFor)
   const {shifts,absences:absenceHistory,rules}=await allowanceFacts(employeeId,from,to)
   const attendance=shifts.filter((row:any)=>row.attendance_date>=from)
   const absences=absenceHistory.filter((row:any)=>row.date_to>=from || (row.status==='approved' && row.request_type==='sick'))
   const sources = { month,to,profile,rawContracts,statements,legacy,earlier,routes,snapshots,attendance,absences,allocations,recurring,manualTime,
-    sickAttendance:shifts,mealLimitCents:mealTaxLimitForPeriod(rules,from,to) }
+    plannedShifts,sickAttendance:shifts,mealLimitCents:mealTaxLimitForPeriod(rules,from,to) }
 
   const output = payrollMonthDraft2027(sources)
   const serialized = new TextEncoder().encode(JSON.stringify({...sources, rules,output}))

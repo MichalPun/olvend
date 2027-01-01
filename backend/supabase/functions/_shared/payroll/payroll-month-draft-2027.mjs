@@ -34,7 +34,7 @@ function crossesNight(shift) {
 }
 
 export function payrollMonthDraft2027({ month, to, profile, rawContracts, statements, legacy, earlier,
-  routes, snapshots, attendance, absences, allocations, recurring, manualTime, mealLimitCents = null, sickAttendance = attendance }) {
+  routes, snapshots, attendance, absences, allocations, recurring, manualTime, plannedShifts = [], mealLimitCents = null, sickAttendance = attendance }) {
   const from = month + '-01'
   const monthNumber = Number(month.slice(5,7))
   const contracts = contractsForPayrollMonth(rawContracts, month)
@@ -79,11 +79,20 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
     }
   }
 
-  function addSource(kind,id,date,minutes, candidates) {
+  function addSource(kind,id,date,minutes,candidates,includePlan = false) {
     const key = sourceKey(kind,id,date)
     const previous = saved.get(key)
     saved.delete(key)
-    const contract = previous ? candidates.find(row => row.id === previous.contract_id) : candidates.length === 1 ? candidates[0] : null
+    const planIds = new Set((includePlan && !previous ? plannedShifts : [])
+      .filter(row => row.plan_date === date && row.contract_id
+        && (kind === 'route' ? row.shift_type === 'operator'
+          : ['technician_workshop', 'technician_field', 'manager_office', 'manager_field'].includes(row.shift_type)))
+      .map(row => row.contract_id))
+    const [plannedId] = planIds
+    const planned = planIds.size === 1 && candidates.find(row => row.id === plannedId
+      && row.valid_from <= date && (!row.valid_to || row.valid_to >= date))
+    const contract = previous ? candidates.find(row => row.id === previous.contract_id)
+      : planned || (!planIds.size && candidates.length === 1 ? candidates[0] : null)
     if (!contract) {
       issues.add(`${date} · ${{route:'Trasu',attendance:'Docházku',vacation:'Dovolenou'}[kind]} přiřaďte ke konkrétnímu úvazku.`)
       return
@@ -92,7 +101,8 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
       issues.add(`${date} · Čas na dokladu chybí nebo se po přiřazení změnil.`)
       return
     }
-    sources.push({ source_type:kind,source_id:id,work_date:date,contract_id:contract.id,assigned_minutes:minutes })
+    sources.push({ source_type:kind,source_id:id,work_date:date,contract_id:contract.id,assigned_minutes:minutes,
+      ...(planned ? { assignment_source: 'published_shift' } : {}) })
   }
   let sickReview = null
   try {
@@ -117,7 +127,7 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
       continue
     }
     completedRouteDates.add(route.planning_date)
-    addSource('route',route.id,route.planning_date,frozen.planned_minutes,operators)
+    addSource('route',route.id,route.planning_date,frozen.planned_minutes,operators,true)
   }
   for (const day of attendance) {
     const shift = attendanceForPayroll2027(day)
@@ -140,7 +150,7 @@ export function payrollMonthDraft2027({ month, to, profile, rawContracts, statem
     }
     if (shift.payable_minutes > 0) {
       const candidates = shift.hpp_started_at ? attendanceContracts.filter(row => row.id === shift.hpp_contract_id) : attendanceContracts
-      addSource('attendance',shift.id,shift.attendance_date,shift.payable_minutes,candidates)
+      addSource('attendance',shift.id,shift.attendance_date,shift.payable_minutes,candidates,!shift.hpp_started_at)
     }
   }
 

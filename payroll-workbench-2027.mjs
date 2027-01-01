@@ -142,7 +142,8 @@ export async function renderPayrollWorkbench(host, { client, employee, month, co
         const suggested = allocation?.contract_id || proposed?.contract_id || (row.type === 'route' && operatorContracts.length === 1 ? operatorContracts[0].id :
           row.type !== 'route' && applicable.length === 1 ? applicable[0].id : '')
         return `<tr data-source="${index}">
-          <td>${esc(row.date)}</td><td>${requestNames[row.type]}${row.label ? `<div class="muted">${esc(row.label)}</div>` : ''}</td>
+          <td>${esc(row.date)}</td><td>${requestNames[row.type]}${row.label ? `<div class="muted">${esc(row.label)}</div>` : ''}
+            ${proposed?.assignment_source === 'published_shift' ? '<div class="muted">Úvazek z publikovaného plánu směn</div>' : ''}</td>
           <td>${row.type === 'vacation' ? numberField('minutes', 'Minuty', allocation?.assigned_minutes ?? proposed?.assigned_minutes, { required: false }) : row.minutes ? hours(row.minutes) : 'Chybí čas'}</td>
           <td><select aria-label="Pracovní vztah pro ${esc(row.date)}"><option value="">Vyberte</option>${applicable.map((contract) =>
             `<option value="${esc(contract.id)}" ${contract.id === suggested ? 'selected' : ''}>${titles[contract.employment_kind]} · ${esc(contract.job_title)}</option>`).join('')}</select></td>

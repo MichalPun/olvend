@@ -148,3 +148,32 @@ test('dovolená operátora na pravidelném HPP přebírá celý pracovní den a 
   const overlap = payrollMonthDraft2027({ ...input, routes:[{id:12,planning_date:date,execution_status:'assigned'}] })
   assert.match(overlap.issues.join(' '),/koliduje s celodenní dovolenou/)
 })
+
+test('publikovaný plán přiřadí existující docházku při souběhu, ruční přiřazení má přednost', () => {
+  const date = '2027-01-04'
+  const agreement = { ...base.rawContracts[0], id: 'dpp', employment_kind: 'dpp',
+    job_title: 'Správce vozového parku', pay_type: 'hourly', base_amount: 250 }
+  const input = {
+    ...base,
+    rawContracts: [...base.rawContracts, agreement],
+    attendance: base.attendance.filter(row => row.attendance_date === date),
+    plannedShifts: [{ plan_date: date, shift_type: 'manager_office', contract_id: 'dpp', planned_minutes: 120 }],
+  }
+  const withPlan = payrollMonthDraft2027(input)
+  assert.equal(withPlan.sources[0].contract_id, 'dpp')
+  assert.equal(withPlan.sources[0].assigned_minutes, 480)
+  assert.equal(withPlan.sources[0].assignment_source, 'published_shift')
+  const manuallyAssigned = payrollMonthDraft2027({
+    ...input, allocations: [{ source_type: 'attendance', source_id: 4, work_date: date,
+      contract_id: 'hpp', assigned_minutes: 480 }],
+  })
+  assert.equal(manuallyAssigned.sources[0].contract_id, 'hpp')
+  assert.equal(manuallyAssigned.sources[0].assignment_source, undefined)
+  assert.equal(payrollMonthDraft2027({ ...input, attendance: [] }).sources.length, 0)
+  const conflict = payrollMonthDraft2027({
+    ...input, plannedShifts: [...input.plannedShifts,
+      { ...input.plannedShifts[0], contract_id: 'hpp' }],
+  })
+  assert.equal(conflict.sources.length, 0)
+  assert.match(conflict.issues.join(' '), /Docházku přiřaďte/)
+})
