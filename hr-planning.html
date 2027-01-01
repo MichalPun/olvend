@@ -1069,6 +1069,7 @@
     .planner-person { min-height:93px; padding:10px; }
     .planner-person-name { margin-bottom:2px; font-size:12px; }
     .planner-person-meta { font-size:10px; line-height:1.35; }
+    #planningEmployeeTotalsNote { white-space: pre-line; }
     .planner-person-progress { display:block; height:4px; margin-top:8px; overflow:hidden; border-radius:99px; }
     .planner-person-progress i { display:block; height:100%; border-radius:inherit; background:#2ecc71; }
     .planner-person-balance { margin-top:6px; padding:0; border:0; background:transparent !important; font-size:9px; letter-spacing:0; text-transform:none; }
@@ -1371,7 +1372,7 @@
   <script type="module">
     import { supabase } from './supabase.js'
     import { contractsForPayrollMonth } from './payroll-2027.mjs'
-    import { approvedVacationOn, assignableShiftContract, czechHolidays, onShiftPlanDate, shiftContractsOn, shiftPlanBalance, shiftPlanScope } from './shift-planning-hours.mjs?v=shift-employment-assignment'
+    import { approvedVacationOn, assignableShiftContract, czechHolidays, onShiftPlanDate, shiftContractsOn, shiftPlanBalance, shiftPlanHppBalances, shiftPlanScope } from './shift-planning-hours.mjs?v=shift-hpp-fund'
 
     const mobileNavShell = document.getElementById('mobileNavShell');
     const mobileNavToggle = document.getElementById('mobileNavToggle');
@@ -1751,7 +1752,8 @@
           availability: findAvailabilityRow(employee.id, day.iso),
           vacations: approvedVacationOn(vacations, day.iso)
         }));
-        return { ...employee, relationships, scope, assignments, ...shiftPlanBalance(scope, assignments) };
+        const hppBalances = planningHoursAvailable ? shiftPlanHppBalances(employee, relationships, planningContracts, assignments) : [];
+        return { ...employee, relationships, scope, assignments, hppBalances, ...shiftPlanBalance(scope, assignments) };
       });
     }
 
@@ -1765,6 +1767,14 @@
       if (row.scope.weeklyHours !== null) labels.push(`${row.scope.weeklyHours} h týdně`);
       if (row.scope.source === 'profile') labels.push('údaj z profilu zaměstnance');
       return labels.join(' · ');
+    }
+
+    function getHppBalanceLabel(balance, showJobTitle) {
+      const label = showJobTitle ? shiftContractLabel(balance.contract) : 'HPP';
+      if (balance.targetMinutes === null) return `${label} · ${getPlanningBalanceLabel(balance)}`;
+      if (balance.vacationNeedsContract) return `${label} · Dovolená ke kontrole`;
+      if (balance.diffMinutes > 0) return `${label} nad fondem ${formatHours(balance.diffMinutes)}`;
+      return `Do fondu ${label} zbývá ${formatHours(Math.abs(balance.diffMinutes))}`;
     }
 
     function getPlanningBalanceLabel(row) {
@@ -1937,15 +1947,24 @@
       planningWarehouseSelect.value = assignment?.warehouse_id ? String(assignment.warehouse_id) : '';
       planningVehicleSelect.value = assignment?.vehicle_id ? String(assignment.vehicle_id) : '';
       planningNoteInput.value = assignment?.note || '';
-      planningEmployeeTotals.textContent = `Práce ${formatHours(row.plannedMinutes)}`;
-      const coverage = row.targetMinutes === null ? [] : [
-        `Fond ${formatHours(row.targetMinutes)}`,
-        row.holidayMinutes ? `svátky ${formatHours(row.holidayMinutes)}` : '',
-        row.vacationMinutes ? `dovolená ${formatHours(row.vacationMinutes)}` : '',
-      ];
-      planningEmployeeTotalsNote.textContent = [
-        getPlanningScopeLabel(row), ...coverage, getPlanningBalanceLabel(row)
-      ].filter(Boolean).join(' · ');
+      const showJobTitle = row.hppBalances.length > 1;
+      const [hppBalance] = row.hppBalances;
+      planningEmployeeTotals.textContent = hppBalance && !showJobTitle
+        ? getHppBalanceLabel(hppBalance, false) : `Práce ${formatHours(row.plannedMinutes)}`;
+
+      const balances = hppBalance ? row.hppBalances : [row];
+      planningEmployeeTotalsNote.textContent = balances.map(balance => {
+        const label = hppBalance
+          ? (showJobTitle ? getHppBalanceLabel(balance, true) : shiftContractLabel(balance.contract))
+          : getPlanningScopeLabel(row);
+        const coverage = balance.targetMinutes === null ? [] : [
+          `Fond ${formatHours(balance.targetMinutes)}`,
+          `směny ${formatHours(balance.plannedMinutes)}`,
+          balance.holidayMinutes ? `svátky ${formatHours(balance.holidayMinutes)}` : '',
+          balance.vacationMinutes ? `dovolená ${formatHours(balance.vacationMinutes)}` : '',
+        ];
+        return [label, ...coverage, hppBalance ? '' : getPlanningBalanceLabel(row)].filter(Boolean).join(' · ');
+      }).join('\n');
       planningDeleteDayBtn.disabled = !assignment;
       planningCopyDayBtn.disabled = false;
       renderRouteLinkState(assignment);
@@ -2015,7 +2034,8 @@
       }
 
       planningBody.innerHTML = rows.map((row) => {
-        const balanceClass = row.diffMinutes === null || Math.abs(row.diffMinutes) <= 120 ? 'good' : 'warn';
+        const balances = row.hppBalances.length ? row.hppBalances : [row];
+        const showJobTitle = row.hppBalances.length > 1;
         const availabilitySummary = getAvailabilitySummary(row.assignments);
 
         return `
@@ -2024,8 +2044,15 @@
               <div class="planner-person">
                 <span class="planner-person-name">${escapeHtml(row.name)}</span>
                 <span class="planner-person-meta">${escapeHtml(getPlanningScopeLabel(row) || row.role)}<br />Práce ${escapeHtml(formatHours(row.plannedMinutes))}</span>
-                ${row.targetMinutes ? `<span class="planner-person-progress"><i style="width:${Math.min(100, Math.round(row.accountedMinutes / row.targetMinutes * 100))}%"></i></span>` : ''}
-                <span class="planner-person-balance ${escapeHtml(balanceClass)}">${escapeHtml(getPlanningBalanceLabel(row))}</span>
+                ${balances.map(balance => {
+                  const label = balance.contract ? getHppBalanceLabel(balance, showJobTitle) : getPlanningBalanceLabel(balance);
+                  const balanceClass = balance.diffMinutes || balance.vacationNeedsContract ? 'warn' : 'good';
+                  const progress = balance.targetMinutes ? Math.min(100, Math.round(balance.accountedMinutes / balance.targetMinutes * 100)) : null;
+                  return `
+                    ${progress === null ? '' : `<span class="planner-person-progress"><i style="width:${progress}%"></i></span>`}
+                    <span class="planner-person-balance ${balanceClass}">${escapeHtml(label)}</span>
+                  `;
+                }).join('')}
                 ${availabilitySummary ? `<span class="planner-person-availability ${escapeHtml(availabilitySummary.cls)}">${escapeHtml(availabilitySummary.label)}</span>` : ''}
                 <div class="planner-person-actions">
                   <button class="row-action-btn" type="button" data-row-action="apply-weekdays" data-employee-id="${escapeHtml(row.id)}">Pracovní dny</button>

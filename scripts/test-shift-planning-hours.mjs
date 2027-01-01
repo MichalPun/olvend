@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { approvedVacationOn, assignableShiftContract, czechHolidays, shiftPlanBalance, shiftPlanScope } from '../shift-planning-hours.mjs'
+import { approvedVacationOn, assignableShiftContract, czechHolidays, shiftPlanBalance, shiftPlanHppBalances, shiftPlanScope } from '../shift-planning-hours.mjs'
 
 const regularHpp = {
   employment_kind: 'hpp', work_pattern: 'regular', schedule_days_per_week: 5,
@@ -119,4 +119,56 @@ test('při kopírování se dohledá verze skupiny účinná v cílový den', ()
   assert.equal(assignableShiftContract([previous, current], after), 'current')
   assert.throws(() => assignableShiftContract([previous, current], { ...after, iso: '2027-01-30' }), /neplatí/)
   assert.equal(assignableShiftContract([], { ...after, preserveId: 'previous' }), 'previous')
+})
+
+test('při souběhu se ukáže zbývající fond HPP i se svátkem, bez směn DPP a nejasných směn', () => {
+  const person = { ...employee, id: 'a' }
+  const hpp = { ...regularHpp, id: 'hpp', employee_id: person.id, record_state: 'locked', version_group_id: 'employment' }
+  const previous = { ...hpp, id: 'hpp-old', record_state: 'superseded', valid_to: '2026-12-31' }
+  const current = { ...hpp, valid_from: '2027-01-01' }
+  const dpp = { ...current, id: 'dpp', version_group_id: 'agreement', employment_kind: 'dpp' }
+  const relationships = [current, dpp]
+  const versions = [previous, ...relationships]
+  const plan = januaryPlan({
+    overrides: { '2027-01-25': { ...work, contract_id: dpp.id }, '2027-01-27': work },
+  }).map(entry => ({
+    ...entry,
+    assignment: entry.assignment !== work || entry.day.iso === '2027-01-27' ? entry.assignment
+      : entry.day.iso <= '2027-01-22' ? { ...work, contract_id: previous.id } : null,
+  }))
+  const [balance] = shiftPlanHppBalances(person, relationships, versions, plan)
+  assert.equal(balance.contract.id, current.id)
+  assert.equal(balance.targetMinutes, 168 * 60)
+  assert.equal(balance.plannedMinutes, 120 * 60)
+  assert.equal(balance.holidayMinutes, 8 * 60)
+  assert.equal(balance.diffMinutes, -40 * 60)
+})
+
+test('jediný HPP převezme historické směny bez úvazku i schválenou dovolenou', () => {
+  const person = { ...employee, id: 'a' }
+  const hpp = { ...regularHpp, id: 'hpp', employee_id: person.id, record_state: 'locked' }
+  const plan = januaryPlan({
+    requests: [{ date_from: '2027-01-01', date_to: '2027-01-04' }],
+    overrides: { '2027-01-04': { shift_type: 'vacation' } },
+  })
+  const [balance] = shiftPlanHppBalances(person, [hpp], [hpp], plan)
+  assert.equal(balance.plannedMinutes, 152 * 60)
+  assert.equal(balance.holidayMinutes, 8 * 60)
+  assert.equal(balance.vacationMinutes, 8 * 60)
+  assert.equal(balance.diffMinutes, 0)
+})
+
+test('dvě HPP vedou vlastní fond a stejnou dovolenou si nepřipíšou oba', () => {
+  const person = { ...employee, id: 'a' }
+  const primary = { ...regularHpp, id: 'hpp', employee_id: person.id, record_state: 'locked' }
+  const secondary = { ...primary, id: 'other-hpp', schedule_hours_per_week: 10 }
+  const relationships = [primary, secondary]
+  const plan = januaryPlan({
+    overrides: { '2027-01-04': { ...work, contract_id: primary.id }, '2027-01-05': { ...work, contract_id: secondary.id } },
+    requests: [{ date_from: '2027-01-06', date_to: '2027-01-06' }],
+  })
+  const balances = shiftPlanHppBalances(person, relationships, relationships, plan)
+  assert.deepEqual(balances.map(balance => balance.targetMinutes / 60), [168, 42])
+  assert.deepEqual(balances.map(balance => balance.plannedMinutes / 60), [8, 8])
+  assert(balances.every(balance => balance.vacationNeedsContract && balance.vacationMinutes === 0))
 })
