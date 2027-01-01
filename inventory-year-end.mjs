@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js'
+import { vehicleStockProductGroup } from './vehicle-stock-groups.mjs'
 
 const $ = id => document.getElementById(id)
 const locale = new Intl.DateTimeFormat('cs-CZ', {
@@ -7,6 +8,12 @@ const locale = new Intl.DateTimeFormat('cs-CZ', {
 const number = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 3 })
 const formatDate = value => value ? locale.format(new Date(value)) : ''
 const form = $('count-form')
+const groupOrder = ['drinks', 'sweets', 'fresh', 'ingredients', 'supplies', 'other']
+const fromMobile = new URLSearchParams(location.search).get('from') === 'mobile'
+if (fromMobile) {
+  $('year-end-back').href = './mobile.html'
+  $('year-end-back').textContent = '← Moje směna'
+}
 let sheet
 let options
 let snapshot
@@ -38,6 +45,14 @@ function localTime(value) {
 
 async function loadOverview() {
   const result = await rpc('stock_year_end_2026')
+  const canAdmin = result.can_admin !== false
+  $('snapshot-panel').hidden = !canAdmin
+  $('machine-review-panel').hidden = !canAdmin
+  $('no-sheets').hidden = result.sheets.length > 0
+  if (!canAdmin && !fromMobile) {
+    $('year-end-back').href = './mobile.html'
+    $('year-end-back').textContent = '← Moje směna'
+  }
   const count = result.machine_count === null ? '' : ` · ${result.machine_count} automatů`
   $('snapshot-status').textContent = result.captured_at
     ? `Uloženo ${formatDate(result.captured_at)}${count}`
@@ -71,9 +86,30 @@ async function loadOverview() {
   status('page-status', '')
 }
 
+function findOrCreateGroup(product) {
+  const group = vehicleStockProductGroup(product)
+  let body = $('count-table').querySelector(`tbody[data-group="${group.key}"]`)
+  if (body) return body
+
+  body = element('tbody')
+  body.dataset.group = group.key
+  const heading = element('th', group.label)
+  heading.colSpan = 3
+  heading.scope = 'rowgroup'
+  const headingRow = element('tr')
+  headingRow.className = 'count-group-heading'
+  headingRow.append(heading)
+  body.append(headingRow)
+  const next = [...$('count-table').tBodies].find(existing =>
+    groupOrder.indexOf(existing.dataset.group) > groupOrder.indexOf(group.key))
+  if (next) next.before(body)
+  else $('count-table').append(body)
+  return body
+}
+
 function addRow(product, quantities) {
   const row = element('tr')
-  const label = [product.name, product.sku].filter(Boolean).join(' · ')
+  const label = [product.name, product.sku, product.base_unit].filter(Boolean).join(' · ')
   const quantity = element('input')
   quantity.type = 'number'
   quantity.min = '0'
@@ -87,7 +123,8 @@ function addRow(product, quantities) {
   inputCell.append(quantity)
   row.append(element('td', label), element('td', product.book_quantity == null
     ? '—' : `${number.format(product.book_quantity)} ${product.base_unit}`), inputCell)
-  $('count-items').append(row)
+  findOrCreateGroup(product).append(row)
+  return input
 }
 
 function renderSheet(data) {
@@ -100,8 +137,11 @@ function renderSheet(data) {
   $('odometer-field').hidden = data.scope !== 'vehicle'
   $('odometer').value = data.odometer ?? ''
   $('count-note').value = data.note
-  $('count-items').replaceChildren()
+  for (const body of [...$('count-table').tBodies]) body.remove()
   data.items.forEach(product => addRow(product, data.quantities))
+  const editable = data.editable !== false
+  $('sheet-completed').hidden = editable
+  form.querySelectorAll('input,textarea,select,button').forEach(control => { control.disabled = !editable })
   $('picker').hidden = true
   $('sheet').hidden = false
 }
@@ -123,7 +163,8 @@ async function openSheet(id, button) {
 form.addEventListener('input', () => { $('sheet').dataset.changed = 'true' })
 form.addEventListener('submit', async event => {
   event.preventDefault()
-  const quantities = Object.fromEntries([...$('count-items').querySelectorAll('input')]
+  if (sheet?.editable === false || saving) return
+  const quantities = Object.fromEntries([...$('count-table').querySelectorAll('input')]
     .filter(input => input.value !== '').map(input => [input.name, Number(input.value)]))
   const complete = event.submitter?.value === 'complete'
   if (complete && !Object.keys(quantities).length
@@ -148,7 +189,7 @@ form.addEventListener('submit', async event => {
     await loadOverview()
   } catch (error) { status('save-status', error.message, true) }
   finally {
-    controls.forEach(control => { control.disabled = false })
+    form.querySelectorAll('input,textarea,select,button').forEach(control => { control.disabled = sheet?.editable === false })
     saving = false
   }
 })
@@ -157,7 +198,7 @@ async function catalog() {
   const pageSize = 500
   const products = []
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await supabase.from('products').select('id,name,sku,base_unit')
+    const { data, error } = await supabase.from('products').select('id,name,sku,base_unit,product_category,usage_type')
       .order('id').range(offset, offset + pageSize - 1)
     if (error) throw new Error(error.message)
     products.push(...data)
@@ -171,7 +212,7 @@ $('show-picker').onclick = async () => {
   try {
     options ??= await catalog()
     if (openedSheet !== sheet) return
-    const used = new Set([...$('count-items').querySelectorAll('input')].map(input => input.name))
+    const used = new Set([...$('count-table').querySelectorAll('input')].map(input => input.name))
     $('catalog').replaceChildren(...options.filter(item => !used.has(String(item.id))).map(item => {
       const option = element('option', [item.name, item.sku].filter(Boolean).join(' · '))
       option.value = item.id
@@ -185,10 +226,10 @@ $('show-picker').onclick = async () => {
 $('add-item').onclick = () => {
   const product = options?.find(item => String(item.id) === $('catalog').value)
   if (!product) return
-  addRow(product, {})
+  const input = addRow(product, {})
   $('sheet').dataset.changed = 'true'
   $('picker').hidden = true
-  $('count-items').lastElementChild.querySelector('input').focus()
+  input.focus()
 }
 
 async function savedSnapshot() {
