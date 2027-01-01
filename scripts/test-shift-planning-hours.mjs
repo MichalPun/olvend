@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { approvedVacationOn, czechHolidays, shiftPlanBalance, shiftPlanScope } from '../shift-planning-hours.mjs'
+import { approvedVacationOn, assignableShiftContract, czechHolidays, shiftPlanBalance, shiftPlanScope } from '../shift-planning-hours.mjs'
 
 const regularHpp = {
   employment_kind: 'hpp', work_pattern: 'regular', schedule_days_per_week: 5,
@@ -94,4 +94,29 @@ test('fond pokrývá pouze dny v platnosti úvazku', () => {
   assert.equal(balance.targetMinutes, 2400)
   assert.equal(balance.plannedMinutes, 2400)
   assert.equal(balance.holidayMinutes, 0)
+})
+
+test('směna při souběhu vyžaduje volbu platného úvazku této osoby', () => {
+  const hpp = { ...regularHpp, id: 'hpp', employee_id: 'a', record_state: 'locked', version_no: 1 }
+  const dpp = { ...hpp, id: 'dpp', employment_kind: 'dpp', valid_from: '2027-01-04' }
+  const visitor = { ...dpp, id: 'visitor', employee_id: 'b' }
+  const contracts = [hpp, dpp, visitor]
+  const before = { employeeId: 'a', iso: '2027-01-01', shiftType: 'operator' }
+  const after = { ...before, iso: '2027-01-04' }
+  assert.equal(assignableShiftContract(contracts, before), 'hpp')
+  assert.throws(() => assignableShiftContract(contracts, after), /více úvazků/)
+  assert.equal(assignableShiftContract(contracts, { ...after, requestedId: 'dpp' }), 'dpp')
+  assert.throws(() => assignableShiftContract(contracts, { ...after, requestedId: 'visitor' }), /neplatí/)
+  assert.equal(assignableShiftContract(contracts, { ...after, shiftType: 'vacation', requestedId: 'dpp' }), null)
+})
+
+test('při kopírování se dohledá verze skupiny účinná v cílový den', () => {
+  const previous = { ...regularHpp, id: 'previous', employee_id: 'a', record_state: 'superseded',
+    version_group_id: 'group', version_no: 1 }
+  const current = { ...previous, id: 'current', record_state: 'locked', version_no: 2,
+    valid_from: '2027-01-15', valid_to: '2027-01-29' }
+  const after = { employeeId: 'a', iso: '2027-01-20', shiftType: 'operator', requestedId: 'previous' }
+  assert.equal(assignableShiftContract([previous, current], after), 'current')
+  assert.throws(() => assignableShiftContract([previous, current], { ...after, iso: '2027-01-30' }), /neplatí/)
+  assert.equal(assignableShiftContract([], { ...after, preserveId: 'previous' }), 'previous')
 })

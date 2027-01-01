@@ -116,3 +116,30 @@ export function shiftPlanBalance(scope, assignments) {
     diffMinutes: scope.dailyMinutes === null ? null : Math.round(accountedMinutes - fundMinutes),
   }
 }
+
+export function shiftContractsOn(contracts, employeeId, iso) {
+  const versions = contracts.filter(row => row.employee_id === employeeId && workKinds.has(row.employment_kind)
+    && ['locked', 'superseded'].includes(row.record_state) && row.valid_from && row.valid_from <= iso)
+    .sort((a, b) => b.valid_from.localeCompare(a.valid_from) || Number(b.version_no || 0) - Number(a.version_no || 0))
+  const byRelation = new Map()
+  for (const version of versions) {
+    const relation = version.version_group_id || version.id
+    if (!byRelation.has(relation)) byRelation.set(relation, version)
+  }
+  return [...byRelation.values()].filter(row => !row.valid_to || row.valid_to >= iso)
+}
+
+export function assignableShiftContract(contracts, { employeeId, iso, shiftType, requestedId, preserveId }) {
+  if (leaveTypes.has(shiftType)) return null
+  const options = shiftContractsOn(contracts, employeeId, iso)
+  if (requestedId) {
+    const original = contracts.find(row => row.id === requestedId && row.employee_id === employeeId)
+    const active = options.find(row => row.id === requestedId ||
+      (original?.version_group_id && row.version_group_id === original.version_group_id))
+    if (active) return active.id
+    if (!original && requestedId === preserveId) return preserveId
+    throw new Error('Dříve vybraný úvazek v den směny neplatí. Vyberte platný úvazek.')
+  }
+  if (options.length > 1) throw new Error('Zaměstnanec má v den směny více úvazků. Vyberte jeden pro tuto směnu.')
+  return options[0]?.id || null
+}

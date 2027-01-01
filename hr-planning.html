@@ -914,6 +914,8 @@
       gap: 8px;
     }
 
+    #planningContractField[hidden] { display: none; }
+
     .field.full {
       grid-column: 1 / -1;
     }
@@ -1273,6 +1275,12 @@
                     </select>
                   </div>
 
+                  <div class="field" id="planningContractField" hidden>
+                    <label for="planningContract">Pracovní úvazek</label>
+                    <select id="planningContract" aria-describedby="planningContractNote"></select>
+                    <small id="planningContractNote"></small>
+                  </div>
+
                   <div class="field">
                     <label for="planningStartTime">Začátek</label>
                     <input id="planningStartTime" type="time" />
@@ -1363,7 +1371,7 @@
   <script type="module">
     import { supabase } from './supabase.js'
     import { contractsForPayrollMonth } from './payroll-2027.mjs'
-    import { approvedVacationOn, czechHolidays, onShiftPlanDate, shiftPlanBalance, shiftPlanScope } from './shift-planning-hours.mjs'
+    import { approvedVacationOn, assignableShiftContract, czechHolidays, onShiftPlanDate, shiftContractsOn, shiftPlanBalance, shiftPlanScope } from './shift-planning-hours.mjs?v=shift-employment-assignment'
 
     const mobileNavShell = document.getElementById('mobileNavShell');
     const mobileNavToggle = document.getElementById('mobileNavToggle');
@@ -1384,6 +1392,9 @@
     const planningSelectedEmployeeName = document.getElementById('planningSelectedEmployeeName');
     const planningSelectedDate = document.getElementById('planningSelectedDate');
     const planningShiftType = document.getElementById('planningShiftType');
+    const planningContractField = document.getElementById('planningContractField');
+    const planningContract = document.getElementById('planningContract');
+    const planningContractNote = document.getElementById('planningContractNote');
     const planningStartTime = document.getElementById('planningStartTime');
     const planningEndTime = document.getElementById('planningEndTime');
     const planningLocationType = document.getElementById('planningLocationType');
@@ -1553,6 +1564,38 @@
       };
     }
 
+    function getContractForShift(employeeId, date, shiftType, requestedId, preserveId = null) {
+      return assignableShiftContract(planningContracts, {
+        employeeId, iso: date, shiftType, requestedId, preserveId
+      });
+    }
+
+    function renderShiftContractField(assignment, preferredId = '') {
+      const workShift = !['day_off', 'holiday', 'vacation', 'sick'].includes(planningShiftType.value);
+      planningContractField.hidden = !planningSelectedCell || !workShift;
+      if (planningContractField.hidden) {
+        planningContract.value = '';
+        return;
+      }
+      const { employeeId, date } = planningSelectedCell;
+      const options = shiftContractsOn(planningContracts, employeeId, date);
+      const assigned = preferredId || assignment?.contract_id;
+      const inaccessible = assigned && !planningContracts.some(row => row.id === assigned);
+      planningContract.replaceChildren(new Option(options.length > 1 ? 'Vyber pracovní úvazek' : 'Bez přiřazeného úvazku', ''));
+      for (const contract of options) {
+        planningContract.add(new Option(shiftContractLabel(contract), contract.id));
+      }
+      if (inaccessible) planningContract.add(new Option('Uložený úvazek · bez přístupu k detailu', assigned));
+      planningContract.value = assigned && (inaccessible || options.some(row => row.id === assigned))
+        ? assigned : (options.length === 1 && !assigned ? options[0].id : '');
+      planningContract.disabled = options.length === 0;
+      planningContractNote.textContent = inaccessible ? 'Uložená vazba se zachová při běžné editaci.'
+        : assigned && !planningContract.value ? 'Původní úvazek k tomuto dni už neplatí. Vyber platný úvazek.'
+        : options.length > 1 ? 'Vyber úvazek, pod kterým se tato práce plánuje.'
+        : options.length ? 'Výběr vychází z mzdové karty pro den směny.'
+        : 'Pro tento den není v Plánu směn dostupný pracovní úvazek.';
+    }
+
     function getShiftTypeMeta(shiftType) {
       const map = {
         operator: { cardClass: 'operator', title: 'Rozvozová směna', short: 'Rozvoz' },
@@ -1712,9 +1755,13 @@
       });
     }
 
+    function shiftContractLabel(contract) {
+      const type = ({ hpp: 'HPP', dpp: 'DPP', dpc: 'DPČ', executive: 'Výkon funkce' })[contract.employment_kind] || 'Úvazek';
+      return [type, contract.job_title].filter(Boolean).join(' · ');
+    }
+
     function getPlanningScopeLabel(row) {
-      const labels = row.relationships.map((contract) =>
-        `${({ hpp: 'HPP', dpp: 'DPP', dpc: 'DPČ', executive: 'Výkon funkce' })[contract.employment_kind] || 'Úvazek'} · ${contract.job_title}`);
+      const labels = row.relationships.map(shiftContractLabel);
       if (row.scope.weeklyHours !== null) labels.push(`${row.scope.weeklyHours} h týdně`);
       if (row.scope.source === 'profile') labels.push('údaj z profilu zaměstnance');
       return labels.join(' · ');
@@ -1840,6 +1887,7 @@
         planningSelectedEmployeeName.value = '';
         planningSelectedDate.value = '';
         planningShiftType.value = 'operator';
+        renderShiftContractField(null);
         planningStartTime.value = '';
         planningEndTime.value = '';
         planningLocationType.value = '';
@@ -1882,6 +1930,7 @@
       planningSelectedEmployeeName.value = employee?.name || '';
       planningSelectedDate.value = formatDate(planningSelectedCell.date);
       planningShiftType.value = assignment?.shift_type || (selectedDay?.day.isHoliday ? 'holiday' : 'operator');
+      renderShiftContractField(assignment);
       planningStartTime.value = assignment?.planned_start ? String(assignment.planned_start).slice(0, 5) : '';
       planningEndTime.value = assignment?.planned_end ? String(assignment.planned_end).slice(0, 5) : '';
       planningLocationType.value = assignment?.location_type || '';
@@ -2009,6 +2058,7 @@
 
               const shiftMeta = getShiftTypeMeta(assignment.shift_type);
               const compactLabel = getCompactAssignmentLabel(assignment);
+              const contract = planningContracts.find(item => item.id === assignment.contract_id);
               const linkedRoute = getRouteForShift(row.id, day.iso);
               const routeEligible = ['operator','technician_field','manager_field'].includes(assignment.shift_type);
               const routeStatus = linkedRoute
@@ -2023,6 +2073,7 @@
                       <div>
                         <strong>${escapeHtml(getShiftDisplayTime(assignment))}</strong>
                         <span>${escapeHtml([shiftMeta.short, compactLabel].filter(Boolean).join(' · '))}</span>
+                        ${contract ? `<span>${escapeHtml(shiftContractLabel(contract))}</span>` : ''}
                         ${routeStatus}
                         ${availabilityStatus === 'unavailable' ? `<span class="shift-card-availability">${escapeHtml(availabilityLabel)}</span>` : ''}
                       </div>
@@ -2140,6 +2191,7 @@
             id,
             shift_plan_id,
             employee_id,
+            contract_id,
             plan_date,
             shift_type,
             planned_start,
@@ -2230,11 +2282,15 @@
 
       await ensureCurrentShiftPlan();
 
+      const { employeeId, date } = planningSelectedCell;
+      const assignment = findPlanningAssignment(employeeId, date);
+      const details = getSelectionPayload();
       const payload = {
         shift_plan_id: planningCurrentPlan.id,
-        employee_id: planningSelectedCell.employeeId,
-        plan_date: planningSelectedCell.date,
-        ...getSelectionPayload()
+        employee_id: employeeId,
+        plan_date: date,
+        ...details,
+        contract_id: getContractForShift(employeeId, date, details.shift_type, planningContract.value, assignment?.contract_id)
       };
 
       const { error } = await supabase
@@ -2259,6 +2315,8 @@
 
       return {
         payload,
+        employeeId: planningSelectedCell.employeeId,
+        contractId: planningContract.value,
         label: `${shiftMeta.title} · ${displayTime}`,
         note: `${employee?.name || 'Zaměstnanec'} · ${formatDate(planningSelectedCell.date)}`
       };
@@ -2271,13 +2329,18 @@
 
       await ensureCurrentShiftPlan();
 
+      const { employeeId, date } = planningSelectedCell;
+      const { payload, contractId, employeeId: sourceEmployee } = planningCopiedShift;
+      const assignment = findPlanningAssignment(employeeId, date);
+      const requestedId = sourceEmployee === employeeId ? (contractId || planningContract.value) : planningContract.value;
       const { error } = await supabase
         .from('shift_plan_days')
         .upsert([{
           shift_plan_id: planningCurrentPlan.id,
-          employee_id: planningSelectedCell.employeeId,
-          plan_date: planningSelectedCell.date,
-          ...planningCopiedShift.payload
+          employee_id: employeeId,
+          plan_date: date,
+          ...payload,
+          contract_id: getContractForShift(employeeId, date, payload.shift_type, requestedId, assignment?.contract_id)
         }], { onConflict: 'shift_plan_id,employee_id,plan_date' });
 
       if (error) throw error;
@@ -2317,17 +2380,29 @@
         throw new Error('Nejdřív načti úvazky a schválenou dovolenou.');
       }
       const basePayload = getSelectionPayload();
+      const requestedId = employeeId === planningSelectedCell?.employeeId ? planningContract.value : '';
+      const intended = planningContracts.find(item => item.id === requestedId && item.employee_id === employeeId);
+      const period = intended ? { from: row.employment_start_date, to: row.employment_end_date } : row.scope;
 
       const rows = row.assignments
-        .filter(({ day, assignment, vacations }) => !day.isWeekend && !day.isHoliday
-          && onShiftPlanDate(row.scope, day.iso)
-          && !['holiday', 'vacation'].includes(assignment?.status === 'cancelled' ? null : assignment?.shift_type)
-          && vacations.length === 0)
-        .map(({ day }) => ({
+        .filter(({ day, assignment, vacations }) => {
+          if (day.isWeekend || day.isHoliday || !onShiftPlanDate(period, day.iso) || vacations.length) return false;
+          const saved = assignment?.status === 'cancelled' ? null : assignment;
+          if (['holiday', 'vacation'].includes(saved?.shift_type)) return false;
+          if (!intended) return true;
+          const eligible = shiftContractsOn(planningContracts, employeeId, day.iso).find(contract =>
+            contract.id === intended.id || (intended.version_group_id && contract.version_group_id === intended.version_group_id));
+          if (!eligible) return false;
+          const previous = planningContracts.find(contract => contract.id === saved?.contract_id);
+          return !saved?.contract_id || saved.contract_id === eligible.id ||
+            Boolean(previous?.version_group_id && previous.version_group_id === eligible.version_group_id);
+        })
+        .map(({ day, assignment }) => ({
           shift_plan_id: planningCurrentPlan.id,
           employee_id: employeeId,
           plan_date: day.iso,
-          ...basePayload
+          ...basePayload,
+          contract_id: getContractForShift(employeeId, day.iso, basePayload.shift_type, requestedId || assignment?.contract_id, assignment?.contract_id)
         }));
 
       await upsertPlanningRows(rows);
@@ -2348,6 +2423,7 @@
           employee_id: employeeId,
           plan_date: day.iso,
           shift_type: 'day_off',
+          contract_id: null,
           planned_start: null,
           planned_end: null,
           location_type: null,
@@ -2379,6 +2455,14 @@
         throw new Error('Nejdřív musí být načtený měsíční plán.');
       }
 
+      for (const shift of planningRows.filter(row => row.status === 'planned')) {
+        try {
+          getContractForShift(shift.employee_id, shift.plan_date, shift.shift_type, shift.contract_id, shift.contract_id);
+        } catch (error) {
+          throw new Error(`${formatDate(shift.plan_date)} · ${error.message}`);
+        }
+      }
+
       const publishedAt = new Date().toISOString();
       const { error: planError } = await supabase
         .from('shift_plans')
@@ -2394,7 +2478,8 @@
       const { error: rowsError } = await supabase
         .from('shift_plan_days')
         .update({ status: 'published' })
-        .eq('shift_plan_id', planningCurrentPlan.id);
+        .eq('shift_plan_id', planningCurrentPlan.id)
+        .eq('status', 'planned');
 
       if (rowsError) throw rowsError;
     }
@@ -2487,7 +2572,14 @@
 
     if (planningRoleFilter) planningRoleFilter.addEventListener('change', renderPlanningPlanner);
     if (planningEmployeeFilter) planningEmployeeFilter.addEventListener('change', renderPlanningPlanner);
-    if (planningShiftType) planningShiftType.addEventListener('change', updatePlanningEditorAvailability);
+    if (planningShiftType) planningShiftType.addEventListener('change', () => {
+        updatePlanningEditorAvailability();
+        const { employeeId, date } = planningSelectedCell || {};
+        renderShiftContractField(
+          planningSelectedCell ? findPlanningAssignment(employeeId, date) : null,
+          planningContract.value
+        );
+      });
 
     if (planningLoadBtn) {
       planningLoadBtn.addEventListener('click', async () => {
