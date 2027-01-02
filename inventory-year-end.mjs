@@ -6,6 +6,7 @@ const locale = new Intl.DateTimeFormat('cs-CZ', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Prague',
 })
 const number = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 3 })
+const signedNumber = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 3, signDisplay: 'exceptZero' })
 const formatDate = value => value ? locale.format(new Date(value)) : ''
 const form = $('count-form')
 const search = $('count-search')
@@ -338,15 +339,31 @@ function showReview() {
     showProduct(unconfirmed, 'Nejdřív potvrď rozepsaný počet.')
     return
   }
+  const adjustments = new Map()
+  for (const { source_label: label, quantity, unit } of sheet.comparison_adjustments || []) {
+    const changes = adjustments.get(label) || []
+    changes.push([signedNumber.format(quantity), unit].filter(Boolean).join(' '))
+    adjustments.set(label, changes)
+  }
+  $('count-comparison-basis').hidden = !adjustments.size
+  $('count-cutoff-adjustments').replaceChildren(...[...adjustments].map(([label, changes]) =>
+    element('li', `${label} · ${changes.join(', ')}`)))
+
   const differences = orderedItems().filter(product => isCounted(product)
     && (product.book_quantity == null || Number(product.book_quantity) !== Number(sheet.quantities[product.id])))
   $('difference-summary').textContent = differences.length ? `Položky s rozdílem: ${differences.length}` : 'Bez rozdílů v napočtených položkách.'
   $('count-differences').replaceChildren(...differences.map(product => {
     const row = element('li')
     const label = element('div')
-    const book = product.book_quantity == null ? 'Mimo evidenci' : `Evidence ${formatQuantity(product.book_quantity, product)}`
+    const adjusted = Number(product.adjustment_quantity || 0) !== 0
+    const bookLabel = adjusted ? 'Upravená evidence' : 'Evidence'
+    const book = product.book_quantity == null ? 'Mimo evidenci' : `${bookLabel} ${formatQuantity(product.book_quantity, product)}`
     label.append(element('strong', product.name),
       element('span', `${book} · Napočteno ${formatQuantity(sheet.quantities[product.id], product)}`))
+    if (adjusted) {
+      const delta = [signedNumber.format(product.adjustment_quantity), product.base_unit].filter(Boolean).join(' ')
+      label.append(element('small', `Půlnoční stav ${formatQuantity(product.snapshot_quantity ?? 0, product)} · Korekce ${delta}`))
+    }
     row.append(label)
     if (sheet.editable !== false) {
       const edit = element('button', 'Upravit')

@@ -15,9 +15,13 @@ let saved = {
   location_id: 17, scope: 'vehicle', title: 'Testovací vozidlo', editable: true, completed: false,
   captured_at: '2027-01-01T00:00:00Z', counted_for: null, odometer: null, note: '', quantities: {},
   updated_at: '2027-01-01T00:00:00Z',
+  comparison_adjustments: [
+    { source_label: 'Vratka', quantity: 2, unit: 'ks' },
+    { source_label: 'Prosincový výdej', quantity: -1, unit: 'ks' },
+  ],
   items: [
-    { id: 1, name: 'Voda', sku: '001', base_unit: 'ks', book_quantity: 5, product_category: 'drinks' },
-    { id: 2, name: 'Tyčinka', sku: '002', base_unit: 'ks', book_quantity: 8, product_category: 'sweets' },
+    { id: 1, name: 'Voda', sku: '001', base_unit: 'ks', book_quantity: 5, snapshot_quantity: 3, adjustment_quantity: 2, product_category: 'drinks' },
+    { id: 2, name: 'Tyčinka', sku: '002', base_unit: 'ks', book_quantity: 8, snapshot_quantity: 9, adjustment_quantity: -1, product_category: 'sweets' },
     ...Array.from({ length: 50 }, (_, index) => ({
       id: index + 10, name: 'Nápoj DrWitt Isotonic Vitamin minerální voda citrus PET 550 ml ' + (index + 1),
       sku: String(index + 100), base_unit: 'ks', book_quantity: 5, product_category: 'drinks',
@@ -144,7 +148,11 @@ try {
 
   await form.getByRole('button', { name: 'Zkontrolovat inventuru' }).click()
   await expect(form.getByRole('heading', { name: 'Kontrola inventury' })).toBeVisible()
-  await expect(form.getByText('Evidence 8 ks · Napočteno 0 ks')).toBeVisible()
+  await expect(form.getByText('Vratka · +2 ks')).toBeVisible()
+  await expect(form.getByText('Prosincový výdej · -1 ks')).toBeVisible()
+  await expect(form.getByText('Upravená evidence 8 ks · Napočteno 0 ks')).toBeVisible()
+  await expect(form.getByText('Půlnoční stav 9 ks · Korekce -1 ks')).toBeVisible()
+  await expect(form.locator('#count-differences').getByText('Voda', { exact: true })).toHaveCount(0)
   await expect(form.getByText('Mimo evidenci · Napočteno 2 ks')).toBeVisible()
   await form.getByRole('button', { name: 'Dokončit inventuru' }).click()
   await expect(form.getByLabel('Skutečný den a čas počítání')).toBeFocused()

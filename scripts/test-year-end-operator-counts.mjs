@@ -46,11 +46,16 @@ test('operátor dokončí vlastní soupis, sklad a cizí údaje zůstanou vyhraz
       insert into public.vehicle_operation_logs values
         (1,'00000000-0000-4000-8000-000000000002',3,'open',null,'2027-01-04');
       insert into public.stock_year_end_snapshots values ('2026-12-31','2026-12-31 23:00Z','2026-12-31 23:00Z',
-        '{"machines":[{"id":1}],"balances":[{"stock_location_id":2,"product_id":1,"quantity_on_hand":9}]}');
+        '{"machines":[{"id":1}],"balances":[{"stock_location_id":1,"product_id":1,"quantity_on_hand":5},{"stock_location_id":2,"product_id":1,"quantity_on_hand":9}]}');
     `)
-    for (const migration of ['inventory_year_end_2026.sql', 'inventory_year_end_operator_counts_2026.sql']) {
+    for (const migration of ['inventory_year_end_2026.sql', 'inventory_year_end_operator_counts_2026.sql', 'inventory_year_end_cutoff_adjustments_2026.sql']) {
       await db.exec(await readFile(new URL('../database/' + migration, import.meta.url), 'utf8'))
     }
+    await db.exec(`
+      insert into public.stock_year_end_cutoff_adjustments_2026 (location_id,movement_id,product_id,quantity_delta,source_label)
+      values (1,101,1,-2,'Prosincový výdej'),(1,102,2,4,'Vratka do Blučiny');
+      insert into public.stock_location_balances values (1,1,7),(1,2,4);
+    `)
     const run = async (sql, params) => (await db.query(sql, params)).rows[0].result
     const read = id => run('select public.stock_year_end_2026($1) as result', [id])
     const save = (id, updatedAt, count, odometer, completed) =>
@@ -71,6 +76,8 @@ test('operátor dokončí vlastní soupis, sklad a cizí údaje zůstanou vyhraz
     const planned = await read(2)
     assert.equal(planned.items[0].product_category, 'food_ready')
     assert.equal(planned.items[0].book_quantity, 9)
+    assert.deepEqual(planned.comparison_adjustments, [])
+    await assert.rejects(db.query('select * from public.stock_year_end_cutoff_adjustments_2026'), /permission denied/)
     await assert.rejects(save(2, planned.updated_at, {1:8}, null, true), /tachometr/)
     await assert.rejects(save(2, planned.updated_at, {}, 91000, true), /všechny položky/)
     const saved = await save(2, planned.updated_at, {1:0,2:4}, 91000, true)
@@ -86,7 +93,20 @@ test('operátor dokončí vlastní soupis, sklad a cizí údaje zůstanou vyhraz
     assert.equal(admin.sheets.length, 4)
     assert.equal(admin.review_machines.length, 1)
     assert.equal((await read(2)).counted_by_employee_id, actor)
-    assert.equal((await run('select public.stock_year_end_2026(null,true) as result')).evidence.machines.length, 1)
+    const original = await run('select public.stock_year_end_2026(null,true) as result')
+    assert.equal(original.evidence.machines.length, 1)
+    assert.equal(original.evidence.balances.find(balance => balance.stock_location_id === 1).quantity_on_hand, 5)
+    const warehouse = await read(1)
+    assert.deepEqual(warehouse.comparison_adjustments, [
+      { source_label: 'Prosincový výdej', quantity: -2, unit: 'ks' },
+      { source_label: 'Vratka do Blučiny', quantity: 4, unit: 'ks' },
+    ])
+    assert.deepEqual(warehouse.items.map(({ id, book_quantity, snapshot_quantity, adjustment_quantity }) =>
+      [id, book_quantity, snapshot_quantity, adjustment_quantity]), [[1, 3, 5, -2], [2, 4, null, 4]])
+    await assert.rejects(save(1, warehouse.updated_at, {1:3}, null, true), /všechny položky/)
+    const finalWarehouse = await save(1, warehouse.updated_at, {1:3,2:4}, null, true)
+    assert.equal(finalWarehouse.completed, true)
+    assert.deepEqual(finalWarehouse.quantities, {'1':3,'2':4})
   } finally {
     await db.close()
   }
