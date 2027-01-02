@@ -10,6 +10,10 @@
       currentLabel: "Nástěnka",
       activeKey: "home"
     },
+    "ai-assistant.html": {
+      currentLabel: "AI asistent",
+      activeKey: "ai-assistant"
+    },
     "attendance.html": {
       currentLabel: "Moje směna",
       activeKey: "shift"
@@ -251,6 +255,7 @@
       title: "Dnes",
       items: [
         { key: "home", href: "dashboard.html", label: "Přehled" },
+        { key: "ai-assistant", href: "ai-assistant.html", label: "AI asistent", adminOnly: true },
         { key: "shift", href: "mobile.html", label: "Moje směna" }
       ]
     },
@@ -449,6 +454,7 @@
   }
 
   const NAV_ICON_PATHS = {
+    'ai-assistant': '<path d="M20 14a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2Z"/><path d="M8 9h8M8 12h5"/>',
     home: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     contacts: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -511,7 +517,7 @@
         ${status}
       `;
       return `
-        <div class="nav-item-shell ${hasChildren ? "has-children" : ""} ${collapsed ? "collapsed" : ""}">
+        <div class="nav-item-shell ${hasChildren ? "has-children" : ""} ${collapsed ? "collapsed" : ""}"${item.adminOnly ? ' data-admin-nav hidden' : ''}>
           <div class="nav-link-row">
             ${hasChildren
               ? `<button class="nav-parent-button ${activeClass}" type="button" data-collapse-nav="${item.key}" aria-expanded="${expanded ? "true" : "false"}" aria-controls="nav-children-${item.key}" title="${expanded ? "Sbalit" : "Rozbalit"}">${itemLabel}<span class="nav-chevron"></span></button>`
@@ -546,7 +552,7 @@
           <div class="mobile-nav-section-links">
             ${filteredItems.map((item) => {
               const activeClass = isItemActive(item) ? "active" : "";
-              return `<a href="${item.href}" class="${activeClass}">${item.label}</a>`;
+              return `<a href="${item.href}" class="${activeClass}"${item.adminOnly ? ' data-admin-nav hidden' : ''}>${item.label}</a>`;
             }).join("")}
           </div>
         </div>
@@ -594,7 +600,7 @@
   function renderMobileGlobalNav() {
     return navItems.map((item) => {
       const activeClass = isItemActive(item) ? "active" : "";
-      return `<a href="${item.href}" class="${activeClass}">${item.label}</a>`;
+      return `<a href="${item.href}" class="${activeClass}"${item.adminOnly ? ' data-admin-nav hidden' : ''}>${item.label}</a>`;
     }).join("");
   }
 
@@ -763,6 +769,7 @@
       }
 
       .nav-unread-badge[hidden] { display: none; }
+      [data-admin-nav][hidden] { display: none !important; }
 
       .nav-chevron {
         width: 7px;
@@ -1601,10 +1608,12 @@
       }
       const { data: employee, error } = await supabase
         .from("employees")
-        .select("name,surname,role,email")
+        .select("name,surname,role,email,active")
         .eq("auth_user_id", authUser.id)
         .maybeSingle();
       if (error) throw error;
+      const showAdminNav = employee?.active === true && employee?.role?.trim().toLowerCase() === "admin";
+      for (const item of document.querySelectorAll("[data-admin-nav]")) item.hidden = !showAdminNav;
       const fullName = `${employee?.name || ""} ${employee?.surname || ""}`.trim() || authUser.email || "Přihlášený uživatel";
       const initials = `${employee?.name?.[0] || fullName[0] || "O"}${employee?.surname?.[0] || ""}`.toUpperCase();
       document.getElementById("sidebarAccountAvatar").textContent = initials;
