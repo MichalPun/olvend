@@ -71,9 +71,8 @@ function checked(result) {
   return result
 }
 
-async function operationsQuestions(supabase, loadOperations) {
-  const data = typeof loadOperations === 'function'
-    ? await loadOperations() : checked(await supabase.rpc('get_ai_dispatcher_alerts_v64')).data
+async function operationsQuestions(supabase) {
+  const { data } = checked(await supabase.rpc('get_ai_dispatcher_alerts_v64'))
   if (!Array.isArray(data?.alerts)) throw new Error('Provozní kontroly nejsou dostupné.')
   return data.alerts.map(alert => ({
     key: `operations:${alert.type}:${alert.machine_id || ''}:${alert.visit_id || ''}`,
@@ -226,7 +225,7 @@ const sources = [
   ['dotazy k fakturám', invoiceQuestions],
 ]
 
-export function startDashboardAssistant(root, supabase, employeeId, loadOperations) {
+export function startDashboardAssistant(root, supabase, employeeId) {
   const find = name => root.querySelector(`[data-assistant="${name}"]`)
   const status = find('status')
   const topics = find('topics')
@@ -314,7 +313,7 @@ export function startDashboardAssistant(root, supabase, employeeId, loadOperatio
     if (loading) return loading
     refresh.disabled = true
     root.setAttribute('aria-busy', 'true')
-    loading = Promise.allSettled(sources.map(([, query]) => query(supabase, loadOperations)))
+    loading = Promise.allSettled(sources.map(([, query]) => query(supabase)))
       .then(results => {
         failedSources = sources.filter((_, index) => results[index].status === 'rejected').map(([label]) => label)
         const expired = new Set()
