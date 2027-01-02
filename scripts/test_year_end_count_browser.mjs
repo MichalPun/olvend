@@ -10,6 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const origin = 'https://inventory-count.test'
 
 const fixture = `
+let attempts = 0
 let saved = {
   location_id: 17, scope: 'vehicle', title: 'Testovací vozidlo', editable: true, completed: false,
   captured_at: '2027-01-01T00:00:00Z', counted_for: null, odometer: null, note: '', quantities: {},
@@ -40,11 +41,15 @@ export const supabase = {
         review_machines: [],
       } };
     }
+    if (args.p_expected_updated_at !== saved.updated_at) return { error: { message: 'Změněná verze soupisu.' } };
+    attempts += 1;
+    if (attempts === 1) return { error: { message: 'Připojení se přerušilo. Zkus to znovu.' } };
     const items = Object.hasOwn(args.p_quantities, '3') && !saved.items.some(item => item.id === 3)
       ? [...saved.items, { id:3, name:'Nalezená káva', base_unit:'ks', book_quantity:null }] : saved.items;
     saved = {
       ...saved, items, quantities: args.p_quantities, counted_for: args.p_counted_for, odometer: args.p_odometer,
-      editable: !args.p_completed, completed: args.p_completed,
+      editable: !args.p_completed, completed: args.p_completed, note: args.p_note,
+      updated_at: new Date(Date.UTC(2027, 0, 1, 0, 0, attempts)).toISOString(),
     };
     return { data: saved };
   },
@@ -68,55 +73,79 @@ try {
   await page.goto(origin + '/inventory-year-end.html?from=mobile')
   await page.getByRole('button', { name: 'Otevřít soupis · Testovací vozidlo' }).click()
   const form = page.locator('#count-form')
-  const first = form.getByRole('spinbutton', { name: 'Napočteno Voda (ks)', exact: true })
-  const sweets = form.getByRole('spinbutton', { name: /Napočteno Tyčinka/ })
-  await expect(form.getByText('Spočítáno 0 z 52 položek')).toBeVisible()
-  await expect(page.locator('#count-details')).not.toHaveAttribute('open', '')
+  const editor = form.locator('#count-editor')
+  const quantity = editor.getByRole('spinbutton')
+  const confirm = editor.getByRole('button', { name: 'Potvrdit počet' })
+  const zero = editor.getByRole('button', { name: 'Nemám' })
+  const product = editor.getByRole('heading', { level: 3 })
+  await expect(form.getByText('Spočítáno 0 z 52')).toBeVisible()
+  await expect(product).toHaveText('Voda')
   if (process.env.INVENTORY_SCREENSHOT) await page.screenshot({ path: process.env.INVENTORY_SCREENSHOT })
   for (const width of [320, 360, 390, 844]) {
     const height = width === 844 ? 390 : 720
     await page.setViewportSize({ width, height })
-    const geometry = await form.evaluate((node, rowNumber) => {
-      const row = node.querySelector(`.count-item-row:nth-of-type(${rowNumber})`)
-      const bounds = row.getBoundingClientRect()
+    const geometry = await editor.evaluate(node => {
+      const bounds = node.getBoundingClientRect()
+      const action = node.querySelector('#confirm-count').getBoundingClientRect()
       return {
         noScroll: document.documentElement.scrollWidth <= window.innerWidth,
-        rowFits: bounds.left >= 0 && bounds.right <= window.innerWidth,
-        inView: bounds.bottom <= window.innerHeight,
-        rowHeight: bounds.height,
+        editorFits: bounds.left >= 0 && bounds.right <= window.innerWidth,
+        buttonFits: action.right <= window.innerWidth && action.height >= 44,
+        visibleWithoutScroll: action.bottom <= window.innerHeight,
       }
-    }, width === 844 ? 1 : 4)
-    expect(geometry, `count geometry at ${width}px`).toMatchObject({ noScroll: true, rowFits: true, inView: true })
-    expect(geometry.rowHeight).toBeLessThan(width === 320 ? 100 : 90)
+    })
+    expect(geometry, `count geometry at ${width}px`).toMatchObject({
+      noScroll: true, editorFits: true, buttonFits: true,
+      ...(width !== 844 ? { visibleWithoutScroll: true } : {}),
+    })
   }
   await page.setViewportSize({ width: 360, height: 720 })
-  await first.fill('5')
-  await first.press('Enter')
-  await expect(form.getByRole('spinbutton', { name: /Napočteno Nápoj.*ml 1 \(/ })).toBeFocused()
+  await expect(editor.getByRole('spinbutton')).toHaveCount(1)
+  await expect(form.getByText('Evidence 5 ks')).toBeHidden()
+  await editor.getByRole('button', { name: 'Zvýšit počet' }).click()
+  await expect(quantity).toHaveValue('1')
+  await quantity.fill('5')
+  await confirm.click()
+  await expect(form.getByText('Připojení se přerušilo. Zkus to znovu.')).toBeVisible()
+  await expect(product).toHaveText('Voda')
+  await expect(quantity).toHaveValue('5')
+  await expect(form.getByText('Spočítáno 0 z 52')).toBeVisible()
+  await quantity.press('Enter')
+  await expect(form.getByText('Spočítáno 1 z 52')).toBeVisible()
+  await expect(product).toContainText('550 ml 1')
+  await page.getByRole('button', { name: 'Zpět na soupisy' }).click()
+  await page.getByRole('button', { name: 'Otevřít soupis · Testovací vozidlo' }).click()
+  await expect(form.getByText('Spočítáno 1 z 52')).toBeVisible()
+  await form.getByRole('button', { name: 'Hotové 1' }).click()
+  await expect(quantity).toHaveValue('5')
+  await form.getByRole('button', { name: 'Zbývá 51' }).click()
+
   await form.getByRole('searchbox').fill('citrus 149')
-  await expect(form.locator('.count-item-row:visible')).toHaveCount(1)
-  await expect(first).toBeHidden()
-  await form.getByRole('searchbox').fill('')
+  await expect(product).toHaveText(/ml 50$/)
+  await zero.click()
+  await expect(form.getByText('Spočítáno 2 z 52')).toBeVisible()
+  await expect(form.getByRole('searchbox')).toHaveValue('')
   await form.getByRole('combobox', { name: 'Kategorie položek' }).selectOption('sweets')
-  await expect(form.locator('.count-item-row:visible')).toHaveCount(1)
-  await expect(sweets).toBeVisible()
-  await form.getByRole('button', { name: 'Zapsat nulu · Tyčinka' }).click()
-  await expect(sweets).toHaveValue('0')
-  await form.getByRole('button', { name: 'Dokončit inventuru' }).click()
-  await expect(form.getByText('Doplň počet u zbývajících položek.', { exact:false })).toBeVisible()
-  await expect(form.getByRole('spinbutton', { name: /Napočteno Nápoj.*ml 1 \(/ })).toBeFocused()
-  await expect(first).toHaveValue('5')
-  for (const button of await form.getByRole('button', { name: /Zapsat nulu · Nápoj/ }).all()) {
-    await button.click()
-  }
-  await expect(form.getByText('Spočítáno 52 z 52 položek')).toBeVisible()
+  await expect(product).toHaveText('Tyčinka')
+  await zero.click()
+  await expect(form.getByText('Spočítáno 3 z 52')).toBeVisible()
+  await expect(product).toHaveText(/ml 1$/)
   await form.getByRole('button', { name: 'Přidat nalezenou položku' }).click()
   await form.getByLabel('Skladová položka').selectOption('3')
   await form.getByRole('button', { name: 'Přidat', exact:true }).click()
-  await form.getByRole('spinbutton', { name: /Napočteno Nalezená káva/ }).fill('2')
-  await form.getByRole('button', { name: 'Uložit rozpracované' }).click()
-  await expect(form.getByText('Rozpracovaný soupis je uložený.')).toBeVisible()
-  await expect(form.getByText('Spočítáno 53 z 53 položek')).toBeVisible()
+  await expect(product).toHaveText('Nalezená káva')
+  await quantity.fill('2')
+  await confirm.click()
+  await expect(form.getByText('Spočítáno 4 z 53')).toBeVisible()
+  for (let counted = 5; counted <= 53; counted += 1) {
+    await zero.click()
+    await expect(form.getByText(`Spočítáno ${counted} z 53`)).toBeVisible()
+  }
+
+  await form.getByRole('button', { name: 'Zkontrolovat inventuru' }).click()
+  await expect(form.getByRole('heading', { name: 'Kontrola inventury' })).toBeVisible()
+  await expect(form.getByText('Evidence 8 ks · Napočteno 0 ks')).toBeVisible()
+  await expect(form.getByText('Mimo evidenci · Napočteno 2 ks')).toBeVisible()
   await form.getByRole('button', { name: 'Dokončit inventuru' }).click()
   await expect(form.getByLabel('Skutečný den a čas počítání')).toBeFocused()
   await form.getByRole('button', { name: 'Použít aktuální čas' }).click()
@@ -125,8 +154,8 @@ try {
   await form.getByLabel('Tachometr (km)').fill('123456')
   await form.getByRole('button', { name: 'Dokončit inventuru' }).click()
   await expect(form.getByText('Soupis je označený jako spočítaný.')).toBeVisible()
-  await expect(page.getByText('Inventura tohoto vozidla je dokončená.')).toBeVisible()
-  console.log('Year-end stock count opens non-empty sheets and lets the operator count, save and complete.')
+  await expect(page.getByText('Inventura je dokončená.', { exact: true })).toBeVisible()
+  console.log('Guided stock count confirms one item at a time, resumes saved work and shows differences before completion.')
 } finally {
   await browser.close()
 }
