@@ -109,6 +109,7 @@ function findOrCreateGroup(product) {
 
 function addRow(product, quantities) {
   const row = element('tr')
+  row.className = 'count-item-row'
   const label = [product.name, product.sku, product.base_unit].filter(Boolean).join(' · ')
   const quantity = element('input')
   quantity.type = 'number'
@@ -119,12 +120,50 @@ function addRow(product, quantities) {
   quantity.name = product.id
   quantity.value = quantities[product.id] ?? ''
   quantity.setAttribute('aria-label', `Napočteno ${label} (${product.base_unit})`)
+  const nameCell = element('th')
+  nameCell.scope = 'row'
+  nameCell.append(element('strong', product.name))
+  const productMeta = element('small', [product.sku, product.base_unit].filter(Boolean).join(' · '))
+  productMeta.className = 'count-item-meta'
+  nameCell.append(productMeta)
+  const book = product.book_quantity == null ? '—' : `${number.format(product.book_quantity)} ${product.base_unit}`
+  const bookCell = element('td', book)
+  bookCell.className = 'count-item-book'
   const inputCell = element('td')
-  inputCell.append(quantity)
-  row.append(element('td', label), element('td', product.book_quantity == null
-    ? '—' : `${number.format(product.book_quantity)} ${product.base_unit}`), inputCell)
+  inputCell.className = 'count-item-actual'
+  const zero = element('button', 'Zapsat 0')
+  zero.type = 'button'
+  zero.className = 'year-end-button count-item-zero'
+  zero.setAttribute('aria-label', `Zapsat nulu · ${product.name}`)
+  zero.onclick = () => {
+    quantity.value = '0'
+    quantity.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  inputCell.append(quantity, zero)
+  row.append(nameCell, bookCell, inputCell)
+  row.dataset.requiredCount = String(product.book_quantity != null)
   findOrCreateGroup(product).append(row)
-  return input
+  return quantity
+}
+
+function countInputs() {
+  return [...$('count-table').querySelectorAll('input')]
+}
+
+function updateProgress() {
+  const inputs = countInputs()
+  let done = 0
+  for (const input of inputs) {
+    const counted = input.value !== '' && input.validity.valid
+    input.closest('tr').classList.toggle('is-counted', counted)
+    if (counted) done += 1
+  }
+  $('count-progress').textContent = inputs.length
+    ? `Spočítáno ${done} z ${inputs.length} položek`
+    : 'Soupis je prázdný. Případně přidej nalezené zboží.'
+  $('count-progress-bar').hidden = inputs.length === 0
+  $('count-progress-bar').max = inputs.length || 1
+  $('count-progress-bar').value = done
 }
 
 function renderSheet(data) {
@@ -139,6 +178,7 @@ function renderSheet(data) {
   $('count-note').value = data.note
   for (const body of [...$('count-table').tBodies]) body.remove()
   data.items.forEach(product => addRow(product, data.quantities))
+  updateProgress()
   const editable = data.editable !== false
   $('sheet-completed').hidden = editable
   form.querySelectorAll('input,textarea,select,button').forEach(control => { control.disabled = !editable })
@@ -160,13 +200,32 @@ async function openSheet(id, button) {
   finally { button.disabled = false }
 }
 
-form.addEventListener('input', () => { $('sheet').dataset.changed = 'true' })
+form.addEventListener('input', event => {
+  $('sheet').dataset.changed = 'true'
+  if (event.target.closest('#count-table')) updateProgress()
+})
+$('counted-now').onclick = () => {
+  $('counted-for').value = localTime(new Date())
+  $('counted-for').dispatchEvent(new Event('input', { bubbles: true }))
+}
 form.addEventListener('submit', async event => {
   event.preventDefault()
-  if (sheet?.editable === false || saving) return
-  const quantities = Object.fromEntries([...$('count-table').querySelectorAll('input')]
-    .filter(input => input.value !== '').map(input => [input.name, Number(input.value)]))
+  if (!sheet || sheet.editable === false || saving) return
+  const inputs = countInputs()
+  const quantities = Object.fromEntries(inputs.filter(input => input.value !== '')
+    .map(input => [input.name, Number(input.value)]))
   const complete = event.submitter?.value === 'complete'
+  if (complete) {
+    const missingQuantity = inputs.find(input => input.value === '' && input.closest('tr').dataset.requiredCount === 'true')
+    if (missingQuantity || !$('counted-for').value || (sheet.scope === 'vehicle' && $('odometer').value === '')) {
+      const field = missingQuantity || (!$('counted-for').value ? $('counted-for') : $('odometer'))
+      const message = missingQuantity ? 'Doplň počet u zbývajících položek. Pokud zboží fyzicky chybí, zapiš 0.'
+        : field === $('counted-for') ? 'Doplň skutečný čas počítání.' : 'Doplň stav tachometru.'
+      status('save-status', message, true)
+      field.focus()
+      return
+    }
+  }
   if (complete && !Object.keys(quantities).length
     && !confirm('Potvrzujete, že v tomto autě nebo skladu fyzicky žádné zboží není?')) return
   const countedFor = $('counted-for').value
@@ -229,6 +288,7 @@ $('add-item').onclick = () => {
   const input = addRow(product, {})
   $('sheet').dataset.changed = 'true'
   $('picker').hidden = true
+  updateProgress()
   input.focus()
 }
 
