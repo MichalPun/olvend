@@ -8,6 +8,9 @@ const locale = new Intl.DateTimeFormat('cs-CZ', {
 const number = new Intl.NumberFormat('cs-CZ', { maximumFractionDigits: 3 })
 const formatDate = value => value ? locale.format(new Date(value)) : ''
 const form = $('count-form')
+const search = $('count-search')
+const category = $('count-category')
+const items = $('count-items')
 const groupOrder = ['drinks', 'sweets', 'fresh', 'ingredients', 'supplies', 'other']
 const fromMobile = new URLSearchParams(location.search).get('from') === 'mobile'
 if (fromMobile) {
@@ -69,6 +72,7 @@ async function loadOverview() {
         : data.book_items ? `${data.book_items} položek v evidenci` : 'Evidovaný stav je prázdný'))
     const open = element('button', 'Otevřít soupis')
     open.type = 'button'
+    open.dataset.sheetId = data.id
     open.className = 'year-end-button'
     open.setAttribute('aria-label', `Otevřít soupis · ${data.title}`)
     open.onclick = () => openSheet(data.id, open)
@@ -88,50 +92,47 @@ async function loadOverview() {
 
 function findOrCreateGroup(product) {
   const group = vehicleStockProductGroup(product)
-  let body = $('count-table').querySelector(`tbody[data-group="${group.key}"]`)
-  if (body) return body
+  let section = items.querySelector(`[data-group="${group.key}"]`)
+  if (section) return section
 
-  body = element('tbody')
-  body.dataset.group = group.key
-  const heading = element('th', group.label)
-  heading.colSpan = 3
-  heading.scope = 'rowgroup'
-  const headingRow = element('tr')
-  headingRow.className = 'count-group-heading'
-  headingRow.append(heading)
-  body.append(headingRow)
-  const next = [...$('count-table').tBodies].find(existing =>
+  section = element('section')
+  section.dataset.group = group.key
+  const heading = element('h3', group.label)
+  heading.className = 'count-group-heading'
+  section.append(heading)
+  const next = [...items.children].find(existing =>
     groupOrder.indexOf(existing.dataset.group) > groupOrder.indexOf(group.key))
-  if (next) next.before(body)
-  else $('count-table').append(body)
-  return body
+  if (next) next.before(section)
+  else items.append(section)
+  const option = element('option', group.label)
+  option.value = group.key
+  category.insertBefore(option, next ? [...category.options].find(entry => entry.value === next.dataset.group) : null)
+  return section
 }
 
 function addRow(product, quantities) {
-  const row = element('tr')
+  const row = element('div')
   row.className = 'count-item-row'
-  const label = [product.name, product.sku, product.base_unit].filter(Boolean).join(' · ')
+  row.dataset.requiredCount = String(product.book_quantity != null)
+  row.dataset.searchText = normalizeSearch([product.name, product.sku].filter(Boolean).join(' '))
   const quantity = element('input')
   quantity.type = 'number'
   quantity.min = '0'
   quantity.max = '999999999.999'
   quantity.step = '0.001'
   quantity.inputMode = 'decimal'
+  quantity.enterKeyHint = 'next'
   quantity.name = product.id
   quantity.value = quantities[product.id] ?? ''
-  quantity.setAttribute('aria-label', `Napočteno ${label} (${product.base_unit})`)
-  const nameCell = element('th')
-  nameCell.scope = 'row'
-  nameCell.append(element('strong', product.name))
-  const productMeta = element('small', [product.sku, product.base_unit].filter(Boolean).join(' · '))
-  productMeta.className = 'count-item-meta'
-  nameCell.append(productMeta)
-  const book = product.book_quantity == null ? '—' : `${number.format(product.book_quantity)} ${product.base_unit}`
-  const bookCell = element('td', book)
-  bookCell.className = 'count-item-book'
-  const inputCell = element('td')
-  inputCell.className = 'count-item-actual'
-  const zero = element('button', 'Zapsat 0')
+  quantity.placeholder = product.base_unit || ''
+  quantity.setAttribute('aria-label', `Napočteno ${product.name}${product.base_unit ? ` (${product.base_unit})` : ''}`)
+  const name = element('div')
+  name.className = 'count-item-name'
+  const book = product.book_quantity == null ? 'Mimo evidenci' : `Evidence ${number.format(product.book_quantity)} ${product.base_unit || ''}`.trim()
+  const meta = element('small', [book, product.sku].filter(Boolean).join(' · '))
+  meta.className = 'count-item-meta'
+  name.append(element('strong', product.name), meta)
+  const zero = element('button', '0')
   zero.type = 'button'
   zero.className = 'year-end-button count-item-zero'
   zero.setAttribute('aria-label', `Zapsat nulu · ${product.name}`)
@@ -139,15 +140,40 @@ function addRow(product, quantities) {
     quantity.value = '0'
     quantity.dispatchEvent(new Event('input', { bubbles: true }))
   }
-  inputCell.append(quantity, zero)
-  row.append(nameCell, bookCell, inputCell)
-  row.dataset.requiredCount = String(product.book_quantity != null)
+  row.append(name, quantity, zero)
   findOrCreateGroup(product).append(row)
   return quantity
 }
 
 function countInputs() {
-  return [...$('count-table').querySelectorAll('input')]
+  return [...items.querySelectorAll('input')]
+}
+
+function normalizeSearch(value) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs').trim()
+}
+
+function filterItems() {
+  const terms = normalizeSearch(search.value).split(/\s+/)
+  let visible = false
+  for (const section of items.children) {
+    const matchesCategory = !category.value || section.dataset.group === category.value
+    for (const row of section.querySelectorAll('.count-item-row')) {
+      row.hidden = !terms.every(term => row.dataset.searchText.includes(term))
+    }
+    section.hidden = !matchesCategory || !section.querySelector('.count-item-row:not([hidden])')
+    visible ||= !section.hidden
+  }
+  $('count-empty').hidden = visible || !items.children.length
+}
+
+function revealQuantity(input) {
+  if (input.closest('[hidden]')) {
+    search.value = ''
+    category.value = ''
+    filterItems()
+  }
+  input.focus()
 }
 
 function updateProgress() {
@@ -155,7 +181,7 @@ function updateProgress() {
   let done = 0
   for (const input of inputs) {
     const counted = input.value !== '' && input.validity.valid
-    input.closest('tr').classList.toggle('is-counted', counted)
+    input.closest('.count-item-row').classList.toggle('is-counted', counted)
     if (counted) done += 1
   }
   $('count-progress').textContent = inputs.length
@@ -176,14 +202,32 @@ function renderSheet(data) {
   $('odometer-field').hidden = data.scope !== 'vehicle'
   $('odometer').value = data.odometer ?? ''
   $('count-note').value = data.note
-  for (const body of [...$('count-table').tBodies]) body.remove()
+  const currentCategory = category.value
+  const all = element('option', 'Kategorie')
+  all.value = ''
+  category.replaceChildren(all)
+  items.replaceChildren()
   data.items.forEach(product => addRow(product, data.quantities))
+  if ([...category.options].some(option => option.value === currentCategory)) category.value = currentCategory
+  filterItems()
   updateProgress()
   const editable = data.editable !== false
   $('sheet-completed').hidden = editable
-  form.querySelectorAll('input,textarea,select,button').forEach(control => { control.disabled = !editable })
+  $('count-details-title').textContent = data.scope === 'vehicle' ? 'Čas, tachometr a poznámka' : 'Čas a poznámka'
+  $('count-finish-link').hidden = !editable
+  $('count-actions').querySelector('.year-end-actions').hidden = !editable
+  $('show-picker').hidden = !editable
   $('picker').hidden = true
   $('sheet').hidden = false
+  document.body.classList.add('is-counting')
+  updateControls()
+}
+
+function updateControls() {
+  form.querySelectorAll('input,textarea,select,button').forEach(control => {
+    const filter = control === search || control === category
+    control.disabled = saving || (!filter && sheet?.editable === false)
+  })
 }
 
 async function openSheet(id, button) {
@@ -192,17 +236,51 @@ async function openSheet(id, button) {
   try {
     if (sheet && $('sheet').dataset.changed === 'true'
       && !confirm('V otevřeném soupisu jsou neuložené údaje. Přepnout na jiný soupis?')) return
-    renderSheet(await rpc('stock_year_end_2026', { p_location_id: id }))
+    const data = await rpc('stock_year_end_2026', { p_location_id: id })
+    search.value = ''
+    category.value = ''
+    $('count-details').open = false
+    renderSheet(data)
     $('sheet').dataset.changed = 'false'
+    status('count-message', '')
     status('save-status', '')
     $('sheet-title').focus()
   } catch (error) { status('page-status', error.message, true) }
   finally { button.disabled = false }
 }
 
+$('close-sheet').onclick = () => {
+  if (saving || ($('sheet').dataset.changed === 'true'
+    && !confirm('V soupisu jsou neuložené údaje. Vrátit se k soupisům?'))) return
+  const id = String(sheet.location_id)
+  $('sheet').hidden = true
+  $('sheet').dataset.changed = 'false'
+  document.body.classList.remove('is-counting')
+  const opener = [...$('sheets').querySelectorAll('button')].find(button => button.dataset.sheetId === id)
+  opener?.focus()
+}
+search.addEventListener('input', filterItems)
+category.addEventListener('change', filterItems)
+$('count-finish-link').onclick = () => { $('count-details').open = true }
 form.addEventListener('input', event => {
+  if (event.target === search || event.target === category) return
   $('sheet').dataset.changed = 'true'
-  if (event.target.closest('#count-table')) updateProgress()
+  if (items.contains(event.target)) {
+    updateProgress()
+    status('count-message', '')
+  }
+})
+form.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || !(event.target === search || items.contains(event.target) && event.target.matches('input'))) return
+  event.preventDefault()
+  if (event.target === search) {
+    countInputs().find(input => !input.closest('[hidden]'))?.focus()
+    return
+  }
+  const visible = countInputs().filter(input => !input.closest('[hidden]'))
+  const next = visible[visible.indexOf(event.target) + 1]
+  if (next) next.focus()
+  else event.target.blur()
 })
 $('counted-now').onclick = () => {
   $('counted-for').value = localTime(new Date())
@@ -212,26 +290,46 @@ form.addEventListener('submit', async event => {
   event.preventDefault()
   if (!sheet || sheet.editable === false || saving) return
   const inputs = countInputs()
+  status('count-message', '')
+  status('save-status', '')
+  const invalidQuantity = inputs.find(input => !input.validity.valid)
+  if (invalidQuantity) {
+    status('count-message', 'Zkontroluj napočtené množství u označené položky.', true)
+    revealQuantity(invalidQuantity)
+    invalidQuantity.reportValidity()
+    return
+  }
+  const invalidDetail = [$('counted-for'), $('odometer')].find(input => !input.closest('[hidden]') && !input.validity.valid)
+  if (invalidDetail) {
+    $('count-details').open = true
+    invalidDetail.focus()
+    invalidDetail.reportValidity()
+    return
+  }
   const quantities = Object.fromEntries(inputs.filter(input => input.value !== '')
     .map(input => [input.name, Number(input.value)]))
   const complete = event.submitter?.value === 'complete'
   if (complete) {
-    const missingQuantity = inputs.find(input => input.value === '' && input.closest('tr').dataset.requiredCount === 'true')
-    if (missingQuantity || !$('counted-for').value || (sheet.scope === 'vehicle' && $('odometer').value === '')) {
-      const field = missingQuantity || (!$('counted-for').value ? $('counted-for') : $('odometer'))
-      const message = missingQuantity ? 'Doplň počet u zbývajících položek. Pokud zboží fyzicky chybí, zapiš 0.'
-        : field === $('counted-for') ? 'Doplň skutečný čas počítání.' : 'Doplň stav tachometru.'
-      status('save-status', message, true)
-      field.focus()
+    const missingQuantity = inputs.find(input =>
+      input.value === '' && input.closest('.count-item-row').dataset.requiredCount === 'true')
+    if (missingQuantity) {
+      status('count-message', 'Doplň počet u zbývajících položek. Pokud zboží fyzicky chybí, zapiš 0.', true)
+      revealQuantity(missingQuantity)
+      return
+    }
+    const missingTime = !$('counted-for').value
+    if (missingTime || (sheet.scope === 'vehicle' && $('odometer').value === '')) {
+      $('count-details').open = true
+      status('save-status', missingTime ? 'Doplň skutečný čas počítání.' : 'Doplň stav tachometru.', true)
+      $(missingTime ? 'counted-for' : 'odometer').focus()
       return
     }
   }
   if (complete && !Object.keys(quantities).length
     && !confirm('Potvrzujete, že v tomto autě nebo skladu fyzicky žádné zboží není?')) return
   const countedFor = $('counted-for').value
-  const controls = [...form.querySelectorAll('button,input,textarea,select')]
   saving = true
-  controls.forEach(button => { button.disabled = true })
+  updateControls()
   try {
     const data = await rpc('save_stock_year_end_2026', {
       p_location_id: sheet.location_id,
@@ -248,8 +346,8 @@ form.addEventListener('submit', async event => {
     await loadOverview()
   } catch (error) { status('save-status', error.message, true) }
   finally {
-    form.querySelectorAll('input,textarea,select,button').forEach(control => { control.disabled = sheet?.editable === false })
     saving = false
+    updateControls()
   }
 })
 
@@ -271,7 +369,7 @@ $('show-picker').onclick = async () => {
   try {
     options ??= await catalog()
     if (openedSheet !== sheet) return
-    const used = new Set([...$('count-table').querySelectorAll('input')].map(input => input.name))
+    const used = new Set(countInputs().map(input => input.name))
     $('catalog').replaceChildren(...options.filter(item => !used.has(String(item.id))).map(item => {
       const option = element('option', [item.name, item.sku].filter(Boolean).join(' · '))
       option.value = item.id
@@ -289,7 +387,8 @@ $('add-item').onclick = () => {
   $('sheet').dataset.changed = 'true'
   $('picker').hidden = true
   updateProgress()
-  input.focus()
+  filterItems()
+  revealQuantity(input)
 }
 
 async function savedSnapshot() {
