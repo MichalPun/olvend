@@ -498,6 +498,10 @@
     return `<span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
   }
 
+  function assistantBadge(item) {
+    return item.key === "ai-assistant" ? '<span class="nav-assistant-badge" data-assistant-count hidden></span>' : "";
+  }
+
   function renderNavLinks(items) {
     return items.map((item) => {
       const isActive = isItemActive(item);
@@ -514,6 +518,7 @@
         ${getNavIcon(item)}
         <span>${item.label}</span>
         ${unread}
+        ${assistantBadge(item)}
         ${status}
       `;
       return `
@@ -552,7 +557,7 @@
           <div class="mobile-nav-section-links">
             ${filteredItems.map((item) => {
               const activeClass = isItemActive(item) ? "active" : "";
-              return `<a href="${item.href}" class="${activeClass}"${item.adminOnly ? ' data-admin-nav hidden' : ''}>${item.label}</a>`;
+              return `<a href="${item.href}" class="${activeClass}"${item.adminOnly ? ' data-admin-nav hidden' : ''}>${item.label}${assistantBadge(item)}</a>`;
             }).join("")}
           </div>
         </div>
@@ -600,7 +605,7 @@
   function renderMobileGlobalNav() {
     return navItems.map((item) => {
       const activeClass = isItemActive(item) ? "active" : "";
-      return `<a href="${item.href}" class="${activeClass}"${item.adminOnly ? ' data-admin-nav hidden' : ''}>${item.label}</a>`;
+      return `<a href="${item.href}" class="${activeClass}"${item.adminOnly ? ' data-admin-nav hidden' : ''}>${item.label}${assistantBadge(item)}</a>`;
     }).join("");
   }
 
@@ -751,7 +756,7 @@
         border: 1px solid rgba(255,255,255,0.06);
       }
 
-      .nav-unread-badge {
+      .nav-unread-badge, .nav-assistant-badge {
         margin-left: auto;
         min-width: 20px;
         height: 20px;
@@ -768,7 +773,9 @@
         box-shadow: 0 4px 10px rgba(213,16,26,.28);
       }
 
-      .nav-unread-badge[hidden] { display: none; }
+      .nav-assistant-badge { margin-inline-start: 7px; vertical-align: middle; }
+      .nav-link-row .nav-assistant-badge { margin-inline-start: auto; }
+      .nav-unread-badge[hidden], .nav-assistant-badge[hidden] { display: none; }
       [data-admin-nav][hidden] { display: none !important; }
 
       .nav-chevron {
@@ -1608,7 +1615,7 @@
       }
       const { data: employee, error } = await supabase
         .from("employees")
-        .select("name,surname,role,email,active")
+        .select("id,name,surname,role,email,active")
         .eq("auth_user_id", authUser.id)
         .maybeSingle();
       if (error) throw error;
@@ -1619,6 +1626,11 @@
       document.getElementById("sidebarAccountAvatar").textContent = initials;
       document.getElementById("sidebarAccountName").textContent = fullName;
       document.getElementById("sidebarAccountRole").textContent = employee?.role || employee?.email || authUser.email || "Uživatel";
+      if (showAdminNav && employee.id != null) {
+        void import("./dashboard-assistant.mjs?v=5")
+          .then(({ startAssistantBadge }) => startAssistantBadge(supabase, employee.id))
+          .catch(() => {});
+      }
     } catch (_) {
       document.getElementById("sidebarAccountRole").textContent = "Profil není dostupný";
     }

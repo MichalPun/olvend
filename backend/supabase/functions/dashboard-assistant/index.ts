@@ -36,6 +36,7 @@ async function currentFacts(client: ReturnType<typeof createClient>) {
       .eq('status', 'open').eq('finance_received_invoices.processing_state', 'waiting_answer'),
     client.rpc('get_ai_dispatcher_alerts_v64'),
     client.rpc('get_dashboard_daily_operations_v1'),
+    client.rpc('get_dashboard_assistant_monitors_v1'),
   ])
   const data = (index: number) => {
     const source = sources[index]
@@ -43,6 +44,7 @@ async function currentFacts(client: ReturnType<typeof createClient>) {
   }
   const inventory = data(0)?.data
   const alerts = data(4)?.data
+  const monitors = data(6)?.data
   return {
     rok_uzaverky: 2026,
     pulnocni_zaznam_ulozen: inventory?.can_admin ? !!inventory.captured_at : null,
@@ -54,6 +56,12 @@ async function currentFacts(client: ReturnType<typeof createClient>) {
     kriticke_provozni_odchylky: alerts?.critical_count ?? null,
     ostatni_provozni_odchylky: alerts?.warning_count ?? null,
     denni_provoz: data(5)?.data?.counts ?? null,
+    dochazkove_vyjimky: monitors?.attendance?.length ?? null,
+    vozidla_nad_limitem_spotreby: monitors?.fuel?.length ?? null,
+    vozidla_pokryti_mereni: monitors?.fuel_coverage ?? null,
+    prodeje_den: monitors?.sales_day ?? null,
+    automaty_s_poklesem: monitors?.sales_drops?.length ?? null,
+    prodeje_pokryti: monitors?.sales_coverage ?? null,
   }
 }
 
@@ -83,7 +91,7 @@ Deno.serve(async (request: Request) => {
     if (!messages.length) return json({ error: 'Zprávu se nepodařilo načíst.' }, 400)
     const facts = await currentFacts(client)
 
-    const allowedTopics = ['Provoz', 'Servis', 'Trasy', 'Vozidla', 'Sklad', 'Banka', 'Příjem dokladů', 'Přijaté faktury']
+    const allowedTopics = ['Provoz', 'Servis', 'Trasy', 'Vozidla', 'Docházka', 'Prodeje', 'Sklad', 'Banka', 'Příjem dokladů', 'Přijaté faktury']
     const topic = allowedTopics.includes(body.topic) ? body.topic : null
     const instructions = [
       'Jsi asistent správce české vendingové firmy OLMIKA v OLVENDU. Odpovídej stručně česky.',
@@ -91,7 +99,8 @@ Deno.serve(async (request: Request) => {
       'Aktuální čísla ber výhradně z následujících souhrnů OLVENDU. Hodnota null znamená nedostupný údaj. Nevymýšlej čísla, termíny, odkazy ani důvody konkrétních nesrovnalostí.',
       'Neprovádíš operace a nepotvrzuj, že jsi něco uložil, naplánoval, odeslal či změnil. Nepředpokládej, že zápis stavu dokládá fyzickou inventuru.',
       'Při žádosti o podrobnosti mimo dostupné souhrny jasně uveď, že je nevidíš. Při hlídání priorit dej přednost kritické provozní odchylce a věcem blokujícím nejbližší práci.',
-      'Při posuzování seznamu nezpracovaných položek rozlišuj dotazy a doklady. V odpovědi nepoužívej Markdown tabulky ani kód.',
+      'Při posuzování seznamu nezpracovaných položek rozlišuj dotazy a doklady. Používej obyčejný text bez Markdownu.',
+      'U spotřeby sleduj pokrytí měření. Plošně slabší prodeje mohou souviset s omezeným provozem či přenosem údajů. Nevydávej je za potvrzenou poruchu.',
       topic ? `Otevřené téma na nástěnce: ${topic}` : '',
       `Aktuální souhrny z OLVENDU (pouze pro čtení): ${JSON.stringify(facts)}`,
     ].filter(Boolean).join('\n')

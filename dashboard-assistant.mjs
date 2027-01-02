@@ -50,12 +50,14 @@ export function interpretDashboardReply(value, now = Date.now(), waitingForDate 
   if (/\b(co (?:dnes |ted |vsechno )?(?:hori|visi|resit)|cim (?:mam )?zacit|co (?:mam |mame )?resit (?:prvni|nejdriv)|priorit)/.test(message)) {
     return { type: 'overview' }
   }
-  if (/^(kter|kolik (?:toho|aut|soupis|jich|je|zbyva)|co (?:presne )?chyb|vypis|seznam|podrobnosti)/.test(message)) {
+  if (/^(kter|kolik (?:toho|aut|soupis|jich|je|zbyva)|co (?:presne )?chyb|vypis|seznam|podrobnosti|jaka je spotreba)/.test(message)) {
     const vehiclesOnly = /\b(aut[ao]|vozidl|vozy)/.test(message)
-    const area = /\b(servis|zasah|oprav)/.test(message) ? 'Servis'
-      : /\b(tras|vyjezd)/.test(message) ? 'Trasy'
-        : /\b(inventur|soupis)/.test(message) || (vehiclesOnly && /\b(chyb|zbyv)/.test(message)) ? 'Sklad'
-          : /\b(kilometr|najet)/.test(message) ? 'Vozidla' : null
+    const area = /\b(dochaz|smen)/.test(message) ? 'Docházka'
+      : /\b(prodej|trzb|automat)/.test(message) ? 'Prodeje'
+        : /\b(spotreb|paliv|tankovan|kilometr|najet|nadlimit|nad limit)/.test(message) ? 'Vozidla'
+          : /\b(servis|zasah|oprav)/.test(message) ? 'Servis'
+            : /\b(tras|vyjezd)/.test(message) ? 'Trasy'
+              : /\b(inventur|soupis)/.test(message) || (vehiclesOnly && /\b(chyb|zbyv)/.test(message)) ? 'Sklad' : null
     return { type: 'details', vehiclesOnly, area }
   }
   return { type: 'conversation' }
@@ -133,6 +135,63 @@ async function dailyQuestions(supabase) {
   return dailyOperationsQuestions(data)
 }
 
+const monitoringAreas = new Set(['Docházka', 'Prodeje', 'Vozidla'])
+const attendanceReason = {
+  approval: 'Docházka čeká na schválení.',
+  review: 'Docházka čeká na kontrolu.',
+  unclosed: 'Směna z minulého dne je v evidenci stále otevřená.',
+}
+
+export function operationalMonitorQuestions(data) {
+  const salesDate = data.sales_day
+  const sales = new Intl.NumberFormat('cs-CZ', {
+    style: 'currency', currency: 'CZK', maximumFractionDigits: 0,
+  })
+  const coverage = data.sales_coverage
+  return [
+    ...data.attendance.map(item => ({
+      key: `attendance:${item.id}:${item.reason}`,
+      area: 'Docházka',
+      subject: item.employee_name || 'Docházkový záznam',
+      text: attendanceReason[item.reason],
+      detail: `Datum směny ${item.attendance_date}.`,
+      href: `hr.html?day=${encodeURIComponent(item.id)}`,
+      action: 'Otevřít docházku',
+    })),
+    ...data.fuel.map(item => ({
+      key: `fuel:${item.id}:${item.last_on}`,
+      area: 'Vozidla',
+      subject: [item.plate, item.name].filter(Boolean).join(' · '),
+      text: 'Orientační spotřeba překročila limit vozidla.',
+      detail: `${countFormat.format(item.consumption)} l / 100 km při limitu ${countFormat.format(item.limit_l)}. Výpočet z ${item.segments} úseků mezi tankováními, celkem ${countFormat.format(item.km)} km.`,
+      href: 'report-vehicles.html',
+      action: 'Otevřít report vozidel',
+    })),
+    ...(coverage?.needs_review ? [{
+      key: `sales-coverage:${salesDate}`,
+      area: 'Prodeje',
+      text: 'Prodeje za uzavřený den jsou plošně slabší nebo chybějí údaje.',
+      detail: `${salesDate} eviduje prodeje u ${coverage.with_sales} z ${coverage.comparable} srovnatelných automatů. Evidovaná částka ${sales.format(coverage.observed)}, obvyklá ${sales.format(coverage.expected)}. Před posouzením zohledni provozní režim daného dne a přenos dat.`,
+      href: `report-telemetry.html?report=sales-machine&date=${encodeURIComponent(salesDate)}`,
+      action: 'Otevřít prodeje',
+    }] : []),
+    ...data.sales_drops.map(item => ({
+      key: `sales-drop:${item.id}:${salesDate}`,
+      area: 'Prodeje',
+      subject: [item.evidence_number == null ? '' : `EV ${item.evidence_number}`, item.name].filter(Boolean).join(' · '),
+      text: `Evidované prodeje jsou o ${item.drop_pct} % nižší než obvykle.`,
+      detail: `${salesDate} eviduje ${sales.format(item.amount ?? 0)}. Typický prodej ve stejný den týdne je ${sales.format(item.normal)} (srovnání ${item.days} dnů).`,
+      href: `report-telemetry.html?report=sales-machine&machine=${encodeURIComponent(item.id)}&date=${encodeURIComponent(salesDate)}`,
+      action: 'Otevřít prodeje automatu',
+    })),
+  ]
+}
+
+async function monitorQuestions(supabase) {
+  const { data } = checked(await supabase.rpc('get_dashboard_assistant_monitors_v1'))
+  return operationalMonitorQuestions(data)
+}
+
 async function inventoryQuestions(supabase) {
   const { data } = checked(await supabase.rpc('stock_year_end_2026'))
   if (!data?.can_admin || !Array.isArray(data.sheets)) throw new Error('Inventury nejsou dostupné.')
@@ -150,6 +209,7 @@ async function inventoryQuestions(supabase) {
       ? 'Půlnoční záznam je uložený. Zbývá fyzická kontrola a potvrzení soupisů.'
       : 'Půlnoční záznam se zatím v evidenci nezobrazuje.',
     pending,
+    weight: pending.length,
     priority: 1,
     href: 'inventory-year-end.html',
     action: 'Otevřít inventury',
@@ -189,6 +249,7 @@ async function intakeQuestions(supabase) {
   const label = counted(count, { one: 'přílohu', few: 'přílohy', other: 'příloh' })
   return [{
     key: `intake:${data[0].id}:${count}`,
+    weight: count,
     area: 'Příjem dokladů',
     text: `V příjmu dokladů je potřeba prověřit ${label}. Chceš otevřít frontu?`,
     detail: 'Fronta ukáže důvod kontroly u každé přílohy.',
@@ -209,6 +270,7 @@ async function bankQuestions(supabase) {
   const label = counted(count, { one: 'pohyb', few: 'pohyby', other: 'pohybů' })
   return [{
     key: `bank:${data[0].id}:${count}`,
+    weight: count,
     area: 'Banka',
     text: `V bance je potřeba zkontrolovat ${label}. Chceš otevřít přehled?`,
     href: 'liabilities.html?tab=bank',
@@ -223,7 +285,99 @@ const sources = [
   ['bankovní pohyby', bankQuestions],
   ['příjem dokladů', intakeQuestions],
   ['dotazy k fakturám', invoiceQuestions],
+  ['docházka, spotřeba a prodeje', monitorQuestions],
 ]
+
+const pendingQueues = new WeakMap()
+
+function loadAssistantQueue(supabase) {
+  const running = pendingQueues.get(supabase)
+  if (running) return running
+  const request = Promise.allSettled(sources.map(([, query]) => query(supabase))).then(results => {
+    const questions = results.flatMap((result, index) => result.status === 'fulfilled'
+      ? result.value.map(question => ({ ...question, source: sources[index][0] })) : [])
+      .sort((a, b) => (a.priority ?? 3) - (b.priority ?? 3))
+    const failedSources = sources.filter((_, index) => results[index].status === 'rejected').map(([label]) => label)
+    const capped = [
+      ['provozní kontroly', null, 50], ['dotazy k fakturám', null, 50],
+      ['běžný provoz', 'Servis', 15], ['běžný provoz', 'Trasy', 15], ['běžný provoz', 'Vozidla', 10],
+    ].some(([source, area, limit]) => questions.filter(item => item.source === source && (!area || item.area === area)).length >= limit)
+    return { questions, failedSources, capped }
+  }).finally(() => pendingQueues.delete(supabase))
+  pendingQueues.set(supabase, request)
+  return request
+}
+
+const reminderKey = employeeId => `olvend:dashboard-assistant:v1:${employeeId}`
+
+function readReminders(employeeId) {
+  try {
+    return new Map(JSON.parse(localStorage.getItem(reminderKey(employeeId)) || '[]'))
+  } catch {
+    return new Map()
+  }
+}
+
+export function pendingAssistantCount(questions, deferred, now = Date.now()) {
+  return questions.reduce((sum, item) => sum + (deferred.get(item.key) > now ? 0 : (item.weight ?? 1)), 0)
+}
+
+function announceAssistantQueue(employeeId, queue, deferred) {
+  const detail = {
+    employeeId,
+    count: pendingAssistantCount(queue.questions, deferred),
+    incomplete: queue.capped || queue.failedSources.length > 0,
+  }
+  window.dispatchEvent(new CustomEvent('olvend-assistant-count', { detail }))
+  return detail
+}
+
+export function startAssistantBadge(supabase, employeeId) {
+  const badges = document.querySelectorAll('[data-assistant-count]')
+  if (!badges.length) return
+  const cacheKey = `olvend:assistant-count:v1:${employeeId}`
+  let lastLoad = 0
+
+  function update(badgeData) {
+    for (const badge of badges) {
+      badge.hidden = !badgeData.count && !badgeData.incomplete
+      badge.textContent = badgeData.count > 99 ? '99+' : badgeData.incomplete
+        ? (badgeData.count ? `${badgeData.count}+` : '–') : String(badgeData.count)
+      const description = badgeData.incomplete
+        ? (badgeData.count ? `Nejméně ${badgeData.count} položek k řešení. Část kontrol není kompletní.`
+          : 'Počet položek zatím není známý. Část kontrol není dostupná.')
+        : `${badgeData.count} položek k řešení`
+      badge.setAttribute('aria-label', description)
+      badge.title = description
+    }
+  }
+
+  window.addEventListener('olvend-assistant-count', ({ detail }) => {
+    if (detail.employeeId !== employeeId) return
+    lastLoad = Date.now()
+    update(detail)
+    try { sessionStorage.setItem(cacheKey, JSON.stringify({ ...detail, savedAt: lastLoad })) } catch {}
+  })
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null')
+    if (cached?.savedAt > Date.now() - refreshInterval) {
+      lastLoad = cached.savedAt
+      update(cached)
+    }
+  } catch {}
+
+  async function refresh(force = false) {
+    if (document.hidden || (!force && Date.now() - lastLoad < refreshInterval)) return
+    const queue = await loadAssistantQueue(supabase)
+    announceAssistantQueue(employeeId, queue, readReminders(employeeId))
+  }
+
+  document.addEventListener('visibilitychange', () => void refresh())
+  window.addEventListener('storage', event => { if (event.key === reminderKey(employeeId)) void refresh(true) })
+  window.addEventListener('pageshow', event => { if (event.persisted) void refresh() })
+  window.setInterval(() => void refresh(), refreshInterval)
+  void refresh()
+}
 
 export function startDashboardAssistant(root, supabase, employeeId) {
   const find = name => root.querySelector(`[data-assistant="${name}"]`)
@@ -242,14 +396,9 @@ export function startDashboardAssistant(root, supabase, employeeId) {
   const form = find('form')
   const input = find('input')
   const send = find('send')
-  const storageKey = `olvend:dashboard-assistant:v1:${employeeId}`
-  let deferred = new Map()
-  try {
-    deferred = new Map(JSON.parse(localStorage.getItem(storageKey) || '[]'))
-  } catch {
-    // The assistant remains usable with browser storage disabled.
-  }
-
+  const storageKey = reminderKey(employeeId)
+  let deferred = readReminders(employeeId)
+  let latestQueue
   let questions = []
   let currentKey
   let failedSources = []
@@ -313,16 +462,15 @@ export function startDashboardAssistant(root, supabase, employeeId) {
     if (loading) return loading
     refresh.disabled = true
     root.setAttribute('aria-busy', 'true')
-    loading = Promise.allSettled(sources.map(([, query]) => query(supabase)))
-      .then(results => {
-        failedSources = sources.filter((_, index) => results[index].status === 'rejected').map(([label]) => label)
+    loading = loadAssistantQueue(supabase)
+      .then(queue => {
+        latestQueue = queue
+        failedSources = queue.failedSources
         const expired = new Set()
         for (const [key, until] of deferred) {
           if (!(until > Date.now()) && Number.isFinite(until)) expired.add(key)
         }
-        questions = results.flatMap((result, index) => result.status === 'fulfilled'
-          ? result.value.map(question => ({ ...question, source: sources[index][0] })) : [])
-          .sort((a, b) => (a.priority ?? 3) - (b.priority ?? 3))
+        questions = queue.questions
         const dueQuestion = questions.find(question => expired.has(question.key))
         for (const question of questions) {
           if (expired.has(question.key)) deferred.delete(question.key)
@@ -333,6 +481,7 @@ export function startDashboardAssistant(root, supabase, employeeId) {
           addMessage('Vrací se otázka, kterou sis nechal připomenout.')
         }
         lastLoad = Date.now()
+        announceAssistantQueue(employeeId, queue, deferred)
         render()
       })
       .finally(() => {
@@ -379,6 +528,7 @@ export function startDashboardAssistant(root, supabase, employeeId) {
       ? 'na této nástěnce v tomto prohlížeči'
       : 'pokud tato stránka zůstane otevřená'
     addMessage(`Připomenu to ${reminderFormat.format(until)} ${location}.`)
+    if (latestQueue) announceAssistantQueue(employeeId, latestQueue, deferred)
     render()
   }
 
@@ -402,11 +552,13 @@ export function startDashboardAssistant(root, supabase, employeeId) {
 
     currentKey = first.key
     render()
-    const areas = [...new Set(active.map(question => question.area))]
-    const others = areas.filter(area => area !== first.area)
-    return [`Jako první bych řešil oblast ${first.area}.`, first.detail || first.text,
-      others.length ? `Další otevřené věci jsou v těchto oblastech: ${others.join(', ')}.` : '',
-    ].filter(Boolean).join(' ')
+    const totals = new Map()
+    for (const question of active) {
+      totals.set(question.area, (totals.get(question.area) || 0) + (question.weight ?? 1))
+    }
+    const overview = [...totals].map(([area, count]) => `• ${area} · ${countFormat.format(count)}`)
+    return [`Jako první bych řešil oblast ${first.area}.`, first.subject, first.detail || first.text,
+      '', ...overview].filter(value => value != null).join('\n')
   }
 
   async function answerConversation(value, topic) {
@@ -453,8 +605,10 @@ export function startDashboardAssistant(root, supabase, employeeId) {
       if (matches.length) {
         addMessage(matches.map(item => explain(item, reply.vehiclesOnly)).join('\n\n'))
       } else {
-        const source = reply.area === 'Sklad' ? 'inventury' : 'běžný provoz'
-        addMessage(failedSources.includes(source)
+        const relatedSources = reply.area === 'Sklad' ? ['inventury']
+          : monitoringAreas.has(reply.area) ? ['docházka, spotřeba a prodeje', ...(reply.area === 'Vozidla' ? ['běžný provoz'] : [])]
+            : ['běžný provoz']
+        addMessage(relatedSources.some(source => failedSources.includes(source))
           ? 'Tuto oblast se teď nepodařilo načíst.'
           : `V oblasti ${reply.area} teď v napojených kontrolách nic nečeká.`)
       }
@@ -502,6 +656,12 @@ export function startDashboardAssistant(root, supabase, employeeId) {
   window.setInterval(refreshIfStale, refreshInterval)
   document.addEventListener('visibilitychange', refreshIfStale)
   window.addEventListener('pageshow', event => { if (event.persisted) load() })
+  window.addEventListener('storage', event => {
+    if (event.key !== storageKey) return
+    deferred = readReminders(employeeId)
+    if (latestQueue) announceAssistantQueue(employeeId, latestQueue, deferred)
+    render()
+  })
   root.hidden = false
   void load()
 }
