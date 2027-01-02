@@ -6,6 +6,7 @@ language plpgsql
 stable
 security invoker
 set search_path = pg_catalog, public
+set jit = off
 as $$
 declare
   local_now timestamp := current_timestamp at time zone 'Europe/Prague';
@@ -90,25 +91,27 @@ begin
   ), sales as materialized (
     select machine.id as machine_id, dates.sale_on, sum(event.total_amount_czk) as amount
     from comparable_days dates
-    join public.telemetry_sales_events event
-      on event.source_event_at >= (dates.sale_on::timestamp at time zone 'Europe/Prague')
-      and event.source_event_at < ((dates.sale_on + 1)::timestamp at time zone 'Europe/Prague')
+    cross join lateral (
+      -- A bounded scan per comparison day keeps the check within the API timeout.
+      select event.*
+      from public.telemetry_sales_events event
+      where event.source_event_at >= (dates.sale_on::timestamp at time zone 'Europe/Prague')
+        and event.source_event_at < ((dates.sale_on + 1)::timestamp at time zone 'Europe/Prague')
+        and event.quantity > 0 and event.total_amount_czk > 0
+      offset 0
+    ) event
     join monitored_machines machine on machine.id = event.machine_id
-    where event.quantity > 0 and event.total_amount_czk > 0
-      and not (
-        lower(event.provider) = 'vendsoft'
-        and exists (
-          select 1 from public.telemetry_sales_events direct
-          where lower(direct.provider) = 'ima'
-            and direct.machine_id = event.machine_id
-            and coalesce(direct.selection_code, '') = coalesce(event.selection_code, '')
-            and coalesce(direct.product_sku, '') = coalesce(event.product_sku, '')
-            and direct.quantity = event.quantity
-            and abs(direct.total_amount_czk - event.total_amount_czk) <= 0.01
-            and direct.source_event_at between event.source_event_at - interval '20 minutes'
-                                          and event.source_event_at + interval '20 minutes'
-        )
-      )
+    where case when lower(coalesce(event.provider, '')) = 'vendsoft' then not exists (
+      select 1 from public.telemetry_sales_events direct
+      where lower(coalesce(direct.provider, '')) = 'ima'
+        and direct.machine_id = event.machine_id
+        and coalesce(direct.selection_code, '') = coalesce(event.selection_code, '')
+        and coalesce(direct.product_sku, '') = coalesce(event.product_sku, '')
+        and direct.quantity = event.quantity
+        and abs(direct.total_amount_czk - event.total_amount_czk) <= 0.01
+        and direct.source_event_at between event.source_event_at - interval '20 minutes'
+                                      and event.source_event_at + interval '20 minutes'
+    ) else true end
     group by machine.id, dates.sale_on
   ), baseline as (
     select machine_id, count(*) as days,
