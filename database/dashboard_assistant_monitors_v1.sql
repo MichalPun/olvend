@@ -14,7 +14,7 @@ declare
   sales_day date := today - case when local_now::time < time '06:00' then 2 else 1 end;
   result jsonb;
 begin
-  if not exists (
+  if current_user <> 'service_role' and not exists (
     select 1 from public.employees
     where auth_user_id = auth.uid() and active and lower(trim(role)) = 'admin'
   ) then
@@ -173,6 +173,6 @@ end;
 $$;
 
 revoke all on function public.get_dashboard_assistant_monitors_v1() from public, anon;
-grant execute on function public.get_dashboard_assistant_monitors_v1() to authenticated;
+grant execute on function public.get_dashboard_assistant_monitors_v1() to authenticated, service_role;
 notify pgrst, 'reload schema';
 commit;
