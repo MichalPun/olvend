@@ -548,7 +548,11 @@
     ];
 
     reports.sort((a,b)=>{const order=['sales-machine','sales-location','sales-product','transactions','profit-loss','filled-products'];return (order.indexOf(a.key)<0?99:order.indexOf(a.key))-(order.indexOf(b.key)<0?99:order.indexOf(b.key));});
-    const initialReport = new URLSearchParams(window.location.search).get('report');
+    const initialParams = new URLSearchParams(window.location.search);
+    const initialReport = initialParams.get('report');
+    const initialDate = initialParams.get('date') || '';
+    const machineParam = initialParams.get('machine') || '';
+    let initialMachine = /^\d+$/.test(machineParam) && Number.isSafeInteger(Number(machineParam)) && Number(machineParam) > 0 ? machineParam : '';
     const DEFAULT_VAT_RATE = 12;
     const JSPDF_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';
     const AUTOTABLE_URL = 'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js';
@@ -958,16 +962,18 @@
       els.tabs.querySelector('select').onchange=e=>change(e.target.value);
     }
     function populateFilters() {
-      const selectedMachine = els.machine.value;
+      const selectedMachine = els.machine.value || initialMachine;
       const selectedLocation = els.location.value;
       const allRows = [...state.rows, ...state.compareRows, ...state.fillRows, ...state.compareFillRows, ...state.outlookRows];
       const machineIds = new Set(allRows.map((row) => String(row.machine_id || '')).filter(Boolean));
+      if (selectedMachine) machineIds.add(selectedMachine);
       const machines = [...state.machines].filter((machine) => machineIds.has(String(machine.id))).sort((a, b) => String(a.evidence_number || a.name).localeCompare(String(b.evidence_number || b.name), 'cs', { numeric: true }));
       const locationIds = new Set(allRows.map((row) => String(row.location_id || '')).filter(Boolean));
       const locations = state.locations.filter((location) => locationIds.has(String(location.id))).sort((a, b) => String(a.name).localeCompare(String(b.name), 'cs'));
       els.machine.innerHTML = '<option value="">Všechny automaty</option>' + machines.map((machine) => `<option value="${escapeHtml(machine.id)}">${escapeHtml([machine.evidence_number && `EV ${machine.evidence_number}`, machine.name].filter(Boolean).join(' · '))}</option>`).join('');
       els.location.innerHTML = '<option value="">Všechny lokality</option>' + locations.map((location) => `<option value="${escapeHtml(location.id)}">${escapeHtml([location.city, location.name].filter(Boolean).join(' · '))}</option>`).join('');
-      els.machine.value = selectedMachine;
+      els.machine.value = machines.some(machine => String(machine.id) === selectedMachine) ? selectedMachine : '';
+      initialMachine = '';
       els.location.value = selectedLocation;
     }
     function applyFilters() {
@@ -1526,6 +1532,8 @@
         const stockLocations = stockLocationsRes.data || [];
         const fillMachineIds = stockLocations.map((location) => Number(location.machine_id)).filter(Boolean);
         const machineIds = [...new Set([...salesRows, ...compareRows].map((row) => Number(row.machine_id)).concat(fillMachineIds).filter(Boolean))];
+        const selectedMachine = Number(els.machine.value || initialMachine);
+        if (selectedMachine && !machineIds.includes(selectedMachine)) machineIds.push(selectedMachine);
         const [machinesRes, productsRes, transfersRes] = await Promise.all([
           machineIds.length
             ? supabase.from('machines').select('id, evidence_number, name, machine_type, brand, model, location_id, active').in('id', machineIds)
@@ -1916,6 +1924,12 @@
     }
 
     document.getElementById('drillBack').onclick=()=>{state.activeReport=state.drillFrom||'sales-machine';state.drill=null;render();};
+    if (/^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+      els.preset.value = 'custom';
+      els.from.value = initialDate;
+      els.to.value = initialDate;
+    }
+    if (!els.from.value || !els.to.value) els.preset.value = 'month';
     applyPreset();
     renderTabs();
     els.preset.addEventListener('change', () => { applyPreset(); loadData(); });
