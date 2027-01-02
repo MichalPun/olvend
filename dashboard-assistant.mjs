@@ -51,7 +51,12 @@ export function interpretDashboardReply(value, now = Date.now(), waitingForDate 
     return { type: 'overview' }
   }
   if (/^(kter|kolik (?:toho|aut|soupis|jich|je|zbyva)|co (?:presne )?chyb|vypis|seznam|podrobnosti)/.test(message)) {
-    return { type: 'details', vehiclesOnly: /\b(aut[ao]|vozidl|vozy)/.test(message) }
+    const vehiclesOnly = /\b(aut[ao]|vozidl|vozy)/.test(message)
+    const area = /\b(servis|zasah|oprav)/.test(message) ? 'Servis'
+      : /\b(tras|vyjezd)/.test(message) ? 'Trasy'
+        : /\b(inventur|soupis)/.test(message) || (vehiclesOnly && /\b(chyb|zbyv)/.test(message)) ? 'Sklad'
+          : /\b(kilometr|najet)/.test(message) ? 'Vozidla' : null
+    return { type: 'details', vehiclesOnly, area }
   }
   return { type: 'conversation' }
 }
@@ -70,16 +75,63 @@ async function operationsQuestions(supabase, loadOperations) {
   const data = typeof loadOperations === 'function'
     ? await loadOperations() : checked(await supabase.rpc('get_ai_dispatcher_alerts_v64')).data
   if (!Array.isArray(data?.alerts)) throw new Error('Provozní kontroly nejsou dostupné.')
-  return data.alerts.filter(alert => alert.severity === 'critical').map(alert => ({
+  return data.alerts.map(alert => ({
     key: `operations:${alert.type}:${alert.machine_id || ''}:${alert.visit_id || ''}`,
     area: 'Provoz',
     subject: alert.title,
-    text: 'Provozní kontrola našla kritickou odchylku. Můžeš otevřít detail a prověřit ji.',
+    text: alert.severity === 'critical'
+      ? 'Provozní kontrola našla kritickou odchylku.'
+      : 'Provozní kontrola našla výjimku při doplňování.',
+    priority: alert.severity === 'critical' ? 0 : 2,
     detail: alert.detail,
     href: /^(routes-detail\.html\?id=|machines\.html\?machine=)\d+$/.test(alert.href)
       ? alert.href : 'routes.html',
     action: 'Otevřít provozní detail',
   }))
+}
+
+export function dailyOperationsQuestions(data) {
+  return [
+    ...data.service.map(item => ({
+      key: `service:${item.id}:${item.critical}:${item.due}:${item.unassigned}`,
+      area: 'Servis',
+      subject: item.title || 'Servisní požadavek',
+      text: item.critical ? 'Kritický servis čeká na vyřešení.'
+        : item.due ? 'Servis má termín dnes nebo už je po termínu.' : 'Servis zatím nemá řešitele.',
+      detail: [
+        item.due_date ? `Evidovaný termín ${item.due_date}.` : '',
+        item.unassigned ? 'Čeká na přiřazení řešitele.' : '',
+      ].filter(Boolean).join(' '),
+      priority: item.critical || item.due ? 0 : 2,
+      href: 'technical-jobs.html?tab=service',
+      action: 'Otevřít servis',
+    })),
+    ...data.routes.map(item => ({
+      key: `route:${item.id}:${item.late}`,
+      area: 'Trasy',
+      subject: item.title || 'Plánovaná trasa',
+      text: item.late ? 'Trasa po plánovaném termínu je stále otevřená.' : 'Blížící se trasa nemá přiřazeného operátora.',
+      detail: `Plánované datum ${item.planning_date}.`,
+      priority: 1,
+      href: `routes-detail.html?id=${encodeURIComponent(item.id)}`,
+      action: 'Otevřít trasu',
+    })),
+    ...data.vehicle_logs.map(item => ({
+      key: `vehicle-log:${item.id}`,
+      area: 'Vozidla',
+      subject: [item.plate, item.name].filter(Boolean).join(' · ') || 'Provozní záznam vozidla',
+      text: 'Provozní záznam vozidla čeká na kontrolu.',
+      detail: `Datum záznamu ${item.log_date}.`,
+      priority: 2,
+      href: 'vehicles.html',
+      action: 'Otevřít vozidla',
+    })),
+  ]
+}
+
+async function dailyQuestions(supabase) {
+  const { data } = checked(await supabase.rpc('get_dashboard_daily_operations_v1'))
+  return dailyOperationsQuestions(data)
 }
 
 async function inventoryQuestions(supabase) {
@@ -99,6 +151,7 @@ async function inventoryQuestions(supabase) {
       ? 'Půlnoční záznam je uložený. Zbývá fyzická kontrola a potvrzení soupisů.'
       : 'Půlnoční záznam se zatím v evidenci nezobrazuje.',
     pending,
+    priority: 1,
     href: 'inventory-year-end.html',
     action: 'Otevřít inventury',
   }]
@@ -167,6 +220,7 @@ async function bankQuestions(supabase) {
 const sources = [
   ['provozní kontroly', operationsQuestions],
   ['inventury', inventoryQuestions],
+  ['běžný provoz', dailyQuestions],
   ['bankovní pohyby', bankQuestions],
   ['příjem dokladů', intakeQuestions],
   ['dotazy k fakturám', invoiceQuestions],
@@ -175,6 +229,7 @@ const sources = [
 export function startDashboardAssistant(root, supabase, employeeId, loadOperations) {
   const find = name => root.querySelector(`[data-assistant="${name}"]`)
   const status = find('status')
+  const topics = find('topics')
   const area = find('area')
   const subject = find('subject')
   const prompt = find('prompt')
@@ -231,6 +286,22 @@ export function startDashboardAssistant(root, supabase, employeeId, loadOperatio
     actions.hidden = !question
     next.hidden = active.length < 2
     form.hidden = false
+    const topicItems = [...new Map(active.map(item => [item.area,
+      item.pending ? `Inventury · ${item.pending.length}` : item.area,
+    ])).entries()]
+    topics.replaceChildren(...topicItems.map(([name, label]) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = label
+      button.setAttribute('aria-pressed', String(name === question?.area))
+      button.addEventListener('click', () => {
+        currentKey = activeQuestions().find(item => item.area === name)?.key
+        render()
+        Array.from(topics.children).find(item => item.textContent === label)?.focus()
+      })
+      return button
+    }))
+    topics.hidden = topicItems.length < 2
     if (question) {
       open.href = question.href
       open.textContent = question.action
@@ -252,6 +323,7 @@ export function startDashboardAssistant(root, supabase, employeeId, loadOperatio
         }
         questions = results.flatMap((result, index) => result.status === 'fulfilled'
           ? result.value.map(question => ({ ...question, source: sources[index][0] })) : [])
+          .sort((a, b) => (a.priority ?? 3) - (b.priority ?? 3))
         const dueQuestion = questions.find(question => expired.has(question.key))
         for (const question of questions) {
           if (expired.has(question.key)) deferred.delete(question.key)
@@ -377,6 +449,16 @@ export function startDashboardAssistant(root, supabase, employeeId, loadOperatio
         replying = false
         send.disabled = false
       }
+    } else if (reply.type === 'details' && reply.area) {
+      const matches = questions.filter(item => item.area === reply.area)
+      if (matches.length) {
+        addMessage(matches.map(item => explain(item, reply.vehiclesOnly)).join('\n\n'))
+      } else {
+        const source = reply.area === 'Sklad' ? 'inventury' : 'běžný provoz'
+        addMessage(failedSources.includes(source)
+          ? 'Tuto oblast se teď nepodařilo načíst.'
+          : `V oblasti ${reply.area} teď v napojených kontrolách nic nečeká.`)
+      }
     } else if (!question) {
       addMessage(summarize())
     } else if (reply.type === 'remind') {
@@ -395,7 +477,7 @@ export function startDashboardAssistant(root, supabase, employeeId, loadOperatio
       try {
         await load()
         const remaining = questions.find(item => item.key === question.key
-          || (!question.key.startsWith('invoice:') && item.source === question.source))
+          || (item.area === question.area && ['Sklad', 'Banka', 'Příjem dokladů'].includes(question.area)))
         if (failedSources.includes(question.source)) {
           addMessage('Stav se teď nepodařilo ověřit. Zkus to za chvíli.')
         } else if (remaining) {

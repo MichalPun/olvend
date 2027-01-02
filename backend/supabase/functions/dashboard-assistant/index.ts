@@ -35,6 +35,7 @@ async function currentFacts(client: ReturnType<typeof createClient>) {
       .select('id,finance_received_invoices!inner(id)', { count: 'exact', head: true })
       .eq('status', 'open').eq('finance_received_invoices.processing_state', 'waiting_answer'),
     client.rpc('get_ai_dispatcher_alerts_v64'),
+    client.rpc('get_dashboard_daily_operations_v1'),
   ])
   const data = (index: number) => {
     const source = sources[index]
@@ -52,6 +53,7 @@ async function currentFacts(client: ReturnType<typeof createClient>) {
     dotazy_k_fakturam: data(3)?.count ?? null,
     kriticke_provozni_odchylky: alerts?.critical_count ?? null,
     ostatni_provozni_odchylky: alerts?.warning_count ?? null,
+    denni_provoz: data(5)?.data?.counts ?? null,
   }
 }
 
@@ -81,7 +83,7 @@ Deno.serve(async (request: Request) => {
     if (!messages.length) return json({ error: 'Zprávu se nepodařilo načíst.' }, 400)
     const facts = await currentFacts(client)
 
-    const allowedTopics = ['Provoz', 'Sklad', 'Banka', 'Příjem dokladů', 'Přijaté faktury']
+    const allowedTopics = ['Provoz', 'Servis', 'Trasy', 'Vozidla', 'Sklad', 'Banka', 'Příjem dokladů', 'Přijaté faktury']
     const topic = allowedTopics.includes(body.topic) ? body.topic : null
     const instructions = [
       'Jsi asistent správce české vendingové firmy OLMIKA v OLVENDU. Odpovídej stručně česky.',
